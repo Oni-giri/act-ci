@@ -235,6 +235,8 @@ def test_web_ui_pages_filters_forms_and_csrf(client: TestClient) -> None:
     assert 'data-theme="auto"' in r_home.text
     assert "data-om-theme-toggle" in r_home.text
     assert 'class="om-app om-canvas"' in r_home.text
+    assert 'class="om-page-col ' in r_home.text
+    assert "max-width: 1120px" in r_home.text
     assert 'class="om-ic"' in r_home.text
     assert "/ui-assets/omakase/icons/" not in r_home.text
     assert "/ui-assets/omakase/css/omakase.css" in r_home.text
@@ -249,6 +251,8 @@ def test_web_ui_pages_filters_forms_and_csrf(client: TestClient) -> None:
     # 2. Repos page: create and edit repo, verify CSRF enforcement
     r_repos = client.get("/repos")
     assert r_repos.status_code == 200
+    assert 'om-page-col-settings' in r_repos.text
+    assert '\\nTEST_API_KEY' not in r_repos.text
     csrf = _extract_csrf(r_repos.text)
 
     # Missing CSRF rejected

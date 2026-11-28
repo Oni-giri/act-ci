@@ -57,6 +57,35 @@
       grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: var(--space-3\.5);
     }
+    .om-form-grid-3 {
+      display: grid;
+      grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr);
+      gap: var(--space-3\.5);
+    }
+    .om-form-grid-3-rev {
+      display: grid;
+      grid-template-columns: minmax(0, 2fr) minmax(180px, 1fr);
+      gap: var(--space-3\.5);
+    }
+    .om-radio-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-3);
+    }
+    .om-page-col {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+    .om-page-col-settings {
+      max-width: 960px;
+    }
+    .om-field-narrow {
+      max-width: 360px;
+    }
     .om-field-stack {
       display: flex;
       flex-direction: column;
@@ -95,6 +124,14 @@
       }
       .om-main {
         padding: 16px 16px 88px;
+      }
+      .om-form-grid-3,
+      .om-form-grid-3-rev,
+      .om-radio-grid-2 {
+        grid-template-columns: 1fr;
+      }
+      .om-field-narrow {
+        max-width: none;
       }
       .om-mobile-nav {
         display: flex;
@@ -167,7 +204,9 @@
     </nav>
 
     <main class="om-main">
-      {% block content %}{% endblock %}
+      <div class="om-page-col {% block page_col_class %}{% endblock %}">
+        {% block content %}{% endblock %}
+      </div>
     </main>
 
     {% block rail %}{% endblock %}

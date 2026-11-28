@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Repositories · Act-CI{% endblock %}
+{% block page_col_class %}om-page-col-settings{% endblock %}
 
 {% block content %}
   <header class="om-page-h">
@@ -40,7 +41,7 @@
           Set one read-only GitHub credential here and every repository can use it, so you never paste a token again per repo.
           Repositories left on <span class="om-mono">global</span> inherit this connection.
         </p>
-        <div class="om-form-grid">
+        <div class="om-form-grid-3">
           <div class="om-field-stack">
             <label for="global-cred-type" class="om-label">Credential type</label>
             <select id="global-cred-type" name="git_credential_type" class="om-fld">
@@ -50,7 +51,7 @@
             </select>
             <span class="om-hint">A fine-grained token with read-only Contents on every repo you run.</span>
           </div>
-          <div class="om-field-stack" style="grid-column:span 2">
+          <div class="om-field-stack">
             <label for="global-cred-value" class="om-label">Token or private key</label>
             <textarea id="global-cred-value" name="git_credential_value" rows="2" class="om-fld om-mono" placeholder="{% if global_credential.configured %}Leave blank to keep the saved credential{% else %}github_pat_... or -----BEGIN OPENSSH PRIVATE KEY-----{% endif %}"></textarea>
             <span class="om-hint">Encrypted at rest, never shown again, masked in run logs.</span>
@@ -73,13 +74,13 @@
     <form method="post" action="{% if edit_repo %}/repos/{{ edit_repo.id }}/edit{% else %}/repos{% endif %}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="om-card-b" style="display:flex;flex-direction:column;gap:16px">
-        <div class="om-form-grid">
+        <div class="om-form-grid-3">
           <div class="om-field-stack">
             <label for="repo-name" class="om-label">Repository name</label>
             <input id="repo-name" type="text" name="name" class="om-fld om-mono" required value="{{ edit_repo.name if edit_repo else '' }}" placeholder="my-service">
             <span class="om-hint">Used by API callers and MCP agents when triggering runs.</span>
           </div>
-          <div class="om-field-stack" style="grid-column:span 2">
+          <div class="om-field-stack">
             <label for="repo-url" class="om-label">Git clone URL</label>
             <input id="repo-url" type="text" name="git_url" class="om-fld om-mono" required value="{{ edit_repo.git_url if edit_repo else '' }}" placeholder="https://github.com/owner/repo.git">
             <span class="om-hint">Cloned read-only into a fresh workspace per run, never pushed back.</span>
@@ -88,7 +89,7 @@
 
         <div class="om-field-stack">
           <span class="om-label">Read-only clone credential</span>
-          <div class="om-form-grid">
+          <div class="om-radio-grid-2">
             {% set cur_cred = edit_repo.credential_type if edit_repo else 'global' %}
             <label class="om-radio-card">
               <div style="display:flex;align-items:center;gap:8px">
@@ -133,8 +134,8 @@
           <textarea id="cred-val" name="credential_value" rows="2" class="om-fld om-mono" placeholder="{% if edit_repo and edit_repo.has_credential %}Leave blank to keep existing encrypted credential{% else %}Only for per-repo token or deploy key; leave blank to use the Git account connection{% endif %}"></textarea>
         </div>
 
-        <div class="om-form-grid">
-          <div class="om-field-stack" style="grid-column:span 2">
+        <div class="om-form-grid-3-rev">
+          <div class="om-field-stack">
             <label for="def-img" class="om-label">Default runner container image</label>
             <input id="def-img" type="text" name="default_image" class="om-fld om-mono" required value="{{ edit_repo.default_image if edit_repo else default_image }}">
           </div>
@@ -146,7 +147,7 @@
 
         <div class="om-field-stack">
           <label for="secrets-text" class="om-label">Workflow secrets</label>
-          <textarea id="secrets-text" name="secrets_text" rows="3" class="om-fld om-mono" placeholder="NPM_TOKEN=...\nTEST_API_KEY=..."></textarea>
+          <textarea id="secrets-text" name="secrets_text" rows="3" class="om-fld om-mono" placeholder="NPM_TOKEN=...&#10;TEST_API_KEY=..."></textarea>
           <span class="om-hint">
             One <span class="om-mono">KEY=VALUE</span> per line. Encrypted at rest, never returned by the API, and masked in run logs.
             {% if edit_repo and edit_repo.secret_keys %}

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import status_glyph, icon_role_implementer, icon_role_reviewer %}
 {% block title %}API tokens · Act-CI{% endblock %}
+{% block page_col_class %}om-page-col-settings{% endblock %}
 
 {% block content %}
   <header class="om-page-h">
@@ -44,7 +45,7 @@
     <form method="post" action="/tokens">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="om-card-b" style="display:flex;flex-direction:column;gap:16px">
-        <div class="om-field-stack">
+        <div class="om-field-stack om-field-narrow">
           <label for="tok-name" class="om-label">Token name</label>
           <input id="tok-name" type="text" name="name" class="om-fld om-mono" required placeholder="claude-code-laptop">
           <span class="om-hint">Lowercase agent or tool identifier recorded on every row in the activity log.</span>
@@ -52,7 +53,7 @@
 
         <div class="om-field-stack">
           <span class="om-label">Access role</span>
-          <div class="om-form-grid">
+          <div class="om-radio-grid-2">
             <label class="om-radio-card">
               <div style="display:flex;align-items:center;gap:8px">
                 <input type="radio" name="role" value="operator" checked>
