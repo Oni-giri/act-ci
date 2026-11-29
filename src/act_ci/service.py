@@ -363,6 +363,7 @@ class CiService:
         credential_value: str = "",
         default_image: str = DEFAULT_RUNNER_IMAGE,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+        allow_dind: bool = False,
         secrets_dict: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         clean_name = name.strip()
@@ -375,7 +376,7 @@ class CiService:
         clean_url = self._validate_git_url(git_url)
         if credential_type not in VALID_CREDENTIAL_TYPES:
             raise ValidationApiError(f"Invalid credential_type: {credential_type}")
-        clean_image = default_image.strip() or DEFAULT_RUNNER_IMAGE
+        clean_image = default_image.strip() or self.settings.default_runner_image
         if timeout_seconds < 1 or timeout_seconds > 86400:
             raise ValidationApiError("timeout_seconds must be between 1 and 86400")
 
@@ -391,6 +392,7 @@ class CiService:
         cleaned_secrets = self._validate_secrets_dict(secrets_dict or {})
         enc_secrets = self.secret_box.encrypt_dict(cleaned_secrets)
         secret_keys_json = json.dumps(sorted(cleaned_secrets.keys()))
+        effective_dind = bool(allow_dind and self.settings.allow_dind_jobs)
 
         return self.db.create_repo(
             name=clean_name,
@@ -401,6 +403,7 @@ class CiService:
             timeout_seconds=timeout_seconds,
             encrypted_secrets=enc_secrets,
             secret_keys_json=secret_keys_json,
+            allow_dind=effective_dind,
         )
 
     def update_repo_admin(
@@ -414,6 +417,7 @@ class CiService:
         keep_existing_credential: bool = True,
         default_image: str = DEFAULT_RUNNER_IMAGE,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+        allow_dind: bool | None = None,
         secrets_updates: dict[str, str] | None = None,
         replace_secrets: bool = False,
         remove_secret_keys: list[str] | None = None,
@@ -434,7 +438,7 @@ class CiService:
         clean_url = self._validate_git_url(git_url)
         if credential_type not in VALID_CREDENTIAL_TYPES:
             raise ValidationApiError(f"Invalid credential_type: {credential_type}")
-        clean_image = default_image.strip() or DEFAULT_RUNNER_IMAGE
+        clean_image = default_image.strip() or self.settings.default_runner_image
         if timeout_seconds < 1 or timeout_seconds > 86400:
             raise ValidationApiError("timeout_seconds must be between 1 and 86400")
 
@@ -461,6 +465,12 @@ class CiService:
 
         enc_secrets = self.secret_box.encrypt_dict(merged_secrets)
         secret_keys_json = json.dumps(sorted(merged_secrets.keys()))
+        if not self.settings.allow_dind_jobs:
+            effective_dind = False
+        elif allow_dind is None:
+            effective_dind = bool(existing.get("allow_dind"))
+        else:
+            effective_dind = bool(allow_dind)
 
         updated = self.db.update_repo(
             repo_id,
@@ -472,6 +482,7 @@ class CiService:
             timeout_seconds=timeout_seconds,
             encrypted_secrets=enc_secrets,
             secret_keys_json=secret_keys_json,
+            allow_dind=effective_dind,
         )
         if not updated:
             raise NotFoundError(f"Repository id={repo_id} not found")
@@ -494,8 +505,7 @@ class CiService:
             cleaned[key] = v
         return cleaned
 
-    @staticmethod
-    def _serialize_repo_public(row: dict[str, Any]) -> RepoPublicView:
+    def _serialize_repo_public(self, row: dict[str, Any]) -> RepoPublicView:
         # Never return encrypted_credential, encrypted_secrets, or secret values!
         return RepoPublicView(
             name=row["name"],
@@ -505,6 +515,7 @@ class CiService:
             or row["credential_type"] == "global",
             default_image=row["default_image"],
             timeout_seconds=row["timeout_seconds"],
+            allow_dind=bool(self.settings.allow_dind_jobs and row.get("allow_dind")),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )

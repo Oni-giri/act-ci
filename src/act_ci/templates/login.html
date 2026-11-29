@@ -1,0 +1,57 @@
+{% from "_macros.html" import icon_lock %}
+<!doctype html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Act-CI</title>
+  <link rel="icon" type="image/svg+xml" href="/ui-assets/act-ci-mark.svg">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("om-theme");
+        if (t === "dark" || t === "light" || t === "auto") {
+          document.documentElement.setAttribute("data-theme", t);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/ui-assets/omakase/css/omakase.css">
+</head>
+<body class="om-app om-canvas" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px">
+  <main style="width:100%;max-width:400px">
+    <section class="om-card">
+      <div class="om-card-h" style="gap:10px">
+        <img src="/ui-assets/act-ci-mark.svg" width="28" height="28" alt="">
+        <div style="display:flex;flex-direction:column;line-height:1.25">
+          <h1 class="om-card-t" style="margin:0">Sign in to Act-CI</h1>
+          <span class="om-hint">Enter the administrator password to continue.</span>
+        </div>
+      </div>
+
+      <form method="post" action="/login">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="next" value="{{ next_path }}">
+        <div class="om-card-b" style="display:flex;flex-direction:column;gap:16px">
+          {% if error %}
+          <div class="om-alert" role="alert">
+            <div style="display:flex;flex-direction:column;gap:2px">
+              <strong style="font-weight:600">{{ error }}</strong>
+            </div>
+          </div>
+          {% endif %}
+
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <label for="admin-password" class="om-label" style="display:inline-flex;align-items:center;gap:6px">
+              {{ icon_lock(13) }}Administrator password
+            </label>
+            <input id="admin-password" type="password" name="password" class="om-fld" required autofocus autocomplete="current-password">
+          </div>
+
+          <button type="submit" class="om-btn om-btn-p" style="width:100%;justify-content:center">Sign in</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

@@ -84,6 +84,11 @@ class SecretBox:
             return explicit_csrf.strip().encode("utf-8")
         return hmac.new(self._raw, b"act-ci-csrf-v1", hashlib.sha256).digest()
 
+    def derive_admin_session_secret(self) -> bytes:
+        return hmac.new(
+            self._raw, b"act-ci-admin-session-v1", hashlib.sha256
+        ).digest()
+
 
 def generate_api_token() -> tuple[str, str, str]:
     """Return (raw_token, token_hash, token_prefix). Raw token is shown only once."""
@@ -168,6 +173,109 @@ class CsrfSigner:
             self._secret, payload.encode("ascii"), hashlib.sha256
         ).hexdigest()
         return hmac.compare_digest(sig, expected)
+
+
+ADMIN_SESSION_COOKIE_NAME = "act_ci_admin_session"
+ADMIN_SESSION_DEFAULT_TTL_SECONDS = 7 * 24 * 3600
+
+
+class AdminSessionSigner:
+    """Password verifier and HMAC-signed session cookie issuer for standalone Admin UI."""
+
+    def __init__(
+        self,
+        secret: bytes,
+        admin_password: str,
+        ttl_seconds: int = ADMIN_SESSION_DEFAULT_TTL_SECONDS,
+    ) -> None:
+        if not admin_password or not admin_password.strip():
+            raise ValueError("admin_password must be non-empty")
+        self._secret = secret
+        self.ttl_seconds = ttl_seconds
+        self._pw_tag = hmac.new(
+            secret, admin_password.strip().encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+
+    def check_password(self, candidate: str | None) -> bool:
+        if not candidate:
+            return False
+        cand_tag = hmac.new(
+            self._secret, candidate.strip().encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        return hmac.compare_digest(cand_tag, self._pw_tag)
+
+    def issue(self, *, now: int | None = None) -> str:
+        nonce = secrets.token_hex(16)
+        ts = int(time.time()) if now is None else int(now)
+        ts_hex = f"{ts:x}"
+        payload = f"admin:{self._pw_tag[:16]}:{nonce}:{ts_hex}"
+        sig = hmac.new(
+            self._secret, payload.encode("ascii"), hashlib.sha256
+        ).hexdigest()
+        return f"{nonce}.{ts_hex}.{sig}"
+
+    def verify(self, token: str | None, *, now: int | None = None) -> bool:
+        if not token:
+            return False
+        parts = token.split(".")
+        if len(parts) != 3:
+            return False
+        nonce, ts_hex, sig = parts
+        if len(nonce) != 32 or len(sig) != 64 or not (1 <= len(ts_hex) <= 16):
+            return False
+        try:
+            issued_at = int(ts_hex, 16)
+            int(nonce, 16)
+        except ValueError:
+            return False
+
+        current_ts = int(time.time()) if now is None else int(now)
+        if issued_at > current_ts + 60:
+            return False
+        if current_ts - issued_at > self.ttl_seconds:
+            return False
+
+        payload = f"admin:{self._pw_tag[:16]}:{nonce}:{ts_hex}"
+        expected = hmac.new(
+            self._secret, payload.encode("ascii"), hashlib.sha256
+        ).hexdigest()
+        return hmac.compare_digest(sig, expected)
+
+
+class LoginRateLimiter:
+    """In-memory sliding-window brute-force limiter for standalone Admin UI login."""
+
+    def __init__(
+        self, max_failures: int = 8, window_seconds: int = 300
+    ) -> None:
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self._failures: dict[str, list[float]] = {}
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self.window_seconds
+        stale_keys = []
+        for k, timestamps in self._failures.items():
+            kept = [t for t in timestamps if t > cutoff]
+            if kept:
+                self._failures[k] = kept
+            else:
+                stale_keys.append(k)
+        for k in stale_keys:
+            self._failures.pop(k, None)
+
+    def is_locked(self, key: str, *, now: float | None = None) -> bool:
+        ts = time.monotonic() if now is None else now
+        self._prune(ts)
+        return len(self._failures.get(key, ())) >= self.max_failures
+
+    def record_failure(self, key: str, *, now: float | None = None) -> None:
+        ts = time.monotonic() if now is None else now
+        self._prune(ts)
+        self._failures.setdefault(key, []).append(ts)
+
+    def reset(self, key: str) -> None:
+        self._failures.pop(key, None)
 
 
 class SecretMasker:

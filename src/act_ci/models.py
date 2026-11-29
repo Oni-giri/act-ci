@@ -95,6 +95,7 @@ class RepoPublicView(BaseModel):
     has_credential: bool
     default_image: str
     timeout_seconds: int
+    allow_dind: bool = False
     created_at: str
     updated_at: str
 

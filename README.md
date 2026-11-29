@@ -31,6 +31,15 @@ docker compose up -d --build
 
 Then open `http://localhost:8755`.
 
+Optional environment variables for standalone Linux / classic Docker deployments (unset on Umbrel, where Umbrel's own proxy handles authentication and isolates the app):
+
+| Variable | Default (Compose / Python) | Purpose |
+| --- | --- | --- |
+| `ACT_CI_ADMIN_PASSWORD` | unset (disabled) | When set, requires password sign-in (`/login`) on all browser UI routes while keeping `/api/*` and `/mcp` on bearer tokens and `/healthz` open for local health checks. Leave unset behind Umbrel's `app_proxy`. |
+| `ACT_CI_ALLOW_DIND_JOBS` | `1` in Compose / `0` when unset | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). Disabled (`0`) when omitted on Umbrel. |
+| `ACT_CI_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
+| `ACT_CI_CONCURRENT_JOBS` | `1` | Maximum concurrent jobs `act` runs within a workflow run. |
+
 ---
 
 ## Adding a Repository

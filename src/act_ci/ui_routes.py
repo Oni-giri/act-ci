@@ -11,15 +11,22 @@ from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS
+from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci.db import VALID_RUN_STATUSES
 from act_ci.models import (
     ApiError,
     ForbiddenError,
     Principal,
     TriggerRunRequest,
+    UnauthorizedError,
 )
-from act_ci.security import CSRF_COOKIE_NAME, CsrfSigner
+from act_ci.security import (
+    ADMIN_SESSION_COOKIE_NAME,
+    AdminSessionSigner,
+    CSRF_COOKIE_NAME,
+    CsrfSigner,
+    LoginRateLimiter,
+)
 from act_ci.service import CiService
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -32,8 +39,55 @@ PROJECT_PALETTE = (
     "var(--project-amber)",
 )
 
+
+class AdminLoginRedirect(Exception):
+    """Raised when an unauthenticated browser hits a standalone Admin UI page."""
+
+    def __init__(self, location: str) -> None:
+        super().__init__(location)
+        self.location = location
+
+
+def _safe_next_path(raw_next: str | None) -> str:
+    if not raw_next:
+        return "/runs"
+    cleaned = raw_next.strip()
+    if (
+        not cleaned.startswith("/")
+        or cleaned.startswith("//")
+        or cleaned.startswith("/\\")
+        or "://" in cleaned
+        or any(ch in cleaned for ch in ("\r", "\n", "\x00"))
+    ):
+        return "/runs"
+    if cleaned.startswith("/login") or cleaned.startswith("/logout"):
+        return "/runs"
+    return cleaned
+
+
+def _is_https_request(request: Request) -> bool:
+    return (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "")
+        .split(",", 1)[0]
+        .strip()
+        .lower()
+        == "https"
+    )
+
+
+def _client_ip_for_login(request: Request) -> str:
+    peer = request.client.host if request.client and request.client.host else "unknown"
+    if peer in ("127.0.0.1", "::1"):
+        xff = request.headers.get("x-forwarded-for", "")
+        first = xff.split(",", 1)[0].strip()
+        if first:
+            return first
+    return peer
+
+
 def _require_admin_ui(request: Request) -> None:
-    """Reject any request carrying an Authorization bearer header on admin/UI routes."""
+    """Reject bearer tokens on all UI routes, and enforce optional standalone admin login."""
     auth = request.headers.get("authorization")
     if auth:
         # Also record attempted bearer access against admin UI in audit log if token is parseable
@@ -55,6 +109,28 @@ def _require_admin_ui(request: Request) -> None:
         except ApiError:
             pass
         raise ForbiddenError("Bearer tokens cannot access admin UI routes")
+
+    admin_session: AdminSessionSigner | None = getattr(
+        request.app.state, "admin_session", None
+    )
+    if admin_session is None:
+        return
+
+    path = request.url.path
+    if path in ("/healthz", "/login", "/logout") or path.startswith("/ui-assets/"):
+        return
+
+    cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+    if admin_session.verify(cookie_val):
+        return
+
+    if request.method in ("GET", "HEAD") and not path.endswith("/live"):
+        from urllib.parse import quote
+
+        target = path + (f"?{request.url.query}" if request.url.query else "")
+        safe_target = _safe_next_path(target)
+        raise AdminLoginRedirect(f"/login?next={quote(safe_target, safe='')}")
+    raise UnauthorizedError("Admin login required")
 
 
 ui_router = APIRouter(tags=["ui"], dependencies=[Depends(_require_admin_ui)])
@@ -174,23 +250,58 @@ def _render_template(
         "request": request,
         "active_nav": active_nav,
         "csrf_token": signer.issue(session_id=session_id),
+        "admin_auth_enabled": getattr(request.app.state, "admin_session", None)
+        is not None,
     }
     ctx.update(_shell_counts_and_repos(svc))
     ctx.update(extra)
     resp = templates.TemplateResponse(request, template_name, ctx, status_code=status_code)
     if needs_cookie:
-        is_https = (
-            request.url.scheme == "https"
-            or request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
-            == "https"
-        )
         resp.set_cookie(
             key=CSRF_COOKIE_NAME,
             value=session_id,
             max_age=signer.ttl_seconds,
             httponly=True,
             samesite="lax",
-            secure=is_https,
+            secure=_is_https_request(request),
+            path="/",
+        )
+    return resp
+
+
+def _render_login_template(
+    request: Request,
+    *,
+    next_path: str,
+    error: str | None = None,
+    status_code: int = 200,
+) -> HTMLResponse:
+    signer: CsrfSigner = request.app.state.csrf
+    existing_sid = request.cookies.get(CSRF_COOKIE_NAME)
+    if CsrfSigner.is_valid_session_id(existing_sid):
+        session_id = existing_sid  # type: ignore[assignment]
+        needs_cookie = False
+    else:
+        session_id = signer.generate_session_id()
+        needs_cookie = True
+
+    ctx: dict[str, Any] = {
+        "request": request,
+        "csrf_token": signer.issue(session_id=session_id),
+        "next_path": _safe_next_path(next_path),
+        "error": error,
+    }
+    resp = templates.TemplateResponse(
+        request, "login.html", ctx, status_code=status_code
+    )
+    if needs_cookie:
+        resp.set_cookie(
+            key=CSRF_COOKIE_NAME,
+            value=session_id,
+            max_age=signer.ttl_seconds,
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
             path="/",
         )
     return resp
@@ -270,6 +381,91 @@ async def ui_static_asset(asset_path: str, request: Request) -> Response:
 async def healthz(request: Request) -> JSONResponse:
     _require_admin_ui(request)
     return JSONResponse({"status": "ok"})
+
+
+# ---- Standalone Admin Login / Logout (active only when ACT_CI_ADMIN_PASSWORD is set) ----
+
+
+@ui_router.get("/login", response_class=HTMLResponse)
+async def ui_login_page(
+    request: Request,
+    next: str | None = Query(default=None),
+) -> Response:
+    _require_admin_ui(request)
+    target = _safe_next_path(next)
+    admin_session: AdminSessionSigner | None = getattr(
+        request.app.state, "admin_session", None
+    )
+    if admin_session is None or admin_session.verify(
+        request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+    ):
+        return RedirectResponse(url=target, status_code=303)
+    return _render_login_template(request, next_path=target)
+
+
+@ui_router.post("/login")
+async def ui_login_submit(
+    request: Request,
+    csrf_token: str = Form(default=""),
+    password: str = Form(default=""),
+    next: str = Form(default="/runs"),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    target = _safe_next_path(next)
+    admin_session: AdminSessionSigner | None = getattr(
+        request.app.state, "admin_session", None
+    )
+    if admin_session is None:
+        return RedirectResponse(url=target, status_code=303)
+
+    limiter: LoginRateLimiter = request.app.state.login_limiter
+    client_ip = _client_ip_for_login(request)
+    if limiter.is_locked(client_ip):
+        return _render_login_template(
+            request,
+            next_path=target,
+            error="Too many failed login attempts. Wait a few minutes and try again.",
+            status_code=429,
+        )
+
+    if not admin_session.check_password(password):
+        limiter.record_failure(client_ip)
+        return _render_login_template(
+            request,
+            next_path=target,
+            error="Incorrect administrator password.",
+            status_code=401,
+        )
+
+    limiter.reset(client_ip)
+    resp = RedirectResponse(url=target, status_code=303)
+    resp.set_cookie(
+        key=ADMIN_SESSION_COOKIE_NAME,
+        value=admin_session.issue(),
+        max_age=admin_session.ttl_seconds,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        path="/",
+    )
+    return resp
+
+
+@ui_router.post("/logout")
+async def ui_logout(
+    request: Request,
+    csrf_token: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    admin_session: AdminSessionSigner | None = getattr(
+        request.app.state, "admin_session", None
+    )
+    dest = "/login" if admin_session is not None else "/runs"
+    resp = RedirectResponse(url=dest, status_code=303)
+    resp.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path="/")
+    return resp
 
 
 # ---- Runs List & Trigger ----
@@ -422,6 +618,7 @@ async def ui_repos_page(
 ) -> HTMLResponse:
     _require_admin_ui(request)
     svc: CiService = request.app.state.service
+    cfg: Settings = request.app.state.settings
     raw_repos = svc.db.list_repos()
     repo_items = []
     edit_repo: dict[str, Any] | None = None
@@ -435,6 +632,7 @@ async def ui_repos_page(
             "has_credential": bool(r["encrypted_credential"]),
             "default_image": r["default_image"],
             "timeout_seconds": r["timeout_seconds"],
+            "allow_dind": bool(cfg.allow_dind_jobs and r.get("allow_dind")),
             "secret_keys": sec_keys,
             "updated_at": r["updated_at"],
         }
@@ -448,8 +646,9 @@ async def ui_repos_page(
         "repos",
         repos=repo_items,
         edit_repo=edit_repo,
-        default_image=DEFAULT_RUNNER_IMAGE,
+        default_image=cfg.default_runner_image,
         default_timeout=DEFAULT_TIMEOUT_SECONDS,
+        allow_dind_jobs=cfg.allow_dind_jobs,
         global_credential=svc.get_global_git_credential_status(),
         flash=flash,
         error=error,
@@ -492,6 +691,7 @@ async def ui_create_repo(
     credential_value: str = Form(default=""),
     default_image: str = Form(default=DEFAULT_RUNNER_IMAGE),
     timeout_seconds: int = Form(default=DEFAULT_TIMEOUT_SECONDS),
+    allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
@@ -506,6 +706,7 @@ async def ui_create_repo(
             credential_value=credential_value,
             default_image=default_image,
             timeout_seconds=timeout_seconds,
+            allow_dind=bool(allow_dind),
             secrets_dict=secrets_dict,
         )
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
@@ -528,6 +729,7 @@ async def ui_update_repo(
     credential_value: str = Form(default=""),
     default_image: str = Form(default=DEFAULT_RUNNER_IMAGE),
     timeout_seconds: int = Form(default=DEFAULT_TIMEOUT_SECONDS),
+    allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
     clear_secrets: str | None = Form(default=None),
 ) -> Response:
@@ -545,6 +747,7 @@ async def ui_update_repo(
             keep_existing_credential=True,
             default_image=default_image,
             timeout_seconds=timeout_seconds,
+            allow_dind=bool(allow_dind),
             secrets_updates=secrets_updates,
             replace_secrets=bool(clear_secrets),
         )

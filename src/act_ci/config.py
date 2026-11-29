@@ -26,6 +26,10 @@ class Settings:
     prune_until: str
     enable_worker: bool
     allow_loopback_callbacks: bool = False
+    concurrent_jobs: int = 1
+    allow_dind_jobs: bool = False
+    admin_password_env: str | None = None
+    default_runner_image: str = DEFAULT_RUNNER_IMAGE
 
     @property
     def db_path(self) -> Path:
@@ -78,6 +82,18 @@ def load_settings() -> Settings:
         "true",
         "yes",
     )
+    concurrent_jobs = max(
+        1, int(os.environ.get("ACT_CI_CONCURRENT_JOBS", "1"))
+    )
+    allow_dind_jobs = os.environ.get(
+        "ACT_CI_ALLOW_DIND_JOBS", "0"
+    ).lower() in ("1", "true", "yes")
+    raw_admin_pw = os.environ.get("ACT_CI_ADMIN_PASSWORD", "").strip()
+    admin_password_env = raw_admin_pw if raw_admin_pw else None
+    default_runner_image = (
+        os.environ.get("ACT_CI_DEFAULT_RUNNER_IMAGE", "").strip()
+        or DEFAULT_RUNNER_IMAGE
+    )
     return Settings(
         data_dir=data_dir,
         host=host,
@@ -93,4 +109,8 @@ def load_settings() -> Settings:
         prune_until=prune_until,
         enable_worker=enable_worker,
         allow_loopback_callbacks=allow_loopback_callbacks,
+        concurrent_jobs=concurrent_jobs,
+        allow_dind_jobs=allow_dind_jobs,
+        admin_password_env=admin_password_env,
+        default_runner_image=default_runner_image,
     )

@@ -200,6 +200,12 @@
           <span id="om-theme-label" style="font-size:13px;color:var(--ink-2)">Dark mode</span>
           <button type="button" role="switch" aria-checked="false" aria-labelledby="om-theme-label" class="om-switch" data-om-theme-toggle></button>
         </div>
+        {% if admin_auth_enabled %}
+        <form method="post" action="/logout" style="padding:4px 4px 0">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="om-btn om-btn-g" style="width:100%;justify-content:center">Sign out</button>
+        </form>
+        {% endif %}
       </div>
     </nav>
 

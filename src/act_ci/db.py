@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS repos (
     encrypted_credential TEXT NOT NULL DEFAULT '',
     default_image TEXT NOT NULL,
     timeout_seconds INTEGER NOT NULL DEFAULT 1800 CHECK (timeout_seconds >= 1),
+    allow_dind INTEGER NOT NULL DEFAULT 0 CHECK (allow_dind IN (0, 1)),
     encrypted_secrets TEXT NOT NULL DEFAULT '',
     secret_keys_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
@@ -289,6 +290,24 @@ class Database:
                         """,
                         (now,),
                     )
+
+                # Migration 3: add per-repo allow_dind column for optional DinD job access
+                cur3 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 3"
+                ).fetchone()
+                if not cur3:
+                    cols = {
+                        r["name"]
+                        for r in conn.execute("PRAGMA table_info(repos)").fetchall()
+                    }
+                    if "allow_dind" not in cols:
+                        conn.execute(
+                            "ALTER TABLE repos ADD COLUMN allow_dind INTEGER NOT NULL DEFAULT 0 CHECK (allow_dind IN (0, 1))"
+                        )
+                    conn.execute(
+                        "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?)",
+                        (now,),
+                    )
             finally:
                 conn.close()
 
@@ -464,6 +483,7 @@ class Database:
         timeout_seconds: int,
         encrypted_secrets: str,
         secret_keys_json: str,
+        allow_dind: bool = False,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
@@ -471,9 +491,9 @@ class Database:
                 """
                 INSERT INTO repos (
                     name, git_url, credential_type, encrypted_credential,
-                    default_image, timeout_seconds, encrypted_secrets, secret_keys_json,
+                    default_image, timeout_seconds, allow_dind, encrypted_secrets, secret_keys_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     name,
@@ -482,6 +502,7 @@ class Database:
                     encrypted_credential,
                     default_image,
                     timeout_seconds,
+                    1 if allow_dind else 0,
                     encrypted_secrets,
                     secret_keys_json,
                     now,
@@ -505,6 +526,7 @@ class Database:
         timeout_seconds: int,
         encrypted_secrets: str,
         secret_keys_json: str,
+        allow_dind: bool = False,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
@@ -517,6 +539,7 @@ class Database:
                     encrypted_credential = ?,
                     default_image = ?,
                     timeout_seconds = ?,
+                    allow_dind = ?,
                     encrypted_secrets = ?,
                     secret_keys_json = ?,
                     updated_at = ?
@@ -529,6 +552,7 @@ class Database:
                     encrypted_credential,
                     default_image,
                     timeout_seconds,
+                    1 if allow_dind else 0,
                     encrypted_secrets,
                     secret_keys_json,
                     now,

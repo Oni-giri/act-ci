@@ -7,7 +7,7 @@ from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from act_ci import __version__
 from act_ci.api_routes import api_router
@@ -16,9 +16,9 @@ from act_ci.db import Database
 from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError
 from act_ci.runner import RunnerWorker
-from act_ci.security import CsrfSigner, SecretBox
+from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
-from act_ci.ui_routes import ui_router
+from act_ci.ui_routes import AdminLoginRedirect, ui_router
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -28,6 +28,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     db = Database(cfg.db_path)
     secret_box = SecretBox.from_data_dir(cfg.data_dir, env_key=cfg.master_key_env)
     csrf_signer = CsrfSigner(secret_box.derive_csrf_secret(cfg.csrf_secret_env))
+    admin_session = (
+        AdminSessionSigner(
+            secret_box.derive_admin_session_secret(),
+            cfg.admin_password_env,
+        )
+        if cfg.admin_password_env
+        else None
+    )
+    login_limiter = LoginRateLimiter()
     worker = RunnerWorker(db=db, secret_box=secret_box, settings=cfg)
     service = CiService(
         db=db,
@@ -59,8 +68,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.db = db
     app.state.secret_box = secret_box
     app.state.csrf = csrf_signer
+    app.state.admin_session = admin_session
+    app.state.login_limiter = login_limiter
     app.state.worker = worker
     app.state.service = service
+
+    @app.exception_handler(AdminLoginRedirect)
+    async def handle_admin_login_redirect(
+        request: Request, exc: AdminLoginRedirect
+    ) -> RedirectResponse:
+        return RedirectResponse(url=exc.location, status_code=303)
 
     @app.exception_handler(ApiError)
     async def handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
