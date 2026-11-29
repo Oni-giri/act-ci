@@ -90,7 +90,7 @@ def map_act_json_event(event: dict[str, Any]) -> dict[str, Any]:
         or event.get("jobResult")
         or ""
     ).lower()
-    raw_output = event.get("rawOutput") is True
+    raw_output = bool(event.get("raw_output") or event.get("rawOutput"))
     msg = str(event.get("msg") or "")
 
     status: str | None = None
@@ -773,6 +773,16 @@ class RunnerWorker:
 
         return None
 
+    @staticmethod
+    def _detect_local_container_ip() -> str | None:
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+            if ip and not ip.startswith("127."):
+                return ip
+        except OSError:
+            pass
+        return None
+
     def build_act_command(
         self,
         *,
@@ -781,8 +791,12 @@ class RunnerWorker:
         workflow_arg: str | None,
         workspace_dir: Path,
         secret_file: Path,
+        allow_dind: bool = False,
+        artifact_dir: Path | None = None,
+        artifact_addr: str | None = None,
     ) -> list[str]:
         """Build nektos/act v0.2.98 invocation using verified flags only (copy mode, JSON output)."""
+        daemon_sock = self.slot.docker_host if allow_dind else "-"
         cmd: list[str] = [self.settings.act_binary]
         if event_name:
             cmd.append(event_name)
@@ -792,15 +806,29 @@ class RunnerWorker:
                 str(workspace_dir),
                 "--json",
                 "--rm",
+                "--pull=false",
+                "--concurrent-jobs",
+                str(max(1, self.settings.concurrent_jobs)),
                 "--no-cache-server",
                 "--action-cache-path",
                 str(self.slot.cache_dir / "actions"),
                 "--container-daemon-socket",
-                "-",
+                daemon_sock,
                 "--secret-file",
                 str(secret_file),
             ]
         )
+        if allow_dind:
+            cmd.extend(
+                [
+                    "--container-options",
+                    "-v /tmp:/tmp -v /home/runner/work/_temp:/home/runner/work/_temp --network=host",
+                ]
+            )
+        if artifact_dir is not None:
+            cmd.extend(["--artifact-server-path", str(artifact_dir)])
+            if artifact_addr:
+                cmd.extend(["--artifact-server-addr", artifact_addr])
         for label in ACT_PLATFORM_LABELS:
             cmd.extend(["-P", f"{label}={default_image}"])
         if workflow_arg:
@@ -831,12 +859,28 @@ class RunnerWorker:
         finally:
             os.close(fd)
 
+        allow_dind = bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind"))
+        enable_art = os.environ.get("ACT_CI_ARTIFACT_SERVER", "0").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        artifact_dir: Path | None = None
+        artifact_addr: str | None = None
+        if enable_art:
+            artifact_dir = run_tmp_dir / "artifacts"
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            artifact_addr = self._detect_local_container_ip() if allow_dind else None
+
         cmd = self.build_act_command(
             default_image=repo_row["default_image"],
             event_name=run_row.get("event_name"),
             workflow_arg=workflow_arg,
             workspace_dir=workspace_dir,
             secret_file=secret_file,
+            allow_dind=allow_dind,
+            artifact_dir=artifact_dir,
+            artifact_addr=artifact_addr,
         )
 
         act_home = run_tmp_dir / "act-home"
@@ -847,9 +891,10 @@ class RunnerWorker:
             "XDG_CACHE_HOME": str(self.slot.cache_dir),
             "XDG_CONFIG_HOME": str(act_home / ".config"),
             "DOCKER_HOST": self.slot.docker_host,
-            "ACT_CONTAINER_DAEMON_SOCKET": "-",
             "LC_ALL": "C.UTF-8",
         }
+        if not allow_dind:
+            env["ACT_CONTAINER_DAEMON_SOCKET"] = "-"
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,

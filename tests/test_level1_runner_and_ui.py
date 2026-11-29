@@ -59,7 +59,7 @@ def test_act_command_flags_verified_against_act_v0_2_98_help(test_settings: Sett
             [str(act_bin), "--help"], check=True, capture_output=True, text=True
         ).stdout
         used_long_flags = [
-            tok for tok in cmd if tok.startswith("--")
+            tok.split("=", 1)[0] for tok in cmd if tok.startswith("--")
         ]
         for fl in used_long_flags:
             assert fl in help_out, f"Flag {fl} not documented in act v0.2.98 --help"
@@ -311,3 +311,200 @@ def test_web_ui_pages_filters_forms_and_csrf(client: TestClient) -> None:
     )
     assert cancel.status_code == 200
     assert "Cancelled" in cancel.text
+
+
+def test_map_act_json_event_preserves_snake_case_raw_output() -> None:
+    """nektos/act v0.2.98 emits snake_case raw_output=True; indented lines must not be stripped."""
+    from act_ci.runner import map_act_json_event
+
+    ev = map_act_json_event(
+        {
+            "jobID": "go",
+            "job": "CI/go",
+            "step": "make test",
+            "stepID": ["4"],
+            "stage": "Main",
+            "raw_output": True,
+            "msg": "    handoff_test.go:688: this browser already has a handoff open",
+        }
+    )
+    assert (
+        ev["append_text"]
+        == "    handoff_test.go:688: this browser already has a handoff open\n"
+    )
+
+
+def test_optional_dind_jobs_disabled_by_default_and_enabled_when_configured(
+    test_settings: Settings,
+) -> None:
+    """Umbrel default (allow_dind_jobs=False) hides and ignores allow_dind; classic Docker enables it."""
+    from dataclasses import replace
+
+    # 1. Default (Umbrel mode): allow_dind_jobs is False
+    umbrel_app = create_app(test_settings)
+    u_client = TestClient(umbrel_app)
+    repos_html = u_client.get("/repos").text
+    assert "allow-dind-input" not in repos_html
+    csrf = _extract_csrf(repos_html)
+    u_client.post(
+        "/repos",
+        data={
+            "csrf_token": csrf,
+            "name": "umbrel-repo",
+            "git_url": "https://github.com/example/umbrel-repo.git",
+            "credential_type": "none",
+            "default_image": "catthehacker/ubuntu:act-22.04",
+            "timeout_seconds": "600",
+            "allow_dind": "1",
+        },
+    )
+    stored = umbrel_app.state.db.get_repo_by_name("umbrel-repo")
+    assert stored is not None
+    assert stored["allow_dind"] == 0
+
+    # 2. Classic Docker mode: allow_dind_jobs=True
+    docker_cfg = replace(
+        test_settings,
+        data_dir=test_settings.data_dir / "classic",
+        allow_dind_jobs=True,
+    )
+    docker_app = create_app(docker_cfg)
+    d_client = TestClient(docker_app)
+    d_html = d_client.get("/repos").text
+    assert "allow-dind-input" in d_html
+    d_csrf = _extract_csrf(d_html)
+    d_client.post(
+        "/repos",
+        data={
+            "csrf_token": d_csrf,
+            "name": "docker-repo",
+            "git_url": "https://github.com/example/docker-repo.git",
+            "credential_type": "none",
+            "default_image": "ghcr.io/catthehacker/ubuntu:runner-24.04",
+            "timeout_seconds": "1800",
+            "allow_dind": "1",
+        },
+    )
+    d_stored = docker_app.state.db.get_repo_by_name("docker-repo")
+    assert d_stored is not None
+    assert d_stored["allow_dind"] == 1
+
+    # Agent registration over API never enables allow_dind automatically
+    _, op_tok = docker_app.state.service.create_token(name="op", role="operator")
+    reg_res = d_client.post(
+        "/api/v1/repos",
+        headers={"Authorization": f"Bearer {op_tok}"},
+        json={"name": "agent-repo", "git_url": "https://github.com/example/agent-repo.git"},
+    )
+    assert reg_res.status_code == 201
+    assert reg_res.json()["allow_dind"] is False
+
+    # Verify build_act_command mounts DinD socket + temp paths when allow_dind=True
+    worker: RunnerWorker = docker_app.state.worker
+    cmd = worker.build_act_command(
+        default_image="ghcr.io/catthehacker/ubuntu:runner-24.04",
+        event_name="pull_request",
+        workflow_arg=None,
+        workspace_dir=Path("/tmp/ws"),
+        secret_file=Path("/tmp/sec"),
+        allow_dind=True,
+    )
+    idx = cmd.index("--container-daemon-socket")
+    assert cmd[idx + 1] == docker_cfg.docker_host
+    assert "--container-options" in cmd
+
+
+def test_optional_admin_password_login_logout_and_lockout(
+    test_settings: Settings,
+) -> None:
+    """When ACT_CI_ADMIN_PASSWORD is set, browser UI requires login while /healthz and /api/* keep working."""
+    from dataclasses import replace
+
+    cfg = replace(
+        test_settings,
+        data_dir=test_settings.data_dir / "authed",
+        admin_password_env="correct-horse-battery-staple",
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    # /healthz stays open for local Docker/systemd probes, while rejecting bearer tokens
+    assert client.get("/healthz").status_code == 200
+    assert (
+        client.get("/login", headers={"Authorization": "Bearer actci_fake"}).status_code
+        == 403
+    )
+
+    # Unauthenticated UI GET redirects to /login?next=...
+    r = client.get("/repos", follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/login?next=%2Frepos"
+
+    # Unauthenticated POST or /live JSON returns 401
+    assert client.get("/runs/run_missing/live").status_code == 401
+
+    # Open-redirect attempt falls back to /runs
+    login_page = client.get("/login?next=//evil.example/phish")
+    assert login_page.status_code == 200
+    csrf = _extract_csrf(login_page.text)
+
+    # Wrong password returns 401
+    bad = client.post(
+        "/login",
+        data={"csrf_token": csrf, "password": "wrong", "next": "//evil.example/phish"},
+        follow_redirects=False,
+    )
+    assert bad.status_code == 401
+    assert "Incorrect administrator password" in bad.text
+
+    # Valid password issues HttpOnly session cookie and redirects to safe /runs
+    csrf2 = _extract_csrf(bad.text)
+    good = client.post(
+        "/login",
+        data={
+            "csrf_token": csrf2,
+            "password": "correct-horse-battery-staple",
+            "next": "//evil.example/phish",
+        },
+        follow_redirects=False,
+    )
+    assert good.status_code == 303
+    assert good.headers["location"] == "/runs"
+
+    # Authenticated browser can now view /repos and sees Sign out button
+    authed_repos = client.get("/repos")
+    assert authed_repos.status_code == 200
+    assert "Sign out" in authed_repos.text
+
+    # Rotating ACT_CI_ADMIN_PASSWORD immediately invalidates previously issued cookies
+    rotated_app = create_app(
+        replace(cfg, admin_password_env="new-rotated-admin-password")
+    )
+    rotated_client = TestClient(rotated_app, cookies=dict(client.cookies))
+    assert rotated_client.get("/repos", follow_redirects=False).status_code == 303
+
+    # Sign out clears cookie
+    logout_csrf = _extract_csrf(authed_repos.text)
+    out = client.post("/logout", data={"csrf_token": logout_csrf}, follow_redirects=False)
+    assert out.status_code == 303
+    assert out.headers["location"] == "/login"
+    assert client.get("/repos", follow_redirects=False).status_code == 303
+
+    # Brute-force lockout after 8 failed attempts
+    fresh = TestClient(app)
+    page = fresh.get("/login")
+    c_tok = _extract_csrf(page.text)
+    for _ in range(8):
+        res = fresh.post(
+            "/login", data={"csrf_token": c_tok, "password": "wrong", "next": "/runs"}
+        )
+        c_tok = _extract_csrf(res.text)
+    locked = fresh.post(
+        "/login",
+        data={
+            "csrf_token": c_tok,
+            "password": "correct-horse-battery-staple",
+            "next": "/runs",
+        },
+    )
+    assert locked.status_code == 429
