@@ -1,4 +1,4 @@
-{% from "_macros.html" import icon_pipeline, icon_issues, icon_board, icon_access, icon_shield_check, icon_search %}
+{% from "_macros.html" import icon_pipeline, icon_bell, icon_board, icon_access, icon_shield_check, icon_search %}
 <!doctype html>
 <html lang="en" data-theme="auto">
 <head>
@@ -122,6 +122,42 @@
       flex-direction: column;
       gap: 24px;
     }
+    .om-count {
+      font-variant-numeric: tabular-nums;
+    }
+    .om-nav-ic {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      margin-right: 2px;
+      flex: none;
+    }
+    .om-ic-count {
+      position: absolute;
+      top: -5px;
+      right: -5px;
+      min-width: 15px;
+      height: 15px;
+      padding: 0 3.5px;
+      box-sizing: border-box;
+      border-radius: var(--radius-full);
+      background: var(--accent);
+      color: var(--on-accent);
+      box-shadow: 0 0 0 1.5px var(--canvas);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+    .om-ic-count-alert {
+      background: var(--alert);
+    }
     .om-mobile-nav {
       display: none;
     }
@@ -185,12 +221,12 @@
             <span class="om-count">{{ nav_runs_count }}</span>
           </a>
           <a class="om-nav {% if on_attention %}om-nav-on{% endif %}" href="/runs?status=attention" {% if on_attention %}aria-current="page"{% endif %}>
-            {{ icon_issues() }}Needs attention
-            {% if nav_attention_count > 0 %}
-              <span class="om-count om-count-alert">{{ nav_attention_count }}<span class="om-sr"> runs needing attention</span></span>
-            {% else %}
-              <span class="om-count">0</span>
-            {% endif %}
+            <span class="om-nav-ic">
+              {{ icon_bell() }}
+              {% if nav_attention_count > 0 %}
+                <span class="om-ic-count">{{ nav_attention_count }}<span class="om-sr"> runs needing attention</span></span>
+              {% endif %}
+            </span>Needs attention
           </a>
           <a class="om-nav {% if active_nav == 'repos' %}om-nav-on{% endif %}" href="/repos" {% if active_nav == 'repos' %}aria-current="page"{% endif %}>
             {{ icon_board() }}Repositories
@@ -218,10 +254,12 @@
           <span class="om-count">{{ nav_tokens_count }}</span>
         </a>
         <a class="om-nav {% if active_nav == 'activity' %}om-nav-on{% endif %}" href="/activity" {% if active_nav == 'activity' %}aria-current="page"{% endif %}>
-          {{ icon_shield_check() }}Activity log
-          {% if nav_denied_count > 0 %}
-            <span class="om-count om-count-alert">{{ nav_denied_count }}<span class="om-sr"> blocked requests</span></span>
-          {% endif %}
+          <span class="om-nav-ic">
+            {{ icon_shield_check() }}
+            {% if nav_denied_count > 0 %}
+              <span class="om-ic-count om-ic-count-alert">{{ nav_denied_count }}<span class="om-sr"> blocked requests</span></span>
+            {% endif %}
+          </span>Activity log
         </a>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 8px 0;margin-top:4px;border-top:1px solid var(--glass-line)">
           <span id="om-theme-label" style="font-size:13px;color:var(--ink-2)">Dark mode</span>
