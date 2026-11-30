@@ -1,4 +1,4 @@
-{% from "_macros.html" import icon_pipeline, icon_board, icon_access, icon_shield_check, icon_search %}
+{% from "_macros.html" import icon_pipeline, icon_issues, icon_board, icon_access, icon_shield_check, icon_search %}
 <!doctype html>
 <html lang="en" data-theme="auto">
 <head>
@@ -162,9 +162,18 @@
       </a>
 
       <div class="om-nav-group">
-        <a class="om-nav {% if active_nav == 'runs' %}om-nav-on{% endif %}" href="/runs" {% if active_nav == 'runs' %}aria-current="page"{% endif %}>
+        {% set on_attention = (active_nav == 'runs' and selected_status is defined and selected_status == 'attention') %}
+        <a class="om-nav {% if active_nav == 'runs' and not on_attention %}om-nav-on{% endif %}" href="/runs" {% if active_nav == 'runs' and not on_attention %}aria-current="page"{% endif %}>
           {{ icon_pipeline() }}Runs
           <span class="om-count">{{ nav_runs_count }}</span>
+        </a>
+        <a class="om-nav {% if on_attention %}om-nav-on{% endif %}" href="/runs?status=attention" {% if on_attention %}aria-current="page"{% endif %}>
+          {{ icon_issues() }}Needs attention
+          {% if nav_attention_count > 0 %}
+            <span class="om-count om-count-alert">{{ nav_attention_count }}<span class="om-sr"> runs needing attention</span></span>
+          {% else %}
+            <span class="om-count">0</span>
+          {% endif %}
         </a>
         <a class="om-nav {% if active_nav == 'repos' %}om-nav-on{% endif %}" href="/repos" {% if active_nav == 'repos' %}aria-current="page"{% endif %}>
           {{ icon_board() }}Repositories
@@ -239,6 +248,7 @@
       <div id="om-cmd-list" style="padding:8px;max-height:380px;overflow:auto" role="listbox">
         <div class="om-palette-g">Pages</div>
         <a class="om-palette-it" href="/runs" data-cmd-item><span style="flex:1">Open workflow runs</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/runs</span></a>
+        <a class="om-palette-it" href="/runs?status=attention" data-cmd-item><span style="flex:1">Open runs needing attention</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/runs?status=attention</span></a>
         <a class="om-palette-it" href="/repos" data-cmd-item><span style="flex:1">Manage repositories</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/repos</span></a>
         <a class="om-palette-it" href="/tokens" data-cmd-item><span style="flex:1">Manage API tokens</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/tokens</span></a>
         <a class="om-palette-it" href="/activity" data-cmd-item><span style="flex:1">Inspect activity audit log</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/activity</span></a>

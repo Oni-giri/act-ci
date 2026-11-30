@@ -16,57 +16,14 @@
     {% endif %}
   </header>
 
-  {% if not selected_status %}
-  <section aria-labelledby="needs-you" style="display:flex;flex-direction:column;gap:10px">
-    <div style="display:flex;align-items:baseline;gap:10px">
-      <h2 id="needs-you" class="om-section-t">Needs attention</h2>
-      <span class="om-hint">Active slot jobs and recent failures come here</span>
-    </div>
-
-    {% if attention_runs %}
-      <div class="om-grid">
-        {% for ar in attention_runs %}
-        <article class="om-card" style="padding:16px 18px;display:flex;flex-direction:column;gap:10px">
-          <div style="display:flex;align-items:center;gap:8px">
-            {{ status_glyph(ar.status) }}
-            {% if ar.private %}<span class="om-mark om-m-sealed">Private</span>{% endif %}
-            <span class="om-mono" style="margin-left:auto;font-size:12px;color:var(--ink-subtle)">{{ ar.id }}</span>
-          </div>
-          <a href="/runs/{{ ar.id }}" style="font-size:14.5px;font-weight:600;color:var(--ink);text-decoration:none">
-            {{ ar.repo }} <span class="om-mono" style="font-weight:400;font-size:12.5px;color:var(--ink-muted)">@ {{ ar.ref }}</span>
-          </a>
-          <div style="font-size:13px;color:var(--ink-muted)">
-            {% if ar.error_message %}
-              {{ ar.error_message }}
-            {% elif ar.status == 'running' %}
-              Running inside the isolated sidecar container.
-            {% else %}
-              Waiting in queue for the runner slot.
-            {% endif %}
-          </div>
-          <div style="display:flex;gap:8px;align-items:center">
-            <a class="om-btn om-btn-g om-btn-sm" href="/runs/{{ ar.id }}">Open run</a>
-            {% if ar.status in ('queued', 'running') %}
-              <form method="post" action="/runs/{{ ar.id }}/cancel" style="margin:0">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="om-btn om-btn-d om-btn-sm">Stop run</button>
-              </form>
-            {% endif %}
-          </div>
-        </article>
-        {% endfor %}
-      </div>
-    {% else %}
-      <div class="om-empty">Nothing waiting on you. Queued jobs and failed runs appear here automatically.</div>
-    {% endif %}
-  </section>
-  {% endif %}
-
   <section class="om-card" aria-label="Runs list" style="overflow:hidden">
     <div class="om-tabs" role="tablist" aria-label="Filter runs by status">
       {% set repo_qs = ('repo=' ~ (selected_repo|urlencode) ~ '&') if selected_repo else '' %}
       <a role="tab" aria-selected="{{ 'true' if not selected_status else 'false' }}" href="/runs{% if selected_repo %}?repo={{ selected_repo|urlencode }}{% endif %}" class="om-stab {% if not selected_status %}om-stab-on{% endif %}" style="text-decoration:none">
         All <span class="om-stab-n">{{ tab_total }}</span>
+      </a>
+      <a role="tab" aria-selected="{{ 'true' if selected_status == 'attention' else 'false' }}" href="/runs?{{ repo_qs }}status=attention" class="om-stab {% if selected_status == 'attention' %}om-stab-on{% endif %}" style="text-decoration:none">
+        <span class="om-st {% if attention_has_failed %}om-st-ret{% elif attention_count > 0 %}om-st-prog{% else %}om-st-open{% endif %}" aria-hidden="true"></span>Needs attention <span class="om-stab-n">{{ attention_count }}</span>
       </a>
       <a role="tab" aria-selected="{{ 'true' if selected_status == 'running' else 'false' }}" href="/runs?{{ repo_qs }}status=running" class="om-stab {% if selected_status == 'running' %}om-stab-on{% endif %}" style="text-decoration:none">
         <span class="om-st om-st-prog" aria-hidden="true"></span>Running <span class="om-stab-n">{{ tab_counts.get('running', 0) }}</span>
@@ -100,6 +57,7 @@
       <label for="filter-status" class="om-sr">Filter by status</label>
       <select id="filter-status" name="status" class="om-fld" style="width:auto;min-width:150px;padding:5px 10px;font-size:13px" onchange="this.form.submit()">
         <option value="">All statuses</option>
+        <option value="attention" {% if selected_status == 'attention' %}selected{% endif %}>Needs attention</option>
         {% for st in statuses %}
           <option value="{{ st }}" {% if selected_status == st %}selected{% endif %}>{{ st|replace('_', ' ')|capitalize }}</option>
         {% endfor %}
@@ -122,7 +80,7 @@
         <span class="om-cond">
           <span class="om-cond-k">Status</span>
           <span class="om-cond-op">is</span>
-          <span>{{ selected_status }}</span>
+          <span>{{ 'Needs attention' if selected_status == 'attention' else selected_status|replace('_', ' ') }}</span>
           <a class="om-cond-x" href="/runs{% if selected_repo %}?repo={{ selected_repo|urlencode }}{% endif %}" aria-label="Clear status filter" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none">×</a>
         </span>
       {% endif %}
@@ -174,7 +132,17 @@
               {% endif %}
             </td>
             <td class="om-mono" style="font-size:12.5px;color:var(--ink-muted)">{{ (run.triggered_by or 'admin-ui')|lower }}</td>
-            <td style="font-size:12.5px;color:var(--ink-subtle);font-variant-numeric:tabular-nums">{{ run.started_at or run.created_at }}</td>
+            <td style="font-size:12.5px;color:var(--ink-subtle);font-variant-numeric:tabular-nums">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <span>{{ run.started_at or run.created_at }}</span>
+                {% if run.status in ('queued', 'running') %}
+                  <form method="post" action="/runs/{{ run.id }}/cancel" style="margin:0" onclick="event.stopPropagation()">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="om-btn om-btn-d om-btn-sm">Stop run</button>
+                  </form>
+                {% endif %}
+              </div>
+            </td>
           </tr>
           {% endfor %}
         </tbody>
@@ -183,7 +151,9 @@
     {% else %}
       <div style="padding:18px">
         <div class="om-empty">
-          {% if repos %}
+          {% if selected_status == 'attention' %}
+            Nothing needs attention right now. Active jobs and unresolved failures appear here.
+          {% elif repos %}
             No workflow runs match the current filter. Trigger a run to execute workflows in the sidecar container.
           {% else %}
             No repositories are configured yet. Add a repository on the Repositories page to start running workflows.
