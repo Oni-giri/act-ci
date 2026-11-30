@@ -583,7 +583,7 @@ def test_needs_attention_tab_clears_superseded_failures(
     att_before = client.get("/runs?status=attention")
     assert att_before.status_code == 200
     assert old_fail["id"] in att_before.text
-    assert "om-count-alert" in att_before.text
+    assert 'class="om-count om-count-alert"' in att_before.text
     # No top card grid pushing the table around on /runs
     all_page = client.get("/runs")
     assert 'id="needs-you"' not in all_page.text
@@ -613,7 +613,7 @@ def test_needs_attention_tab_clears_superseded_failures(
     assert att_after.status_code == 200
     assert old_fail["id"] not in att_after.text
     assert "Nothing needs attention right now." in att_after.text
-    assert "om-count-alert" not in att_after.text
+    assert 'class="om-count om-count-alert"' not in att_after.text
 
     # Historical Failed tab still preserves old_fail
     failed_tab = client.get("/runs?status=failed")
