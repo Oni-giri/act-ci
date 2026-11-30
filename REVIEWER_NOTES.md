@@ -1,12 +1,16 @@
-# Reviewer Notes — Act-CI (`yakitori-act-ci` v0.1.0)
+# Reviewer Notes — Act-CI (`yakitori-act-ci`)
+
+_Image versions below are as of 2026-11-30. Test results from the original v0.1.0 review are labelled as such._
 
 ## 1. Package & Repository Overview
 
 - **Umbrel App ID:** `yakitori-act-ci` (`manifestVersion: 2`, `storage.dataRoot: data`, host port `8755`, internal web port `8080`)
 - **Upstream Source Repo:** [`https://github.com/Oni-giri/act-ci`](https://github.com/Oni-giri/act-ci)
-- **Store Branch:** [`feat/yakitori-act-ci`](https://github.com/Oni-giri/yakitoris-app-store/tree/feat/yakitori-act-ci) in `Oni-giri/yakitoris-app-store` (diff touches **only** `yakitori-act-ci/`, zero personal values/IPs/tokens)
+- **Store Package:** [`yakitori-act-ci/`](https://github.com/Oni-giri/yakitoris-app-store/tree/master/yakitori-act-ci) on `master` in `Oni-giri/yakitoris-app-store`
 - **Pinned Multi-Arch Images (`linux/amd64` + `linux/arm64`):**
-  - `web`: `ghcr.io/oni-giri/act-ci:0.1.0@sha256:1ea8f527fdcf38d003adf4f22b15e00a312a23bca97cafb2eb2d5cb7125df5f9` (bundles Python 3.12, FastAPI, SQLite, static Docker CLI `27.5.1`, and `nektos/act` `v0.2.98` verified by SHA-256)
+  - `web`, latest published: `ghcr.io/oni-giri/act-ci:0.1.6@sha256:123662be16bbf6eb073aa93042a91b38437dfc3f8bfcffe53d89f8c4040fb4ea`
+  - `web`, pinned by the Umbrel store package: `ghcr.io/oni-giri/act-ci:0.1.5@sha256:729e1288f8f21585489020e080826e32bdc5415c5aa244c6aa18dcc8d59f4335`
+  - The `web` image bundles Python 3.12, FastAPI, SQLite, static Docker CLI `27.5.1`, and `nektos/act` `v0.2.98` verified by SHA-256
   - `docker` (DinD sidecar): `docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997`
 
 ---
@@ -23,7 +27,7 @@ WARNING access.privileged yakitori-act-ci/docker-compose.yml:14
 ### Why `privileged: true` is required and how blast radius is minimized
 1. **No Host Docker Socket:** Act-CI **never** mounts `/var/run/docker.sock` from the Umbrel host. Instead, following the `onedev` pattern in `getumbrel/umbrel-apps`, it runs a dedicated `docker:27.2.0-dind` sidecar so workflow job and service containers (e.g. Postgres) run inside an isolated daemon and cannot see or control other Umbrel containers.
 2. **No `network_mode: host`:** Unlike `onedev`, `yakitori-act-ci` keeps the DinD sidecar on standard bridge networking and shares only an app-private Unix socket directory (`${APP_DATA_DIR}/data/dind-run:/var/run/dind`) with `web`.
-3. **Socket Withheld from Workflow Containers:** Act-CI invokes `act` in default **copy mode** (never `--bind`) and passes `--container-daemon-socket -`, so untrusted workflow steps do not receive the DinD socket either.
+3. **Socket Withheld from Workflow Containers:** Act-CI invokes `act` in default **copy mode** (never `--bind`) and passes `--container-daemon-socket -`, so workflow steps do not receive the DinD socket, unless the server sets `ACT_CI_ALLOW_DIND_JOBS=1` **and** the repository's **Allow Docker inside workflow jobs** toggle is on. The Umbrel package leaves that variable unset (off); the standalone `docker-compose.yml` sets it to `1`, with the toggle still off by default for each repository.
 4. **Prominent User Disclosure:** The top of `description` in `umbrel-app.yml` explicitly discloses that Act-CI runs a privileged Docker-in-Docker sidecar container and executes repository workflow code.
 
 ---
@@ -46,8 +50,9 @@ WARNING access.privileged yakitori-act-ci/docker-compose.yml:14
 
 ## 4. Context Note on GitHub Actions CI & Testing Performed
 
-- **Why CI triggers are tag/manual-only:** The repository owner's private-repo GitHub Actions minutes were exhausted (which is the exact motivation for building Act-CI!). Accordingly, `.github/workflows/ci-publish.yml` in `Oni-giri/act-ci` is configured to run only on `v*` release tags or explicit `workflow_dispatch` rather than every branch push.
-- **What was executed and proved** (full command-by-command matrix in [`EVIDENCE.md`](EVIDENCE.md)):
+- **When CI runs:** `.github/workflows/tests.yml` runs the Level 1 suite on every pull request and every push to `main`. The slower Level 2–4 checks and image publishing stay in `.github/workflows/ci-publish.yml`, which runs only on `v*` release tags or a manual `workflow_dispatch` (a manual run never publishes). CI was originally tag/manual-only because the owner's private-repo GitHub Actions minutes had run out; the repository is now public.
+- **Latest release (v0.1.6):** results, and what they do not cover, are in [`EVIDENCE.md`](EVIDENCE.md#1-latest-release-v016). In particular, Level 4 tested the store's pinned 0.1.5 image, not 0.1.6.
+- **What the original v0.1.0 review executed and proved** (full command-by-command matrix in [`EVIDENCE.md`](EVIDENCE.md#2-v010-evidence-table)):
   1. **Level 1 (Local container & Ubuntu 26.04 `amd64`):** `.venv/bin/pytest -m "not docker" -v` — **74/74 passed** (exhaustive API + MCP permission matrix with route/tool completeness guard, private-run canary non-leak test, token hashing/revocation, Fernet encryption at rest + log masking, append-only audit trigger checks, `act` v0.2.98 flag check, UI + CSRF).
   2. **Level 2 (Real `docker:27.2.0-dind` daemon, `amd64`, GitHub Actions run `45719436439`):** `pytest -m "docker" -v` — **all passed** (passing/failing commits, overlay + replacement workflow, 8s timeout kill, live container cancel, Postgres 16 service container workflow, two-run FIFO single-slot queue, callback POST delivery, zero leftover workspaces or containers in `docker ps -a`).
   3. **Level 3 (Plain Docker Compose stack smoke test, `amd64`, run `45719436439`):** `python3 scripts/level3_smoke_test.py` — **passed** (UI token & repo creation → REST trigger → UI live log polling → MCP status & log read; explicitly **not** counted as Umbrel verification).

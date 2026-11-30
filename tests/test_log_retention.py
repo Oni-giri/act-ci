@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 
 from act_ci.db import LOG_CLEARED_PREFIX, Database
@@ -103,3 +106,124 @@ def test_clear_old_logs_rejects_out_of_range_days(client: TestClient) -> None:
         )
         assert resp.status_code == 303
         assert "Days+must+be+between" in resp.headers["location"]
+
+
+def _actual_log_bytes(db: Database) -> int:
+    with db.connection() as conn:
+        rows = conn.execute("SELECT log_text FROM run_steps").fetchall()
+    return sum(
+        len(r["log_text"].encode("utf-8"))
+        for r in rows
+        if not r["log_text"].startswith(LOG_CLEARED_PREFIX)
+    )
+
+
+def test_log_sizes_track_appends_truncation_and_clearing(client: TestClient) -> None:
+    svc = client.app.state.service
+    db: Database = svc.db
+    svc.create_repo_admin(name="app", git_url="https://github.com/example/app.git")
+    repo = db.get_repo_by_name("app")
+
+    old = _seed_run(db, repo, log="héllo ✓\n", status="passed", age_days=40)
+    recent = _seed_run(db, repo, log="", status=None, age_days=1)
+    assert db.run_log_stats() == {"runs": 1, "bytes": len("héllo ✓\n".encode("utf-8"))}
+
+    def append(step_id: str, text: str, limit: int = 20) -> None:
+        db.upsert_step_log(
+            recent, job_id="build", job_name="Build", step_id=step_id, step_name="Test",
+            append_text=text, max_log_chars=limit,
+        )
+
+    append("s1", "é" * 15)  # append to an existing, empty step
+    append("s1", "")  # status-only update
+    append("s1", "é" * 15)  # crosses the cap: truncated, marker added
+    append("s1", "dropped")  # already over the cap
+    append("s2", "✓" * 30)  # a new step whose first chunk is truncated
+    assert db.run_log_stats() == {"runs": 2, "bytes": _actual_log_bytes(db)}
+
+    freed = svc.clear_logs_older_than_admin(30)
+    assert freed == {"runs": 1, "bytes": len("héllo ✓\n".encode("utf-8"))}
+    assert db.list_run_steps(old)[0]["log_text"].startswith(LOG_CLEARED_PREFIX)
+    assert db.run_log_stats() == {"runs": 1, "bytes": _actual_log_bytes(db)}
+
+    # Deleting the repository removes its runs and their sizes.
+    with db.connection(write=True) as conn:
+        conn.execute("DELETE FROM repos WHERE id = ?", (repo["id"],))
+    assert db.run_log_stats() == {"runs": 0, "bytes": 0}
+
+
+def test_migration_fills_log_sizes_for_existing_logs(client: TestClient) -> None:
+    svc = client.app.state.service
+    db: Database = svc.db
+    svc.create_repo_admin(name="app", git_url="https://github.com/example/app.git")
+    repo = db.get_repo_by_name("app")
+    _seed_run(db, repo, log="kept ✓\n", status="passed", age_days=2)
+    _seed_run(db, repo, log="to clear\n", status="passed", age_days=40)
+    _seed_run(db, repo, log="", status="passed", age_days=2)
+    svc.clear_logs_older_than_admin(30)
+
+    # Put the database back to how v0.1.6 left it, then open it again.
+    with db.connection(write=True) as conn:
+        conn.execute("DROP TABLE run_log_sizes")
+        conn.execute("DELETE FROM schema_migrations WHERE version = 4")
+    upgraded = Database(db.db_path)
+    expected = {"runs": 1, "bytes": len("kept ✓\n".encode("utf-8"))}
+    assert upgraded.run_log_stats() == expected
+    assert Database(db.db_path).run_log_stats() == expected  # later starts change nothing
+
+
+def test_runs_page_reads_no_log_text_and_stays_off_the_event_loop(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc = client.app.state.service
+    db: Database = svc.db
+    svc.create_repo_admin(name="app", git_url="https://github.com/example/app.git")
+    repo = db.get_repo_by_name("app")
+    run_id = _seed_run(db, repo, log="output\n", status="failed", age_days=1)
+    for step_id, status in (("s2", "failed"), ("s3", "skipped")):
+        db.upsert_step_log(
+            run_id, job_id="build", job_name="Build", step_id=step_id, step_name="Test",
+            status=status, append_text="more\n",
+        )
+    empty_id = db.create_run(
+        repo_id=repo["id"], repo_name="app", requested_ref="other", workflow_path=None,
+        event_name=None, is_private=False, has_overlay=False, has_replacement_workflow=False,
+        encrypted_payload="", callback_url=None, triggered_by="admin-ui",
+    )["id"]
+    assert db.count_run_steps_by_status([run_id, empty_id]) == {
+        run_id: {"passed": 1, "failed": 1, "skipped": 1},
+        empty_id: {},
+    }
+    assert db.count_run_steps_by_status([]) == {}
+
+    log_reads: list[str] = []
+    on_event_loop: list[bool] = []
+    real_connect = db._connect
+
+    def guarded_connect() -> sqlite3.Connection:
+        try:
+            asyncio.get_running_loop()
+            on_event_loop.append(True)
+        except RuntimeError:
+            on_event_loop.append(False)
+
+        def authorize(action: int, table: str | None, column: str | None, *_: object) -> int:
+            if action == sqlite3.SQLITE_READ and (table, column) == ("run_steps", "log_text"):
+                log_reads.append(f"{table}.{column}")
+            return sqlite3.SQLITE_OK
+
+        conn = real_connect()
+        conn.set_authorizer(authorize)
+        return conn
+
+    monkeypatch.setattr(db, "_connect", guarded_connect)
+    for path in ("/", "/runs", "/runs?status=attention"):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        assert run_id in resp.text
+    assert log_reads == []
+    assert on_event_loop and not any(on_event_loop)
+
+    # The guard does notice a log read.
+    db.list_run_steps(run_id)
+    assert log_reads
