@@ -185,6 +185,34 @@ def _require_csrf(request: Request, csrf_token: str | None) -> None:
         raise ForbiddenError("Invalid or missing CSRF token")
 
 
+def _filter_attention_runs(runs: list[Any]) -> list[Any]:
+    """Return active runs plus unresolved failures.
+
+    Assuming ``runs`` is ordered newest-first, a ``failed`` or ``timed_out`` run
+    needs attention only when no newer run on the same repository has ``passed``
+    and no newer active/completed run on the same ``(repo, ref)`` supersedes it.
+    """
+    attention: list[Any] = []
+    passed_repos: set[str] = set()
+    seen_refs: set[tuple[str, str]] = set()
+    for r in runs:
+        repo_name = r["repo_name"] if isinstance(r, dict) else r.repo
+        ref = r["requested_ref"] if isinstance(r, dict) else r.ref
+        st = r["status"] if isinstance(r, dict) else r.status
+        key = (repo_name, ref)
+        if st in ("running", "queued"):
+            attention.append(r)
+            seen_refs.add(key)
+        elif st == "passed":
+            passed_repos.add(repo_name)
+            seen_refs.add(key)
+        elif st in ("failed", "timed_out"):
+            if repo_name not in passed_repos and key not in seen_refs:
+                attention.append(r)
+            seen_refs.add(key)
+    return attention
+
+
 def _shell_counts_and_repos(svc: CiService) -> dict[str, Any]:
     raw_repos = svc.db.list_repos()
     all_runs = svc.db.list_runs(limit=500)
@@ -196,6 +224,8 @@ def _shell_counts_and_repos(svc: CiService) -> dict[str, Any]:
         st = r["status"]
         if st in status_counts:
             status_counts[st] += 1
+
+    attention_count = len(_filter_attention_runs(all_runs))
 
     sidebar_repos = []
     for idx, repo in enumerate(raw_repos):
@@ -220,6 +250,7 @@ def _shell_counts_and_repos(svc: CiService) -> dict[str, Any]:
     return {
         "sidebar_repos": sidebar_repos,
         "nav_runs_count": len(all_runs),
+        "nav_attention_count": attention_count,
         "nav_repos_count": len(raw_repos),
         "nav_tokens_count": active_token_count,
         "nav_denied_count": denied_audit_count,
@@ -483,14 +514,10 @@ async def ui_runs_list(
     svc: CiService = request.app.state.service
     repos = svc.list_repos(ADMIN_PRINCIPAL)
     clean_repo = repo.strip() if repo and repo.strip() else None
-    clean_status = (
-        status.strip()
-        if status and status.strip() in VALID_RUN_STATUSES
-        else None
-    )
-    runs = svc.list_runs(
-        ADMIN_PRINCIPAL, repo=clean_repo, status=clean_status, limit=100
-    )
+    raw_status = status.strip() if status and status.strip() else None
+    is_attention = raw_status == "attention"
+    clean_status = raw_status if raw_status in VALID_RUN_STATUSES else None
+
     repo_scoped_runs = svc.list_runs(
         ADMIN_PRINCIPAL, repo=clean_repo, status=None, limit=200
     )
@@ -498,15 +525,21 @@ async def ui_runs_list(
     for r in repo_scoped_runs:
         if r.status in tab_counts:
             tab_counts[r.status] += 1
-    attention_runs = (
-        []
-        if clean_status
-        else [
-            r
-            for r in repo_scoped_runs
-            if r.status in ("running", "queued", "failed", "timed_out")
-        ][:4]
+
+    attention_runs = _filter_attention_runs(repo_scoped_runs)
+    attention_count = len(attention_runs)
+    attention_has_failed = any(
+        r.status in ("failed", "timed_out") for r in attention_runs
     )
+
+    if is_attention:
+        runs = attention_runs[:100]
+        selected_status = "attention"
+    else:
+        runs = svc.list_runs(
+            ADMIN_PRINCIPAL, repo=clean_repo, status=clean_status, limit=100
+        )
+        selected_status = clean_status or ""
 
     step_summaries: dict[str, dict[str, int]] = {}
     for r in runs:
@@ -527,11 +560,12 @@ async def ui_runs_list(
         runs=runs,
         repos=repos,
         selected_repo=clean_repo or "",
-        selected_status=clean_status or "",
+        selected_status=selected_status,
         statuses=VALID_RUN_STATUSES,
         tab_counts=tab_counts,
         tab_total=len(repo_scoped_runs),
-        attention_runs=attention_runs,
+        attention_count=attention_count,
+        attention_has_failed=attention_has_failed,
         step_summaries=step_summaries,
         flash=flash,
     )

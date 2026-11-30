@@ -508,3 +508,87 @@ def test_optional_admin_password_login_logout_and_lockout(
         },
     )
     assert locked.status_code == 429
+
+
+def test_needs_attention_tab_clears_superseded_failures(
+    test_settings: Settings,
+) -> None:
+    """Needs attention lives in a stable tab/nav without top-of-page cards, and clears once a newer run passes."""
+    from dataclasses import replace
+
+    cfg = replace(test_settings, data_dir=test_settings.data_dir / "attention_ui")
+    app = create_app(cfg)
+    client = TestClient(app)
+    svc = app.state.service
+
+    repo = svc.db.create_repo(
+        name="demo-app",
+        git_url="https://github.com/example/demo-app.git",
+        credential_type="none",
+        encrypted_credential="",
+        default_image="catthehacker/ubuntu:act-22.04",
+        timeout_seconds=600,
+        encrypted_secrets="",
+        secret_keys_json="[]",
+    )
+
+    old_fail = svc.db.create_run(
+        repo_id=repo["id"],
+        repo_name="demo-app",
+        requested_ref="main",
+        workflow_path=None,
+        event_name="push",
+        is_private=False,
+        has_overlay=False,
+        has_replacement_workflow=False,
+        encrypted_payload="",
+        callback_url=None,
+        triggered_by="admin-ui",
+    )
+    svc.db.finish_run(
+        old_fail["id"],
+        status="failed",
+        exit_code=1,
+        error_message="act exited with code 1",
+    )
+
+    # Unresolved failure shows in /runs?status=attention and sets sidebar alert bubble
+    att_before = client.get("/runs?status=attention")
+    assert att_before.status_code == 200
+    assert old_fail["id"] in att_before.text
+    assert "om-count-alert" in att_before.text
+    # No top card grid pushing the table around on /runs
+    all_page = client.get("/runs")
+    assert 'id="needs-you"' not in all_page.text
+
+    # A newer passing run on demo-app resolves the attention queue while keeping Failed history
+    new_pass = svc.db.create_run(
+        repo_id=repo["id"],
+        repo_name="demo-app",
+        requested_ref="fix/branch",
+        workflow_path=None,
+        event_name="pull_request",
+        is_private=False,
+        has_overlay=False,
+        has_replacement_workflow=False,
+        encrypted_payload="",
+        callback_url=None,
+        triggered_by="admin-ui",
+    )
+    svc.db.finish_run(
+        new_pass["id"],
+        status="passed",
+        exit_code=0,
+        error_message=None,
+    )
+
+    att_after = client.get("/runs?status=attention")
+    assert att_after.status_code == 200
+    assert old_fail["id"] not in att_after.text
+    assert "Nothing needs attention right now." in att_after.text
+    assert "om-count-alert" not in att_after.text
+
+    # Historical Failed tab still preserves old_fail
+    failed_tab = client.get("/runs?status=failed")
+    assert failed_tab.status_code == 200
+    assert old_fail["id"] in failed_tab.text
