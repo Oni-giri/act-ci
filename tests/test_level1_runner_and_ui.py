@@ -65,6 +65,33 @@ def test_act_command_flags_verified_against_act_v0_2_98_help(test_settings: Sett
             assert fl in help_out, f"Flag {fl} not documented in act v0.2.98 --help"
 
 
+@pytest.mark.asyncio
+async def test_prune_removes_old_images_and_build_cache(
+    test_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Periodic prune must clear BuildKit cache too; `image prune` alone leaves it behind."""
+    app = create_app(test_settings)
+    worker: RunnerWorker = app.state.worker
+    calls: list[list[str]] = []
+
+    async def fake_run_short_cmd(cmd: list[str], *, timeout: float = 15.0) -> tuple[int, str]:
+        calls.append(cmd)
+        return 0, ""
+
+    monkeypatch.setattr("act_ci.runner.shutil.which", lambda _name: "/usr/bin/docker")
+    monkeypatch.setattr(worker, "_run_short_cmd", fake_run_short_cmd)
+
+    rc, _ = await worker.prune_old_images()
+
+    assert rc == 0
+    subcommands = [cmd[3:5] for cmd in calls]
+    assert ["image", "prune"] in subcommands
+    assert ["builder", "prune"] in subcommands
+    for cmd in calls:
+        assert cmd[1:3] == ["-H", worker.slot.docker_host]
+        assert cmd[-2:] == ["--filter", f"until={test_settings.prune_until}"]
+
+
 def test_act_json_parser_groups_jobs_and_steps() -> None:
     line1 = json.dumps(
         {

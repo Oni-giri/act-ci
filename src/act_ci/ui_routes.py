@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci.db import VALID_RUN_STATUSES
@@ -567,6 +568,7 @@ async def ui_runs_list(
         attention_count=attention_count,
         attention_has_failed=attention_has_failed,
         step_summaries=step_summaries,
+        log_retention=svc.log_retention_summary_admin(),
         flash=flash,
     )
 
@@ -593,6 +595,43 @@ async def ui_trigger_run(
     )
     run = svc.trigger_run(ADMIN_PRINCIPAL, req)
     return RedirectResponse(url=f"/runs/{run.id}", status_code=303)
+
+
+def _format_bytes(n: int) -> str:
+    size = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+templates.env.filters["filesize"] = _format_bytes
+
+
+@ui_router.post("/runs/clear-logs")
+async def ui_clear_old_logs(
+    request: Request,
+    csrf_token: str = Form(default=""),
+    days: int = Form(...),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    try:
+        # VACUUM can take a moment on a large database; keep the event loop free.
+        stats = await run_in_threadpool(svc.clear_logs_older_than_admin, days)
+    except ApiError as exc:
+        return RedirectResponse(url=f"/runs?flash={quote_plus(exc.detail)}", status_code=303)
+    if stats["runs"]:
+        noun = "run" if stats["runs"] == 1 else "runs"
+        msg = (
+            f"Cleared logs from {stats['runs']} {noun} older than {days} days, "
+            f"freeing about {_format_bytes(stats['bytes'])}"
+        )
+    else:
+        msg = f"No logs older than {days} days to clear"
+    return RedirectResponse(url=f"/runs?flash={quote_plus(msg)}", status_code=303)
 
 
 @ui_router.get("/runs/{run_id}", response_class=HTMLResponse)

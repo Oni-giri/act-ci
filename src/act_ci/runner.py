@@ -250,23 +250,26 @@ class RunnerWorker:
                 await self.prune_old_images()
 
     async def prune_old_images(self) -> tuple[int, str]:
-        """Prune old unused images on the slot's Docker daemon."""
-        if not shutil.which(self.settings.docker_binary):
+        """Prune old unused images and build cache on the slot's Docker daemon.
+
+        Workflows that run ``docker build`` inside the slot leave BuildKit cache
+        behind; ``image prune`` does not touch it, so it is pruned separately with
+        the same age filter.
+        """
+        docker = self.settings.docker_binary
+        if not shutil.which(docker):
             return 0, "docker binary not installed; skipping prune"
-        rc, out = await self._run_short_cmd(
-            [
-                self.settings.docker_binary,
-                "-H",
-                self.slot.docker_host,
-                "image",
-                "prune",
-                "-af",
-                "--filter",
-                f"until={self.settings.prune_until}",
-            ],
+        age_filter = f"until={self.settings.prune_until}"
+        image_rc, image_out = await self._run_short_cmd(
+            [docker, "-H", self.slot.docker_host, "image", "prune", "-af", "--filter", age_filter],
             timeout=120.0,
         )
-        return rc, out
+        builder_rc, builder_out = await self._run_short_cmd(
+            [docker, "-H", self.slot.docker_host, "builder", "prune", "-af", "--filter", age_filter],
+            timeout=120.0,
+        )
+        rc = image_rc or builder_rc
+        return rc, f"{image_out}{builder_out}"
 
     async def execute_claimed_run(self, run_row: dict[str, Any]) -> None:
         run_id = run_row["id"]

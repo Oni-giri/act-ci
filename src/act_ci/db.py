@@ -24,6 +24,7 @@ VALID_RUN_STATUSES = (
 TERMINAL_RUN_STATUSES = ("passed", "failed", "cancelled", "timed_out")
 MAX_STEP_LOG_CHARS = 2 * 1024 * 1024  # 2 MiB per step log cap
 STEP_LOG_TRUNCATION_MARKER = "\n...[step log truncated at 2 MiB limit]...\n"
+LOG_CLEARED_PREFIX = "[Log cleared"
 
 
 def utc_now_iso() -> str:
@@ -937,3 +938,63 @@ class Database:
                 (run_id,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # ---- Log retention ----
+
+    _FINISHED_RUN_OLDER_THAN_SQL = (
+        "SELECT id FROM runs WHERE status IN ('passed', 'failed', 'cancelled', 'timed_out') "
+        "AND COALESCE(finished_at, created_at) < ?"
+    )
+
+    def run_log_stats(self, older_than_iso: str | None = None) -> dict[str, int]:
+        """Count runs that still hold log text, and the bytes it takes.
+
+        With ``older_than_iso``, only finished runs that ended before that UTC
+        timestamp are counted; queued and running runs are never included.
+        """
+        where = f"log_text NOT LIKE '{LOG_CLEARED_PREFIX}%' AND log_text != ''"
+        params: tuple[Any, ...] = ()
+        if older_than_iso is not None:
+            where += f" AND run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})"
+            params = (older_than_iso,)
+        with self.connection(write=False) as conn:
+            row = conn.execute(
+                f"""
+                SELECT COUNT(DISTINCT run_id) AS runs,
+                       COALESCE(SUM(LENGTH(CAST(log_text AS BLOB))), 0) AS bytes
+                FROM run_steps
+                WHERE {where}
+                """,
+                params,
+            ).fetchone()
+            return {"runs": int(row["runs"]), "bytes": int(row["bytes"])}
+
+    def clear_run_logs_older_than(self, older_than_iso: str, marker: str) -> dict[str, int]:
+        """Replace step log text of finished runs that ended before the cutoff.
+
+        Runs, their status and their step results are kept; only the log text is
+        swapped for ``marker`` (which must start with ``LOG_CLEARED_PREFIX``).
+        """
+        if not marker.startswith(LOG_CLEARED_PREFIX):
+            raise ValueError("marker must start with LOG_CLEARED_PREFIX")
+        stats = self.run_log_stats(older_than_iso)
+        with self.connection(write=True) as conn:
+            conn.execute(
+                f"""
+                UPDATE run_steps SET log_text = ?
+                WHERE log_text NOT LIKE '{LOG_CLEARED_PREFIX}%' AND log_text != ''
+                  AND run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})
+                """,
+                (marker, older_than_iso),
+            )
+        return stats
+
+    def vacuum(self) -> None:
+        """Give freed pages back to the filesystem (SQLite keeps them otherwise)."""
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                conn.execute("VACUUM;")
+            finally:
+                conn.close()

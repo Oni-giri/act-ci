@@ -6,12 +6,18 @@ import ipaddress
 import json
 import posixpath
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
-from act_ci.db import VALID_CREDENTIAL_TYPES, VALID_ROLES, VALID_RUN_STATUSES, Database
+from act_ci.db import (
+    LOG_CLEARED_PREFIX,
+    VALID_CREDENTIAL_TYPES,
+    VALID_ROLES,
+    VALID_RUN_STATUSES,
+    Database,
+)
 from act_ci.models import (
     ApiError,
     ForbiddenError,
@@ -37,6 +43,9 @@ from act_ci.security import (
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
 SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+# Choices offered by "Clear old logs" in the admin UI, in days.
+LOG_RETENTION_CHOICES_DAYS = (7, 30, 90, 180, 365)
+MAX_LOG_RETENTION_DAYS = 3650
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -490,6 +499,42 @@ class CiService:
 
     def delete_repo_admin(self, repo_id: int) -> bool:
         return self.db.delete_repo(repo_id)
+
+    # ---- Log retention (admin UI only) ----
+
+    @staticmethod
+    def _log_cutoff_iso(days: int) -> str:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        return cutoff.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    def log_retention_summary_admin(self) -> dict[str, Any]:
+        """Log storage now, and what each "older than" choice would clear."""
+        return {
+            "total": self.db.run_log_stats(),
+            "choices": [
+                {"days": days, **self.db.run_log_stats(self._log_cutoff_iso(days))}
+                for days in LOG_RETENTION_CHOICES_DAYS
+            ],
+        }
+
+    def clear_logs_older_than_admin(self, days: int) -> dict[str, int]:
+        """Clear step log text of finished runs older than ``days``, then compact the DB.
+
+        Run rows, statuses and step results stay so history and agent status
+        lookups keep working; only the log text is replaced with a short note.
+        """
+        if not 1 <= days <= MAX_LOG_RETENTION_DAYS:
+            raise ValidationApiError(
+                f"Days must be between 1 and {MAX_LOG_RETENTION_DAYS}"
+            )
+        cleared_on = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        marker = (
+            f"{LOG_CLEARED_PREFIX} on {cleared_on}: logs older than {days} days were removed.]\n"
+        )
+        stats = self.db.clear_run_logs_older_than(self._log_cutoff_iso(days), marker)
+        if stats["runs"]:
+            self.db.vacuum()
+        return stats
 
     @staticmethod
     def _validate_secrets_dict(secrets_dict: dict[str, str]) -> dict[str, str]:

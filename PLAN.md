@@ -108,7 +108,7 @@ PROXY_AUTH_WHITELIST: "/api/*,/mcp,/mcp/*"
      1. Remove temp credential/secret files.
      2. Delete the workspace directory (`shutil.rmtree`).
      3. Force-remove any remaining containers (`docker ps -aq | xargs -r docker rm -f`) and dangling job networks/volumes (`docker network prune -f`, `docker volume prune -f`) on the slot's Docker daemon so `docker ps -a` is guaranteed empty.
-   - Background scheduled task runs `docker image prune -af --filter "until=168h"` (configurable interval & retention, e.g. every 6 hours) on the slot daemon.
+   - Background scheduled task runs `docker image prune -af --filter "until=168h"` and `docker builder prune -af --filter "until=168h"` (configurable interval & retention, e.g. every 6 hours) on the slot daemon, so BuildKit cache from workflows that run `docker build` does not accumulate.
 8. **Callback Delivery:**
    - If `callback_url` was provided, validate scheme (`http://` or `https://`), POST JSON `{"run_id": run.id, "status": run.status}` with a short timeout (10s), record delivery status without failing the run itself if the receiver is unreachable.
 
