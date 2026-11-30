@@ -24,7 +24,7 @@
         All <span class="om-stab-n">{{ tab_total }}</span>
       </a>
       <a role="tab" aria-selected="{{ 'true' if selected_status == 'attention' else 'false' }}" href="/runs?{{ repo_qs }}status=attention" class="om-stab {% if selected_status == 'attention' %}om-stab-on{% endif %}" style="text-decoration:none">
-        <span class="om-st {% if attention_has_failed %}om-st-ret{% elif attention_count > 0 %}om-st-prog{% else %}om-st-open{% endif %}" aria-hidden="true"></span>Needs attention <span class="om-stab-n">{{ attention_count }}</span>
+        <span class="om-st {% if attention_has_failed %}om-st-ret{% elif attention_count > 0 %}om-st-prog{% else %}om-st-open{% endif %}" aria-hidden="true"></span>Needs you <span class="om-stab-n">{{ attention_count }}</span>
       </a>
       <a role="tab" aria-selected="{{ 'true' if selected_status == 'running' else 'false' }}" href="/runs?{{ repo_qs }}status=running" class="om-stab {% if selected_status == 'running' %}om-stab-on{% endif %}" style="text-decoration:none">
         <span class="om-st om-st-prog" aria-hidden="true"></span>Running <span class="om-stab-n">{{ tab_counts.get('running', 0) }}</span>
@@ -58,7 +58,7 @@
       <label for="filter-status" class="om-sr">Filter by status</label>
       <select id="filter-status" name="status" class="om-fld" style="width:auto;min-width:150px;padding:5px 10px;font-size:13px" onchange="this.form.submit()">
         <option value="">All statuses</option>
-        <option value="attention" {% if selected_status == 'attention' %}selected{% endif %}>Needs attention</option>
+        <option value="attention" {% if selected_status == 'attention' %}selected{% endif %}>Needs you</option>
         {% for st in statuses %}
           <option value="{{ st }}" {% if selected_status == st %}selected{% endif %}>{{ st|replace('_', ' ')|capitalize }}</option>
         {% endfor %}
@@ -81,7 +81,7 @@
         <span class="om-cond">
           <span class="om-cond-k">Status</span>
           <span class="om-cond-op">is</span>
-          <span>{{ 'Needs attention' if selected_status == 'attention' else selected_status|replace('_', ' ') }}</span>
+          <span>{{ 'Needs you' if selected_status == 'attention' else selected_status|replace('_', ' ') }}</span>
           <a class="om-cond-x" href="/runs{% if selected_repo %}?repo={{ selected_repo|urlencode }}{% endif %}" aria-label="Clear status filter" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none">×</a>
         </span>
       {% endif %}
@@ -153,7 +153,7 @@
       <div style="padding:18px">
         <div class="om-empty">
           {% if selected_status == 'attention' %}
-            Nothing needs attention right now. Active jobs and unresolved failures appear here.
+            Nothing waiting on you. Active jobs and unresolved failures appear here.
           {% elif repos %}
             No workflow runs match the current filter. Trigger a run to execute workflows in the sidecar container.
           {% else %}

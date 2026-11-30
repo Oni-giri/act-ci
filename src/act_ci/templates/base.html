@@ -1,4 +1,4 @@
-{% from "_macros.html" import icon_pipeline, icon_issues, icon_board, icon_access, icon_shield_check, icon_search %}
+{% from "_macros.html" import icon_pipeline, icon_board, icon_access, icon_shield_check, icon_search %}
 <!doctype html>
 <html lang="en" data-theme="auto">
 <head>
@@ -122,19 +122,20 @@
       flex-direction: column;
       gap: 24px;
     }
-    .om-count {
-      min-width: 20px;
-      height: 20px;
-      padding: 0 5px;
-      box-sizing: border-box;
+    .om-nav-glyph {
+      width: 16px;
+      height: 16px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      line-height: 1;
+      flex: none;
+    }
+    .om-count {
       font-variant-numeric: tabular-nums;
     }
-    .om-count-alert {
-      padding: 0 5px;
+    .om-count-danger {
+      color: var(--text-danger);
+      font-weight: 600;
     }
     .om-mobile-nav {
       display: none;
@@ -198,12 +199,11 @@
             {{ icon_pipeline() }}Runs
             <span class="om-count">{{ nav_runs_count }}</span>
           </a>
+          {% set att_failed = nav_attention_failed if nav_attention_failed is defined else (attention_has_failed if attention_has_failed is defined else false) %}
           <a class="om-nav {% if on_attention %}om-nav-on{% endif %}" href="/runs?status=attention" {% if on_attention %}aria-current="page"{% endif %}>
-            {{ icon_issues() }}Needs attention
+            <span class="om-nav-glyph"><span class="om-st {% if att_failed %}om-st-ret{% elif nav_attention_count > 0 %}om-st-prog{% else %}om-st-open{% endif %}" aria-hidden="true"></span></span>Needs you
             {% if nav_attention_count > 0 %}
-              <span class="om-count om-count-alert">{{ nav_attention_count }}<span class="om-sr"> runs needing attention</span></span>
-            {% else %}
-              <span class="om-count">0</span>
+              <span class="om-count{% if att_failed %} om-count-danger{% endif %}">{{ nav_attention_count }}<span class="om-sr"> runs needing you</span></span>
             {% endif %}
           </a>
           <a class="om-nav {% if active_nav == 'repos' %}om-nav-on{% endif %}" href="/repos" {% if active_nav == 'repos' %}aria-current="page"{% endif %}>
@@ -234,7 +234,7 @@
         <a class="om-nav {% if active_nav == 'activity' %}om-nav-on{% endif %}" href="/activity" {% if active_nav == 'activity' %}aria-current="page"{% endif %}>
           {{ icon_shield_check() }}Activity log
           {% if nav_denied_count > 0 %}
-            <span class="om-count om-count-alert">{{ nav_denied_count }}<span class="om-sr"> blocked requests</span></span>
+            <span class="om-count om-count-danger">{{ nav_denied_count }}<span class="om-sr"> blocked requests</span></span>
           {% endif %}
         </a>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 8px 0;margin-top:4px;border-top:1px solid var(--glass-line)">
@@ -280,7 +280,7 @@
       <div id="om-cmd-list" style="padding:8px;max-height:380px;overflow:auto" role="listbox">
         <div class="om-palette-g">Pages</div>
         <a class="om-palette-it" href="/runs" data-cmd-item><span style="flex:1">Open workflow runs</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/runs</span></a>
-        <a class="om-palette-it" href="/runs?status=attention" data-cmd-item><span style="flex:1">Open runs needing attention</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/runs?status=attention</span></a>
+        <a class="om-palette-it" href="/runs?status=attention" data-cmd-item><span style="flex:1">Open runs needing you</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/runs?status=attention</span></a>
         <a class="om-palette-it" href="/repos" data-cmd-item><span style="flex:1">Manage repositories</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/repos</span></a>
         <a class="om-palette-it" href="/tokens" data-cmd-item><span style="flex:1">Manage API tokens</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/tokens</span></a>
         <a class="om-palette-it" href="/activity" data-cmd-item><span style="flex:1">Inspect activity audit log</span><span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">/activity</span></a>
