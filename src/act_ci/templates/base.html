@@ -106,6 +106,22 @@
       box-shadow: 0 0 0 1px var(--accent);
       background: var(--accent-wash);
     }
+    .om-sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      height: 100dvh;
+      align-self: flex-start;
+      overflow: hidden;
+    }
+    .om-sidebar-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
     .om-mobile-nav {
       display: none;
     }
@@ -161,37 +177,39 @@
         </div>
       </a>
 
-      <div class="om-nav-group">
-        {% set on_attention = (active_nav == 'runs' and selected_status is defined and selected_status == 'attention') %}
-        <a class="om-nav {% if active_nav == 'runs' and not on_attention %}om-nav-on{% endif %}" href="/runs" {% if active_nav == 'runs' and not on_attention %}aria-current="page"{% endif %}>
-          {{ icon_pipeline() }}Runs
-          <span class="om-count">{{ nav_runs_count }}</span>
-        </a>
-        <a class="om-nav {% if on_attention %}om-nav-on{% endif %}" href="/runs?status=attention" {% if on_attention %}aria-current="page"{% endif %}>
-          {{ icon_issues() }}Needs attention
-          {% if nav_attention_count > 0 %}
-            <span class="om-count om-count-alert">{{ nav_attention_count }}<span class="om-sr"> runs needing attention</span></span>
-          {% else %}
-            <span class="om-count">0</span>
-          {% endif %}
-        </a>
-        <a class="om-nav {% if active_nav == 'repos' %}om-nav-on{% endif %}" href="/repos" {% if active_nav == 'repos' %}aria-current="page"{% endif %}>
-          {{ icon_board() }}Repositories
-          <span class="om-count">{{ nav_repos_count }}</span>
-        </a>
-      </div>
+      <div class="om-sidebar-scroll">
+        <div class="om-nav-group">
+          {% set on_attention = (active_nav == 'runs' and selected_status is defined and selected_status == 'attention') %}
+          <a class="om-nav {% if active_nav == 'runs' and not on_attention %}om-nav-on{% endif %}" href="/runs" {% if active_nav == 'runs' and not on_attention %}aria-current="page"{% endif %}>
+            {{ icon_pipeline() }}Runs
+            <span class="om-count">{{ nav_runs_count }}</span>
+          </a>
+          <a class="om-nav {% if on_attention %}om-nav-on{% endif %}" href="/runs?status=attention" {% if on_attention %}aria-current="page"{% endif %}>
+            {{ icon_issues() }}Needs attention
+            {% if nav_attention_count > 0 %}
+              <span class="om-count om-count-alert">{{ nav_attention_count }}<span class="om-sr"> runs needing attention</span></span>
+            {% else %}
+              <span class="om-count">0</span>
+            {% endif %}
+          </a>
+          <a class="om-nav {% if active_nav == 'repos' %}om-nav-on{% endif %}" href="/repos" {% if active_nav == 'repos' %}aria-current="page"{% endif %}>
+            {{ icon_board() }}Repositories
+            <span class="om-count">{{ nav_repos_count }}</span>
+          </a>
+        </div>
 
-      {% if sidebar_repos %}
-      <div class="om-nav-group">
-        <span class="om-overline">Repositories</span>
-        {% for sr in sidebar_repos %}
-        <a class="om-nav {% if selected_repo is defined and selected_repo == sr.name %}om-nav-on{% endif %}" href="/runs?repo={{ sr.name|urlencode }}">
-          <span class="om-proj" style="--p:{{ sr.color }}">{{ sr.name }}</span>
-          <span class="om-count">{{ sr.run_count }}</span>
-        </a>
-        {% endfor %}
+        {% if sidebar_repos %}
+        <div class="om-nav-group">
+          <span class="om-overline">Repositories</span>
+          {% for sr in sidebar_repos %}
+          <a class="om-nav {% if selected_repo is defined and selected_repo == sr.name %}om-nav-on{% endif %}" href="/runs?repo={{ sr.name|urlencode }}">
+            <span class="om-proj" style="--p:{{ sr.color }}">{{ sr.name }}</span>
+            <span class="om-count">{{ sr.run_count }}</span>
+          </a>
+          {% endfor %}
+        </div>
+        {% endif %}
       </div>
-      {% endif %}
 
       <div class="om-nav-group om-nav-group-end">
         <span class="om-overline">Workspace</span>
