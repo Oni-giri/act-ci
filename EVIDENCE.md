@@ -1,6 +1,25 @@
 # Act-CI — Verification Evidence & Architecture Report
 
-## 1. Evidence Table
+## 1. Latest Release (v0.1.6)
+
+Release run [`46331308587`](https://github.com/Oni-giri/act-ci/actions/runs/46331308587) on commit `3b4e6d7`, 2026-11-30:
+
+| Check | Result |
+| --- | --- |
+| Level 1 | **PASS** (`106 passed`) |
+| Level 2 | **PASS** (`3 passed`, real DinD daemon) |
+| Level 3 | **PASS** (Compose stack smoke test) |
+| Published image | `ghcr.io/oni-giri/act-ci:0.1.6@sha256:123662be16bbf6eb073aa93042a91b38437dfc3f8bfcffe53d89f8c4040fb4ea` (`linux/amd64` + `linux/arm64`) |
+| Level 4 | **PASS, but not for 0.1.6:** it installs the image pinned by the Umbrel store package, which was `ghcr.io/oni-giri/act-ci:0.1.5@sha256:729e1288f8f21585489020e080826e32bdc5415c5aa244c6aa18dcc8d59f4335` |
+
+- **Not verified:** the 0.1.6 image has not been through Level 4 on umbrelOS.
+- **Reused tag:** `v0.1.6` was first pushed on `5496fef` (run `46331125821`, image digest `sha256:50265783514d11f548679d0d629c73953a2a04a9cf6eecdc4029d503eb18787c`), then moved to `3b4e6d7`. Use the digest in the table.
+
+---
+
+## 2. v0.1.0 Evidence Table
+
+_Recorded for v0.1.0 and kept as a historical record. Test counts, run IDs and image digests in this table are from that release._
 
 | Check | Command | Result | Environment & Architecture |
 | --- | --- | --- | --- |
@@ -19,7 +38,9 @@
 
 ---
 
-## 2. Untested Items & What Would Be Needed to Test Them
+## 3. Untested Items & What Would Be Needed to Test Them
+
+_Recorded for v0.1.0. See section 1 for what v0.1.6 did not cover._
 
 1. **Physical Umbrel Hardware Device & `linux/arm64` Runtime Execution:**
    - *Status:* Multi-arch OCI manifests (`linux/amd64` and `linux/arm64`) were built via QEMU/Buildx and verified with `docker buildx imagetools inspect`, and all Level 4 lifecycle checks (including a live nested DinD `act` workflow run) were executed inside containerized `umbrelOS 2.0.2` on `amd64`. However, no physical Umbrel device (such as an Umbrel Home or Raspberry Pi 4/5 running `arm64`) was connected in this session.
@@ -33,14 +54,14 @@
 
 ---
 
-## 3. Decisions, Assumptions & Known Gaps
+## 4. Decisions, Assumptions & Known Gaps
 
 - **Naming & Repositories:**
   - App source & workflow repository: [`https://github.com/Oni-giri/act-ci`](https://github.com/Oni-giri/act-ci)
-  - Published multi-arch image: `ghcr.io/oni-giri/act-ci:0.1.0@sha256:1ea8f527fdcf38d003adf4f22b15e00a312a23bca97cafb2eb2d5cb7125df5f9`
-  - Umbrel App Store package branch: [`feat/yakitori-act-ci`](https://github.com/Oni-giri/yakitoris-app-store/tree/feat/yakitori-act-ci) in `Oni-giri/yakitoris-app-store`, scoped strictly to `yakitori-act-ci/`.
+  - Published multi-arch image: `ghcr.io/oni-giri/act-ci:0.1.6@sha256:123662be16bbf6eb073aa93042a91b38437dfc3f8bfcffe53d89f8c4040fb4ea` (v0.1.0 was `ghcr.io/oni-giri/act-ci:0.1.0@sha256:1ea8f527fdcf38d003adf4f22b15e00a312a23bca97cafb2eb2d5cb7125df5f9`)
+  - Umbrel App Store package: [`yakitori-act-ci/`](https://github.com/Oni-giri/yakitoris-app-store/tree/master/yakitori-act-ci) on `master` in `Oni-giri/yakitoris-app-store`.
 - **Sidecar Isolation Without Host Networking:**
-  - `onedev` in `getumbrel/umbrel-apps` uses `docker:27.2.0-dind` with `privileged: true` and `network_mode: host`. For Act-CI, we kept `docker:27.2.0-dind` (`privileged: true`, pinned by tag + multi-arch digest) and shared only a dedicated Unix socket directory (`${APP_DATA_DIR}/data/dind-run:/var/run/dind`) between `docker` and `web`, **without** `network_mode: host` and **never** mounting Umbrel's host `/var/run/docker.sock`. Furthermore, Act-CI passes `--container-daemon-socket -` to `nektos/act` (v0.2.98) so workflow job containers do not receive the sidecar's Docker socket either.
+  - `onedev` in `getumbrel/umbrel-apps` uses `docker:27.2.0-dind` with `privileged: true` and `network_mode: host`. For Act-CI, we kept `docker:27.2.0-dind` (`privileged: true`, pinned by tag + multi-arch digest) and shared only a dedicated Unix socket directory (`${APP_DATA_DIR}/data/dind-run:/var/run/dind`) between `docker` and `web`, **without** `network_mode: host` and **never** mounting Umbrel's host `/var/run/docker.sock`. Furthermore, Act-CI passes `--container-daemon-socket -` to `nektos/act` (v0.2.98) so workflow job containers do not receive the sidecar's Docker socket, unless the server sets `ACT_CI_ALLOW_DIND_JOBS=1` **and** the repository's **Allow Docker inside workflow jobs** toggle is on. The Umbrel package leaves that variable unset (off); the standalone `docker-compose.yml` sets it to `1`, with the toggle still off by default for each repository.
 - **Core-Layer RBAC & Defense-in-Depth:**
   - Authorization lives in `CiService` (`src/act_ci/service.py`), called identically by `/api/v1/*` and `/mcp`. Even though `tools/list` hides `trigger_run` and `cancel_run` from `viewer` tokens, calling `tools/call` directly with a `viewer` token still hits `CiService._require_role` and is denied (`403` / `-32003`) and logged in `audit_logs`.
   - Admin UI routes live at `/`, `/runs*`, `/repos*`, `/tokens*`, `/activity` (outside `PROXY_AUTH_WHITELIST: "/api/*,/mcp,/mcp/*"`), and an explicit router dependency rejects any request carrying an `Authorization` header (`403`), preventing bearer tokens from ever reaching admin routes even if someone accesses the container directly outside Umbrel.

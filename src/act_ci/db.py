@@ -118,6 +118,14 @@ CREATE TABLE IF NOT EXISTS run_steps (
 
 CREATE INDEX IF NOT EXISTS idx_run_steps_run_seq ON run_steps(run_id, seq ASC);
 
+-- UTF-8 bytes of clearable log text per run, so log totals never read run_steps.log_text.
+-- A separate table, because a run_steps column stored after log_text would sit behind its
+-- overflow pages. Runs without clearable logs have no row.
+CREATE TABLE IF NOT EXISTS run_log_sizes (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    log_bytes INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,
@@ -309,6 +317,33 @@ class Database:
                         "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?)",
                         (now,),
                     )
+
+                # Migration 4: fill run_log_sizes from logs stored before it existed
+                # (one read of the stored logs; run_steps itself is not rewritten).
+                cur4 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 4"
+                ).fetchone()
+                if not cur4:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        conn.execute(
+                            f"""
+                            INSERT OR REPLACE INTO run_log_sizes (run_id, log_bytes)
+                            SELECT run_id, SUM(LENGTH(CAST(log_text AS BLOB)))
+                            FROM run_steps
+                            WHERE log_text NOT LIKE '{LOG_CLEARED_PREFIX}%' AND log_text != ''
+                              AND run_id IN (SELECT id FROM runs)
+                            GROUP BY run_id
+                            """
+                        )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
             finally:
                 conn.close()
 
@@ -865,6 +900,7 @@ class Database:
                         initial_log,
                     ),
                 )
+                self._add_run_log_bytes(conn, run_id, initial_log)
             else:
                 cur_len = int(existing["log_len"] or 0)
                 chunk_to_append = ""
@@ -904,6 +940,7 @@ class Database:
                             existing["id"],
                         ),
                     )
+                    self._add_run_log_bytes(conn, run_id, chunk_to_append)
                 else:
                     conn.execute(
                         """
@@ -939,7 +976,40 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def count_run_steps_by_status(self, run_ids: list[str]) -> dict[str, dict[str, int]]:
+        """Return ``{run_id: {step_status: count}}`` without loading any log text."""
+        counts: dict[str, dict[str, int]] = {run_id: {} for run_id in run_ids}
+        if not run_ids:
+            return counts
+        placeholders = ", ".join("?" for _ in run_ids)
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT run_id, status, COUNT(*) AS n
+                FROM run_steps
+                WHERE run_id IN ({placeholders})
+                GROUP BY run_id, status
+                """,
+                run_ids,
+            ).fetchall()
+        for row in rows:
+            counts[row["run_id"]][row["status"]] = int(row["n"])
+        return counts
+
     # ---- Log retention ----
+
+    @staticmethod
+    def _add_run_log_bytes(conn: sqlite3.Connection, run_id: str, text: str) -> None:
+        """Count newly stored log text; call in the transaction that writes it."""
+        if not text:
+            return
+        conn.execute(
+            """
+            INSERT INTO run_log_sizes (run_id, log_bytes) VALUES (?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET log_bytes = log_bytes + excluded.log_bytes
+            """,
+            (run_id, len(text.encode("utf-8"))),
+        )
 
     _FINISHED_RUN_OLDER_THAN_SQL = (
         "SELECT id FROM runs WHERE status IN ('passed', 'failed', 'cancelled', 'timed_out') "
@@ -951,23 +1021,28 @@ class Database:
 
         With ``older_than_iso``, only finished runs that ended before that UTC
         timestamp are counted; queued and running runs are never included.
+        Reads the sizes in ``run_log_sizes``, never the log text.
         """
-        where = f"log_text NOT LIKE '{LOG_CLEARED_PREFIX}%' AND log_text != ''"
+        with self.connection(write=False) as conn:
+            return self._run_log_stats(conn, older_than_iso)
+
+    def _run_log_stats(
+        self, conn: sqlite3.Connection, older_than_iso: str | None
+    ) -> dict[str, int]:
+        where = ""
         params: tuple[Any, ...] = ()
         if older_than_iso is not None:
-            where += f" AND run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})"
+            where = f"WHERE run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})"
             params = (older_than_iso,)
-        with self.connection(write=False) as conn:
-            row = conn.execute(
-                f"""
-                SELECT COUNT(DISTINCT run_id) AS runs,
-                       COALESCE(SUM(LENGTH(CAST(log_text AS BLOB))), 0) AS bytes
-                FROM run_steps
-                WHERE {where}
-                """,
-                params,
-            ).fetchone()
-            return {"runs": int(row["runs"]), "bytes": int(row["bytes"])}
+        row = conn.execute(
+            f"""
+            SELECT COUNT(*) AS runs, COALESCE(SUM(log_bytes), 0) AS bytes
+            FROM run_log_sizes
+            {where}
+            """,
+            params,
+        ).fetchone()
+        return {"runs": int(row["runs"]), "bytes": int(row["bytes"])}
 
     def clear_run_logs_older_than(self, older_than_iso: str, marker: str) -> dict[str, int]:
         """Replace step log text of finished runs that ended before the cutoff.
@@ -977,8 +1052,8 @@ class Database:
         """
         if not marker.startswith(LOG_CLEARED_PREFIX):
             raise ValueError("marker must start with LOG_CLEARED_PREFIX")
-        stats = self.run_log_stats(older_than_iso)
         with self.connection(write=True) as conn:
+            stats = self._run_log_stats(conn, older_than_iso)
             conn.execute(
                 f"""
                 UPDATE run_steps SET log_text = ?
@@ -986,6 +1061,10 @@ class Database:
                   AND run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})
                 """,
                 (marker, older_than_iso),
+            )
+            conn.execute(
+                f"DELETE FROM run_log_sizes WHERE run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})",
+                (older_than_iso,),
             )
         return stats
 

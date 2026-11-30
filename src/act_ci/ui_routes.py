@@ -509,7 +509,7 @@ async def ui_logout(
 
 @ui_router.get("/", response_class=HTMLResponse)
 @ui_router.get("/runs", response_class=HTMLResponse)
-async def ui_runs_list(
+def ui_runs_list(  # sync on purpose: FastAPI runs it in a worker thread, off the event loop
     request: Request,
     repo: str | None = Query(default=None),
     status: str | None = Query(default=None),
@@ -546,17 +546,15 @@ async def ui_runs_list(
         )
         selected_status = clean_status or ""
 
-    step_summaries: dict[str, dict[str, int]] = {}
-    for r in runs:
-        steps = svc.db.list_run_steps(r.id)
-        passed_n = sum(1 for s in steps if s["status"] == "passed")
-        failed_n = sum(1 for s in steps if s["status"] == "failed")
-        total_n = len(steps)
-        step_summaries[r.id] = {
-            "passed": passed_n,
-            "failed": failed_n,
-            "total": total_n,
+    step_counts = svc.db.count_run_steps_by_status([r.id for r in runs])
+    step_summaries: dict[str, dict[str, int]] = {
+        run_id: {
+            "passed": counts.get("passed", 0),
+            "failed": counts.get("failed", 0),
+            "total": sum(counts.values()),
         }
+        for run_id, counts in step_counts.items()
+    }
 
     return _render_template(
         request,
