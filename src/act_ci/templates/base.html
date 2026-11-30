@@ -1,4 +1,4 @@
-{% from "_macros.html" import icon_pipeline, icon_board, icon_access, icon_shield_check, icon_search %}
+{% from "_macros.html" import icon_pipeline, icon_issues, icon_board, icon_access, icon_shield_check, icon_search %}
 <!doctype html>
 <html lang="en" data-theme="auto">
 <head>
@@ -201,9 +201,9 @@
           </a>
           {% set att_failed = nav_attention_failed if nav_attention_failed is defined else (attention_has_failed if attention_has_failed is defined else false) %}
           <a class="om-nav {% if on_attention %}om-nav-on{% endif %}" href="/runs?status=attention" {% if on_attention %}aria-current="page"{% endif %}>
-            <span class="om-nav-glyph"><span class="om-st {% if att_failed %}om-st-ret{% elif nav_attention_count > 0 %}om-st-prog{% else %}om-st-open{% endif %}" aria-hidden="true"></span></span>Needs you
-            {% if nav_attention_count > 0 %}
-              <span class="om-count{% if att_failed %} om-count-danger{% endif %}">{{ nav_attention_count }}<span class="om-sr"> runs needing you</span></span>
+            {{ icon_issues() }}Needs you
+            {% if att_failed and nav_attention_count > 0 %}
+              <span class="om-count om-count-danger">{{ nav_attention_count }}<span class="om-sr"> runs needing you</span></span>
             {% endif %}
           </a>
           <a class="om-nav {% if active_nav == 'repos' %}om-nav-on{% endif %}" href="/repos" {% if active_nav == 'repos' %}aria-current="page"{% endif %}>

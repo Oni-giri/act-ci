@@ -24,7 +24,7 @@
         All <span class="om-stab-n">{{ tab_total }}</span>
       </a>
       <a role="tab" aria-selected="{{ 'true' if selected_status == 'attention' else 'false' }}" href="/runs?{{ repo_qs }}status=attention" class="om-stab {% if selected_status == 'attention' %}om-stab-on{% endif %}" style="text-decoration:none">
-        <span class="om-st {% if attention_has_failed %}om-st-ret{% elif attention_count > 0 %}om-st-prog{% else %}om-st-open{% endif %}" aria-hidden="true"></span>Needs you <span class="om-stab-n">{{ attention_count }}</span>
+        {% if attention_has_failed %}<span class="om-pri om-pri-urgent" aria-hidden="true"></span>{% endif %}Needs you <span class="om-stab-n">{{ attention_count if attention_has_failed else 0 }}</span>
       </a>
       <a role="tab" aria-selected="{{ 'true' if selected_status == 'running' else 'false' }}" href="/runs?{{ repo_qs }}status=running" class="om-stab {% if selected_status == 'running' %}om-stab-on{% endif %}" style="text-decoration:none">
         <span class="om-st om-st-prog" aria-hidden="true"></span>Running <span class="om-stab-n">{{ tab_counts.get('running', 0) }}</span>
@@ -153,7 +153,7 @@
       <div style="padding:18px">
         <div class="om-empty">
           {% if selected_status == 'attention' %}
-            Nothing waiting on you. Active jobs and unresolved failures appear here.
+            Nothing waiting on you. Unresolved failures appear here.
           {% elif repos %}
             No workflow runs match the current filter. Trigger a run to execute workflows in the sidecar container.
           {% else %}

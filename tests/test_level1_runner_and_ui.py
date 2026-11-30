@@ -579,12 +579,12 @@ def test_needs_attention_tab_clears_superseded_failures(
         error_message="act exited with code 1",
     )
 
-    # Unresolved failure shows in /runs?status=attention and sets sidebar danger count + returned glyph
+    # Unresolved failure shows in /runs?status=attention with urgent mark + sidebar danger count
     att_before = client.get("/runs?status=attention")
     assert att_before.status_code == 200
     assert old_fail["id"] in att_before.text
     assert 'class="om-count om-count-danger"' in att_before.text
-    assert 'class="om-nav-glyph"><span class="om-st om-st-ret"' in att_before.text
+    assert 'class="om-pri om-pri-urgent"' in att_before.text
     # No top card grid pushing the table around on /runs
     all_page = client.get("/runs")
     assert 'id="needs-you"' not in all_page.text
@@ -615,7 +615,7 @@ def test_needs_attention_tab_clears_superseded_failures(
     assert old_fail["id"] not in att_after.text
     assert "Nothing waiting on you." in att_after.text
     assert 'class="om-count om-count-danger"' not in att_after.text
-    assert 'class="om-nav-glyph"><span class="om-st om-st-open"' in att_after.text
+    assert 'class="om-pri om-pri-urgent"' not in att_after.text
 
     # Historical Failed tab still preserves old_fail
     failed_tab = client.get("/runs?status=failed")

@@ -187,11 +187,11 @@ def _require_csrf(request: Request, csrf_token: str | None) -> None:
 
 
 def _filter_attention_runs(runs: list[Any]) -> list[Any]:
-    """Return active runs plus unresolved failures.
+    """Return unresolved failures that need human attention.
 
     Assuming ``runs`` is ordered newest-first, a ``failed`` or ``timed_out`` run
     needs attention only when no newer run on the same repository has ``passed``
-    and no newer active/completed run on the same ``(repo, ref)`` supersedes it.
+    and no newer active or completed run on the same ``(repo, ref)`` supersedes it.
     """
     attention: list[Any] = []
     passed_repos: set[str] = set()
@@ -202,7 +202,6 @@ def _filter_attention_runs(runs: list[Any]) -> list[Any]:
         st = r["status"] if isinstance(r, dict) else r.status
         key = (repo_name, ref)
         if st in ("running", "queued"):
-            attention.append(r)
             seen_refs.add(key)
         elif st == "passed":
             passed_repos.add(repo_name)
