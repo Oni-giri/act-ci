@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import icon_chevron_down %}
 {% block title %}Repositories · Act-CI{% endblock %}
 {% block page_col_class %}om-page-col-settings{% endblock %}
 
@@ -44,11 +45,14 @@
         <div class="om-form-grid-3">
           <div class="om-field-stack">
             <label for="global-cred-type" class="om-label">Credential type</label>
-            <select id="global-cred-type" name="git_credential_type" class="om-fld">
-              <option value="token" {% if global_credential.type != 'deploy_key' %}selected{% endif %}>HTTPS access token</option>
-              <option value="deploy_key" {% if global_credential.type == 'deploy_key' %}selected{% endif %}>SSH deploy key</option>
-              <option value="none" {% if not global_credential.configured %}hidden{% endif %}>Disconnect</option>
-            </select>
+            <div class="om-select">
+              <select id="global-cred-type" name="git_credential_type" class="om-fld">
+                <option value="token" {% if global_credential.type != 'deploy_key' %}selected{% endif %}>HTTPS access token</option>
+                <option value="deploy_key" {% if global_credential.type == 'deploy_key' %}selected{% endif %}>SSH deploy key</option>
+                <option value="none" {% if not global_credential.configured %}hidden{% endif %}>Disconnect</option>
+              </select>
+              {{ icon_chevron_down(14) }}
+            </div>
             <span class="om-hint">A fine-grained token with read-only Contents on every repo you run.</span>
           </div>
           <div class="om-field-stack">
