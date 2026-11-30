@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_glyph, step_ratio_bar, icon_search, icon_filter, icon_issues %}
+{% from "_macros.html" import status_glyph, step_ratio_bar, icon_search, icon_filter, icon_issues, icon_chevron_down %}
 {% block title %}Workflow runs · Act-CI{% endblock %}
 
 {% block content %}
@@ -48,21 +48,27 @@
 
     <form method="get" action="/runs" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line-soft)">
       <label for="filter-repo" class="om-sr">Filter by repository</label>
-      <select id="filter-repo" name="repo" class="om-fld" style="width:auto;min-width:180px;padding:5px 10px;font-size:13px" onchange="this.form.submit()">
-        <option value="">All repositories</option>
-        {% for r in repos %}
-          <option value="{{ r.name }}" {% if selected_repo == r.name %}selected{% endif %}>{{ r.name }}</option>
-        {% endfor %}
-      </select>
+      <div class="om-select">
+        <select id="filter-repo" name="repo" class="om-fld" style="width:auto;min-width:180px;padding:5px 36px 5px 10px;font-size:13px" onchange="this.form.submit()">
+          <option value="">All repositories</option>
+          {% for r in repos %}
+            <option value="{{ r.name }}" {% if selected_repo == r.name %}selected{% endif %}>{{ r.name }}</option>
+          {% endfor %}
+        </select>
+        {{ icon_chevron_down(14) }}
+      </div>
 
       <label for="filter-status" class="om-sr">Filter by status</label>
-      <select id="filter-status" name="status" class="om-fld" style="width:auto;min-width:150px;padding:5px 10px;font-size:13px" onchange="this.form.submit()">
-        <option value="">All statuses</option>
-        <option value="attention" {% if selected_status == 'attention' %}selected{% endif %}>Needs you</option>
-        {% for st in statuses %}
-          <option value="{{ st }}" {% if selected_status == st %}selected{% endif %}>{{ st|replace('_', ' ')|capitalize }}</option>
-        {% endfor %}
-      </select>
+      <div class="om-select">
+        <select id="filter-status" name="status" class="om-fld" style="width:auto;min-width:150px;padding:5px 36px 5px 10px;font-size:13px" onchange="this.form.submit()">
+          <option value="">All statuses</option>
+          <option value="attention" {% if selected_status == 'attention' %}selected{% endif %}>Needs you</option>
+          {% for st in statuses %}
+            <option value="{{ st }}" {% if selected_status == st %}selected{% endif %}>{{ st|replace('_', ' ')|capitalize }}</option>
+          {% endfor %}
+        </select>
+        {{ icon_chevron_down(14) }}
+      </div>
 
       <button type="submit" class="om-btn om-btn-g om-btn-sm">
         {{ icon_filter(14) }}Apply filter
@@ -182,11 +188,14 @@
         <div class="om-modal-b">
           <div class="om-field-stack">
             <label for="trig-repo" class="om-label">Repository</label>
-            <select id="trig-repo" name="repo" class="om-fld" required>
-              {% for r in repos %}
-                <option value="{{ r.name }}" {% if selected_repo == r.name %}selected{% endif %}>{{ r.name }}</option>
-              {% endfor %}
-            </select>
+            <div class="om-select">
+              <select id="trig-repo" name="repo" class="om-fld" required>
+                {% for r in repos %}
+                  <option value="{{ r.name }}" {% if selected_repo == r.name %}selected{% endif %}>{{ r.name }}</option>
+                {% endfor %}
+              </select>
+              {{ icon_chevron_down(14) }}
+            </div>
           </div>
           <div class="om-form-grid">
             <div class="om-field-stack">
@@ -238,11 +247,14 @@
           </p>
           <div class="om-field-stack">
             <label for="clear-days" class="om-label">Clear logs of runs that finished more than</label>
-            <select id="clear-days" name="days" class="om-fld" required>
-              {% for c in log_retention.choices %}
-                <option value="{{ c.days }}" {% if c.days == 30 %}selected{% endif %}>{{ c.days }} days ago · {{ c.runs }} {{ 'run' if c.runs == 1 else 'runs' }}, {{ c.bytes|filesize }}</option>
-              {% endfor %}
-            </select>
+            <div class="om-select">
+              <select id="clear-days" name="days" class="om-fld" required>
+                {% for c in log_retention.choices %}
+                  <option value="{{ c.days }}" {% if c.days == 30 %}selected{% endif %}>{{ c.days }} days ago · {{ c.runs }} {{ 'run' if c.runs == 1 else 'runs' }}, {{ c.bytes|filesize }}</option>
+                {% endfor %}
+              </select>
+              {{ icon_chevron_down(14) }}
+            </div>
             <span class="om-hint">This cannot be undone. The freed space goes back to the disk right away.</span>
           </div>
         </div>
