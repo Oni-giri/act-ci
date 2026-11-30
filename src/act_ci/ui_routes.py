@@ -226,7 +226,11 @@ def _shell_counts_and_repos(svc: CiService) -> dict[str, Any]:
         if st in status_counts:
             status_counts[st] += 1
 
-    attention_count = len(_filter_attention_runs(all_runs))
+    att_runs = _filter_attention_runs(all_runs)
+    attention_count = len(att_runs)
+    attention_failed = any(
+        r["status"] in ("failed", "timed_out") for r in att_runs
+    )
 
     sidebar_repos = []
     for idx, repo in enumerate(raw_repos):
@@ -252,6 +256,7 @@ def _shell_counts_and_repos(svc: CiService) -> dict[str, Any]:
         "sidebar_repos": sidebar_repos,
         "nav_runs_count": len(all_runs),
         "nav_attention_count": attention_count,
+        "nav_attention_failed": attention_failed,
         "nav_repos_count": len(raw_repos),
         "nav_tokens_count": active_token_count,
         "nav_denied_count": denied_audit_count,
