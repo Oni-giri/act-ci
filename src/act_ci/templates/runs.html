@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_glyph, step_ratio_bar, icon_search, icon_filter %}
+{% from "_macros.html" import status_glyph, step_ratio_bar, icon_search, icon_filter, icon_issues %}
 {% block title %}Workflow runs · Act-CI{% endblock %}
 
 {% block content %}
@@ -24,7 +24,7 @@
         All <span class="om-stab-n">{{ tab_total }}</span>
       </a>
       <a role="tab" aria-selected="{{ 'true' if selected_status == 'attention' else 'false' }}" href="/runs?{{ repo_qs }}status=attention" class="om-stab {% if selected_status == 'attention' %}om-stab-on{% endif %}" style="text-decoration:none">
-        {% if attention_has_failed %}<span class="om-pri om-pri-urgent" aria-hidden="true"></span>{% endif %}Needs you <span class="om-stab-n">{{ attention_count if attention_has_failed else 0 }}</span>
+        {% if attention_has_failed %}<span class="om-pri om-pri-urgent" aria-hidden="true"></span>{% else %}{{ icon_issues(14) }}{% endif %}Needs you <span class="om-stab-n">{{ attention_count if attention_has_failed else 0 }}</span>
       </a>
       <a role="tab" aria-selected="{{ 'true' if selected_status == 'running' else 'false' }}" href="/runs?{{ repo_qs }}status=running" class="om-stab {% if selected_status == 'running' %}om-stab-on{% endif %}" style="text-decoration:none">
         <span class="om-st om-st-prog" aria-hidden="true"></span>Running <span class="om-stab-n">{{ tab_counts.get('running', 0) }}</span>
