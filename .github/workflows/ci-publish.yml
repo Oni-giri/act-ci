@@ -97,14 +97,20 @@ jobs:
               docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997 \
               dockerd --host=tcp://0.0.0.0:2375 --storage-driver=overlay2
           done
-          for cport in 23750 23751; do
+          for pair in "actci-test-dind:23750" "actci-test-dind-2:23751"; do
+            cname="${pair%%:*}"
+            cport="${pair##*:}"
             for i in $(seq 1 30); do
               if docker -H "tcp://127.0.0.1:${cport}" info >/dev/null 2>&1; then
                 break
               fi
               sleep 1
             done
-            docker -H "tcp://127.0.0.1:${cport}" info
+            if ! docker -H "tcp://127.0.0.1:${cport}" info; then
+              echo "::error::DinD container ${cname} failed to start on port ${cport}"
+              docker logs "${cname}" || true
+              exit 1
+            fi
             # Pre-pull lightweight runner & service images inside each DinD daemon
             docker -H "tcp://127.0.0.1:${cport}" pull node:20-bookworm-slim
             docker -H "tcp://127.0.0.1:${cport}" pull postgres:16-alpine

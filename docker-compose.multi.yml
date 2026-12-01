@@ -10,6 +10,7 @@
 x-dind-sidecar: &dind-sidecar
   image: docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997
   privileged: true
+  init: true
   restart: unless-stopped
   stop_grace_period: 30s
   environment:
@@ -21,47 +22,67 @@ x-dind-sidecar: &dind-sidecar
     - -c
     - |
       CTL_DIR="/var/run/actci-ctl"
+      STAGE_DIR="$${CTL_DIR}/.stage"
       CG_RUN="/sys/fs/cgroup/actci-run"
-      mkdir -p /var/run/dind /home/runner/work/_temp "$${CTL_DIR}"
+      mkdir -p /var/run/dind /home/runner/work/_temp "$${CTL_DIR}" "$${STAGE_DIR}"
       chmod 0755 /var/run/dind
       chmod 1777 /home/runner/work/_temp
-      chmod 0777 "$${CTL_DIR}"
-      rm -f "$${CTL_DIR}/req.fifo" "$${CTL_DIR}"/resp.* /var/run/docker.pid /var/run/docker/containerd/containerd.pid /var/run/dind/docker.sock
+      chmod 1777 "$${CTL_DIR}"
+      chmod 0700 "$${STAGE_DIR}"
+      rm -f "$${CTL_DIR}/req.fifo" "$${CTL_DIR}"/resp.* "$${STAGE_DIR}"/resp.* /var/run/docker.pid /var/run/docker/containerd/containerd.pid /var/run/dind/docker.sock
       mkfifo "$${CTL_DIR}/req.fifo"
       chmod 0666 "$${CTL_DIR}/req.fifo"
 
       ensure_run_cgroup() {
-        mkdir -p "$${CG_RUN}"
+        mkdir -p "$${CG_RUN}" || return 1
         echo "+cpu +memory +pids" > "$${CG_RUN}/cgroup.subtree_control" 2>/dev/null || true
       }
 
       read_kv() {
-        awk -v k="$$2" '$$1 == k { print $$2; found=1 } END { if (!found) print 0 }' "$$1" 2>/dev/null || echo 0
+        awk -v k="$$2" '$$1 == k { print $$2; found=1; exit } END { if (!found) print 0 }' "$$1" 2>/dev/null || echo 0
+      }
+
+      publish_resp() {
+        chmod 0644 "$$1" 2>/dev/null || true
+        mv -f "$$1" "$$2"
       }
 
       handle_request() {
         req_id="$$1"; cmd="$$2"; a1="$${3:-}"; a2="$${4:-}"; a3="$${5:-}"
         case "$${req_id}" in *[!0-9a-f]*|"") return 0 ;; esac
-        tmp="$${CTL_DIR}/resp.$${req_id}.tmp"
+        tmp="$${STAGE_DIR}/resp.$${req_id}.tmp"
         out="$${CTL_DIR}/resp.$${req_id}"
+        find "$${CTL_DIR}" -maxdepth 1 -name 'resp.*' -mmin +1 -delete 2>/dev/null || true
         case "$${cmd}" in
           ping)
             printf 'ok=1\n' > "$${tmp}"
             ;;
           configure)
-            case "$${a1}" in *[!0-9]*|"") printf 'ok=0\nerror=bad_ram\n' > "$${tmp}"; mv "$${tmp}" "$${out}"; return 0 ;; esac
-            case "$${a2}" in *[!0-9]*|"") printf 'ok=0\nerror=bad_cpu_quota\n' > "$${tmp}"; mv "$${tmp}" "$${out}"; return 0 ;; esac
-            case "$${a3}" in *[!0-9]*|"") printf 'ok=0\nerror=bad_cpu_period\n' > "$${tmp}"; mv "$${tmp}" "$${out}"; return 0 ;; esac
-            ensure_run_cgroup
-            printf '%s\n' "$${a1}" > "$${CG_RUN}/memory.max"
-            printf '0\n' > "$${CG_RUN}/memory.swap.max"
+            case "$${a1}" in *[!0-9]*|"") printf 'ok=0\nerror=bad_ram\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0 ;; esac
+            case "$${a2}" in *[!0-9]*|"") printf 'ok=0\nerror=bad_cpu_quota\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0 ;; esac
+            case "$${a3}" in *[!0-9]*|"") printf 'ok=0\nerror=bad_cpu_period\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0 ;; esac
+            if ! ensure_run_cgroup; then
+              printf 'ok=0\nerror=cgroup_create_failed\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0
+            fi
+            if ! printf '%s\n' "$${a1}" > "$${CG_RUN}/memory.max" 2>/dev/null; then
+              printf 'ok=0\nerror=memory_max_failed\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0
+            fi
+            if ! printf '0\n' > "$${CG_RUN}/memory.swap.max" 2>/dev/null; then
+              printf 'ok=0\nerror=memory_swap_max_failed\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0
+            fi
             printf '1\n' > "$${CG_RUN}/memory.oom.group" 2>/dev/null || true
-            printf '%s %s\n' "$${a2}" "$${a3}" > "$${CG_RUN}/cpu.max"
+            if ! printf '%s %s\n' "$${a2}" "$${a3}" > "$${CG_RUN}/cpu.max" 2>/dev/null; then
+              printf 'ok=0\nerror=cpu_max_failed\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0
+            fi
             printf 'ok=1\nmemory_max=%s\nmemory_swap_max=%s\ncpu_max=%s\n' \
-              "$$(cat "$${CG_RUN}/memory.max")" "$$(cat "$${CG_RUN}/memory.swap.max")" "$$(cat "$${CG_RUN}/cpu.max")" > "$${tmp}"
+              "$$(cat "$${CG_RUN}/memory.max" 2>/dev/null || echo max)" \
+              "$$(cat "$${CG_RUN}/memory.swap.max" 2>/dev/null || echo max)" \
+              "$$(cat "$${CG_RUN}/cpu.max" 2>/dev/null || echo 'max 100000')" > "$${tmp}"
             ;;
           stats)
-            ensure_run_cgroup
+            if ! ensure_run_cgroup; then
+              printf 'ok=0\nerror=cgroup_create_failed\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0
+            fi
             printf 'ok=1\nmemory_current=%s\nmemory_peak=%s\nmemory_max=%s\nmemory_swap_max=%s\ncpu_max=%s\noom=%s\noom_kill=%s\ncpu_usage_usec=%s\n' \
               "$$(cat "$${CG_RUN}/memory.current" 2>/dev/null || echo 0)" \
               "$$(cat "$${CG_RUN}/memory.peak" 2>/dev/null || echo 0)" \
@@ -87,10 +108,18 @@ x-dind-sidecar: &dind-sidecar
                 sleep 0.2
               done
             fi
-            ensure_run_cgroup
-            printf 'max\n' > "$${CG_RUN}/memory.max"
-            printf 'max\n' > "$${CG_RUN}/memory.swap.max"
-            printf 'max 100000\n' > "$${CG_RUN}/cpu.max"
+            if ! ensure_run_cgroup; then
+              printf 'ok=0\nerror=cgroup_create_failed\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0
+            fi
+            if ! printf 'max\n' > "$${CG_RUN}/memory.max" 2>/dev/null; then
+              printf 'ok=0\nerror=reset_memory_max_failed\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0
+            fi
+            if ! printf 'max\n' > "$${CG_RUN}/memory.swap.max" 2>/dev/null; then
+              printf 'ok=0\nerror=reset_memory_swap_max_failed\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0
+            fi
+            if ! printf 'max 100000\n' > "$${CG_RUN}/cpu.max" 2>/dev/null; then
+              printf 'ok=0\nerror=reset_cpu_max_failed\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0
+            fi
             printf 'ok=1\nmemory_peak=%s\noom_kill=%s\n' \
               "$$(cat "$${CG_RUN}/memory.peak" 2>/dev/null || echo 0)" \
               "$$(read_kv "$${CG_RUN}/memory.events" oom_kill)" > "$${tmp}"
@@ -99,8 +128,7 @@ x-dind-sidecar: &dind-sidecar
             printf 'ok=0\nerror=unknown_cmd\n' > "$${tmp}"
             ;;
         esac
-        chmod 0666 "$${tmp}" 2>/dev/null || true
-        mv "$${tmp}" "$${out}"
+        publish_resp "$${tmp}" "$${out}"
       }
 
       helper_loop() {
@@ -115,7 +143,7 @@ x-dind-sidecar: &dind-sidecar
         --storage-driver=overlay2 \
         --cgroup-parent=/actci-run &
       dind_pid=$$!
-      trap 'kill -TERM "$${helper_pid:-}" "$${dind_pid}" 2>/dev/null || true' TERM INT
+      trap 'kill -TERM "$${helper_pid:-}" "$${dind_pid}" 2>/dev/null || true; wait "$${dind_pid}" 2>/dev/null || true; exit 0' TERM INT
       for _ in $$(seq 1 60); do
         if [ -S /var/run/dind/docker.sock ]; then
           chmod 0666 /var/run/dind/docker.sock
@@ -144,7 +172,10 @@ services:
       - dind-ctl-1:/var/run/actci-ctl
 
   web:
-    image: ${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.1.7@sha256:9268239b8be2d8d1e798e2d6deb34e5b907c89974e1c55f537a18dc3bc7ce608}
+    # Build locally from this checkout by default, or set ACT_CI_IMAGE to a published
+    # release digest (v0.2.0+ / multi-slot release) when deploying without building.
+    build: .
+    image: ${ACT_CI_IMAGE:-act-ci:local}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s

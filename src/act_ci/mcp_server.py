@@ -95,7 +95,7 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         "min_roles": ("operator", "viewer"),
         "definition": {
             "name": "list_recent_runs",
-            "description": "List recent CI runs, optionally filtered by repository name or status.",
+            "description": "List recent CI runs (including queue wait_reason and resource limits/usage), optionally filtered by repository name or status.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -131,7 +131,7 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         "min_roles": ("operator", "viewer"),
         "definition": {
             "name": "get_run_status",
-            "description": "Get the current status, commit SHA, exit code, and timestamps of a CI run.",
+            "description": "Get the current status, queue wait_reason, commit SHA, exit code, timestamps, and resource limits/usage (slot, RAM/CPU, OOM status) of a CI run.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

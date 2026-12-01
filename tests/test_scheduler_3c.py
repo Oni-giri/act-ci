@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import os
 import sqlite3
 import threading
@@ -25,8 +26,9 @@ from act_ci.cgroup_ctl import (
 )
 from act_ci.config import Settings, load_settings, validate_scheduler_settings
 from act_ci.db import Database
-from act_ci.models import Principal, TriggerRunRequest
+from act_ci.models import Principal, TriggerRunRequest, ValidationApiError
 from act_ci.runner import RunnerWorker
+from act_ci.ui_routes import ADMIN_PRINCIPAL
 
 
 def _make_settings(tmp_path: Path, **overrides) -> Settings:
@@ -670,6 +672,7 @@ def test_cgroup_ctl_fifo_protocol_and_oom_detection(tmp_path: Path, monkeypatch)
             num_slots=1,
             ram_budget_mb=2048,
             cpu_budget=2.0,
+            default_run_ram_mb=1024,
             cgroup_ctl_dirs=(ctl_dir,),
         )
         svc = app.state.service
@@ -867,3 +870,809 @@ def test_migration7_and_pre_upgrade_queued_run_gets_server_defaults(tmp_path: Pa
     assert claimed["requested_cpus"] == 2.0
     rr = db.get_run_resources("run_preupgrade")
     assert rr is not None and rr["reservation_active"] == 1 and rr["ram_limit_source"] == "default"
+
+
+# =====================================================================
+# Carbon Review #1 regression tests (config, validation, RBAC, races, UI)
+# =====================================================================
+
+
+def test_config_rejects_default_exceeding_budget_and_non_finite_cpu(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(RuntimeError, match="ACT_CI_DEFAULT_RUN_RAM_MB"):
+        validate_scheduler_settings(
+            _make_settings(
+                tmp_path, ram_budget_mb=2048, cpu_budget=4.0, default_run_ram_mb=4096
+            )
+        )
+    with pytest.raises(RuntimeError, match="ACT_CI_DEFAULT_RUN_CPUS"):
+        validate_scheduler_settings(
+            _make_settings(
+                tmp_path, ram_budget_mb=6144, cpu_budget=2.0, default_run_cpus=4.0
+            )
+        )
+    with pytest.raises(RuntimeError, match="ACT_CI_CPU_BUDGET"):
+        validate_scheduler_settings(
+            _make_settings(tmp_path, ram_budget_mb=6144, cpu_budget=float("nan"))
+        )
+    with pytest.raises(RuntimeError, match="ACT_CI_DEFAULT_RUN_CPUS"):
+        validate_scheduler_settings(
+            _make_settings(
+                tmp_path,
+                ram_budget_mb=6144,
+                cpu_budget=4.0,
+                default_run_cpus=float("inf"),
+            )
+        )
+
+
+def test_service_rejects_nan_inf_bool_and_over_budget_repo_workflow_limits(
+    tmp_path: Path,
+) -> None:
+    app = create_app(_make_settings(tmp_path, ram_budget_mb=6144, cpu_budget=4.0))
+    svc = app.state.service
+
+    # NaN / Inf / bool / non-numeric rejected cleanly with ValidationApiError (422)
+    for bad_cpu in (float("nan"), float("inf"), float("-inf"), True, "nan", "abc"):
+        with pytest.raises(ValidationApiError):
+            svc.create_repo_admin(
+                name="bad-cpu-repo",
+                git_url="https://github.com/example/bad.git",
+                default_cpus=bad_cpu,  # type: ignore[arg-type]
+            )
+    with pytest.raises(ValidationApiError):
+        svc.create_repo_admin(
+            name="bad-ram-bool",
+            git_url="https://github.com/example/bad.git",
+            default_ram_mb=True,  # type: ignore[arg-type]
+        )
+
+    # Repo / workflow limits exceeding server budget rejected at config time
+    with pytest.raises(ValidationApiError, match="exceeds server run budget"):
+        svc.create_repo_admin(
+            name="too-big-repo",
+            git_url="https://github.com/example/big.git",
+            default_ram_mb=8192,
+        )
+    with pytest.raises(ValidationApiError, match="exceeds server CPU budget"):
+        svc.create_repo_admin(
+            name="too-many-cpus",
+            git_url="https://github.com/example/big.git",
+            default_cpus=8.0,
+        )
+
+    repo = svc.create_repo_admin(
+        name="good-repo",
+        git_url="https://github.com/example/good.git",
+        default_ram_mb=2048,
+        default_cpus=2.0,
+    )
+    with pytest.raises(ValidationApiError, match="exceeds server run budget"):
+        svc.set_workflow_resource_limit_admin(
+            repo["id"], ".github/workflows/ci.yml", ram_mb=8192
+        )
+    with pytest.raises(ValidationApiError, match="At least one"):
+        svc.set_workflow_resource_limit_admin(
+            repo["id"], ".github/workflows/ci.yml", ram_mb=None, cpus=None
+        )
+
+    # Clearing ONLY default_ram_mb while preserving default_cpus
+    updated = svc.update_repo_admin(
+        repo["id"],
+        name="good-repo",
+        git_url="https://github.com/example/good.git",
+        credential_type="global",
+        default_ram_mb=None,
+    )
+    assert updated["default_ram_mb"] is None
+    assert updated["default_cpus"] == 2.0
+
+
+def test_partial_limit_precedence_workflow_delete_and_replacement_workflow(
+    tmp_path: Path,
+) -> None:
+    app = create_app(
+        _make_settings(
+            tmp_path,
+            ram_budget_mb=6144,
+            cpu_budget=4.0,
+            default_run_ram_mb=1024,
+            default_run_cpus=1.0,
+        )
+    )
+    svc = app.state.service
+    repo = svc.create_repo_admin(
+        name="partial-repo",
+        git_url="https://github.com/example/partial.git",
+        default_ram_mb=2048,
+        default_cpus=2.5,
+    )
+    # Workflow overrides RAM only; CPU must fall back to repo default (2.5)
+    svc.set_workflow_resource_limit_admin(
+        repo["id"], ".github/workflows/heavy.yml", ram_mb=5120, cpus=None
+    )
+    r_wf = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(
+            repo="partial-repo",
+            ref="main",
+            workflow="./.github/workflows/heavy.yml",
+        ),
+    )
+    assert r_wf.resources is not None
+    assert r_wf.resources.requested_ram_mb == 5120
+    assert r_wf.resources.ram_limit_source == "workflow"
+    assert r_wf.resources.requested_cpus == 2.5
+    assert r_wf.resources.cpu_limit_source == "repo"
+
+    # replacement_workflow ignores stored workflow_path limit and falls back to repo
+    r_repl = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(
+            repo="partial-repo",
+            ref="main",
+            workflow=".github/workflows/heavy.yml",
+            replacement_workflow="name: Adhoc\non: [push]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+        ),
+    )
+    assert r_repl.resources is not None
+    assert r_repl.resources.requested_ram_mb == 2048
+    assert r_repl.resources.ram_limit_source == "repo"
+
+    # Deleting workflow limit reverts back to repo
+    assert svc.delete_workflow_resource_limit_admin(repo["id"], ".github/workflows/heavy.yml")
+    r_after = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(
+            repo="partial-repo",
+            ref="main",
+            workflow=".github/workflows/heavy.yml",
+        ),
+    )
+    assert r_after.resources is not None
+    assert r_after.resources.requested_ram_mb == 2048
+    assert r_after.resources.ram_limit_source == "repo"
+
+
+def test_viewer_private_run_redaction_for_3c_fields_and_blockers(
+    tmp_path: Path,
+) -> None:
+    app = create_app(
+        _make_settings(
+            tmp_path,
+            docker_hosts=("unix:///tmp/s0.sock", "unix:///tmp/s1.sock"),
+            ram_budget_mb=6144,
+            cpu_budget=4.0,
+            allow_dind_jobs=True,
+        )
+    )
+    svc = app.state.service
+    db: Database = app.state.db
+    dind_repo = svc.create_repo_admin(
+        name="sec-dind",
+        git_url="https://github.com/example/sec-dind.git",
+        allow_dind=True,
+    )
+    svc.set_workflow_resource_limit_admin(
+        dind_repo["id"], ".github/workflows/secret.yml", ram_mb=2048, cpus=2.0
+    )
+    svc.create_repo_admin(
+        name="pub-repo",
+        git_url="https://github.com/example/pub.git",
+        allow_dind=False,
+    )
+    _, op_tok = svc.create_token(name="op", role="operator")
+    _, vw_tok = svc.create_token(name="vw", role="viewer")
+
+    client = TestClient(app)
+    op_h = {"Authorization": f"Bearer {op_tok}"}
+    vw_h = {"Authorization": f"Bearer {vw_tok}"}
+
+    # Trigger a private DinD run and claim it so it holds the server
+    r_priv_dind = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(
+            repo="sec-dind",
+            ref="main",
+            workflow=".github/workflows/secret.yml",
+            group="cve-2026-secret",
+            private=True,
+        ),
+    )
+    claimed = db.claim_next_run(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=900,
+        allow_dind_jobs_enabled=True,
+    )
+    assert claimed is not None and claimed["id"] == r_priv_dind.id
+    db.upsert_run_resources(
+        r_priv_dind.id,
+        slot_id="slot-0",
+        peak_ram_bytes=256 * 1024 * 1024,
+        cpu_seconds=4.2,
+        measurement_source="cgroup_v2",
+        oom_killed=True,
+    )
+
+    # Queue a private run AND a public run behind the active private DinD run
+    r_priv_q = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(
+            repo="sec-dind",
+            ref="main",
+            workflow=".github/workflows/secret.yml",
+            group="secret-branch-pr-99",
+            private=True,
+        ),
+    )
+    r_pub_q = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(repo="pub-repo", ref="main", private=False, ram_mb=1024, cpus=1.0),
+    )
+
+    # Viewer inspecting private queued run gets NO resources, NO wait_reason, NO group, NO workflow
+    resp_vw_priv = client.get(f"/api/v1/runs/{r_priv_q.id}", headers=vw_h)
+    assert resp_vw_priv.status_code == 200
+    body_vw_priv = resp_vw_priv.json()
+    assert body_vw_priv["private"] is True
+    assert body_vw_priv["resources"] is None
+    assert body_vw_priv["wait_reason"] is None
+    assert body_vw_priv["group"] is None
+    assert body_vw_priv["workflow"] is None
+
+    # Viewer inspecting private active run gets NO resources / oom_killed / slot_id / group
+    resp_vw_active = client.get(f"/api/v1/runs/{r_priv_dind.id}", headers=vw_h)
+    assert resp_vw_active.status_code == 200
+    body_vw_active = resp_vw_active.json()
+    assert body_vw_active["resources"] is None
+    assert body_vw_active["group"] is None
+
+    # Viewer inspecting PUBLIC queued run blocked by PRIVATE DinD run does NOT see private run's ID
+    resp_vw_pub = client.get(f"/api/v1/runs/{r_pub_q.id}", headers=vw_h)
+    assert resp_vw_pub.status_code == 200
+    vw_pub_reason = resp_vw_pub.json()["wait_reason"]
+    assert vw_pub_reason is not None
+    assert r_priv_dind.id not in vw_pub_reason
+    assert "Docker-enabled run" in vw_pub_reason
+
+    # Operator inspecting the same PUBLIC run DOES see the blocking run ID
+    resp_op_pub = client.get(f"/api/v1/runs/{r_pub_q.id}", headers=op_h)
+    assert resp_op_pub.status_code == 200
+    assert r_priv_dind.id in resp_op_pub.json()["wait_reason"]
+
+    # MCP get_run_status for viewer on private run also strips resources, wait_reason, and group
+    mcp_resp = client.post(
+        "/mcp",
+        headers={**vw_h, "Accept": "application/json"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "get_run_status", "arguments": {"run_id": r_priv_q.id}},
+        },
+    )
+    assert mcp_resp.status_code == 200
+    mcp_payload = json.loads(mcp_resp.json()["result"]["content"][0]["text"])
+    assert "resources" not in mcp_payload
+    assert "wait_reason" not in mcp_payload
+    assert "group" not in mcp_payload
+
+
+def test_allow_dind_not_shadowed_and_dind_anti_starvation(tmp_path: Path) -> None:
+    app = create_app(
+        _make_settings(
+            tmp_path,
+            ram_budget_mb=6144,
+            cpu_budget=4.0,
+            max_skip_wait_seconds=900,
+            allow_dind_jobs=True,
+        )
+    )
+    svc = app.state.service
+    db: Database = app.state.db
+    svc.create_repo_admin(
+        name="norm", git_url="https://github.com/example/norm.git", allow_dind=False
+    )
+    dind_repo = svc.create_repo_admin(
+        name="dind", git_url="https://github.com/example/dind.git", allow_dind=True
+    )
+
+    r1 = svc.trigger_run(
+        ADMIN_PRINCIPAL, TriggerRunRequest(repo="norm", ref="main", ram_mb=1024, cpus=1.0)
+    )
+    # Create a DinD run directly with rr.allow_dind=0 (testing repo_allow_dind fallback isn't shadowed!)
+    r_dind = db.create_run(
+        repo_id=dind_repo["id"],
+        repo_name="dind",
+        requested_ref="main",
+        workflow_path=None,
+        event_name=None,
+        is_private=False,
+        has_overlay=False,
+        has_replacement_workflow=False,
+        encrypted_payload="",
+        callback_url=None,
+        triggered_by="admin-ui",
+    )
+    db.upsert_run_resources(r_dind["id"], requested_ram_mb=1024, requested_cpus=1.0, allow_dind=False)
+    r2 = svc.trigger_run(
+        ADMIN_PRINCIPAL, TriggerRunRequest(repo="norm", ref="main", ram_mb=1024, cpus=1.0)
+    )
+
+    c1 = db.claim_next_run(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=900,
+        allow_dind_jobs_enabled=True,
+    )
+    assert c1 is not None and c1["id"] == r1.id
+
+    # Before 900s: r_dind is recognized as DinD despite rr.allow_dind=0, so r2 skips ahead
+    c2 = db.claim_next_run(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=900,
+        allow_dind_jobs_enabled=True,
+    )
+    assert c2 is not None and c2["id"] == r2.id
+    db.release_run_reservation(r2.id)
+
+    # Queue r3; after 900s wait on r_dind, r3 must NOT skip ahead (server drains for DinD!)
+    r3 = svc.trigger_run(
+        ADMIN_PRINCIPAL, TriggerRunRequest(repo="norm", ref="main", ram_mb=1024, cpus=1.0)
+    )
+    future = datetime.now(timezone.utc) + timedelta(seconds=950)
+    c_starve = db.claim_next_run(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=900,
+        allow_dind_jobs_enabled=True,
+        now_dt=future,
+    )
+    assert c_starve is None
+
+    reasons = db.explain_queued_runs(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=900,
+        allow_dind_jobs_enabled=True,
+        now_dt=future,
+    )
+    assert f"Space is being saved for {r_dind['id']}" == reasons[r3.id]
+
+
+def test_anti_starvation_does_not_deadlock_on_idle_or_overbudget_queued_run(
+    tmp_path: Path,
+) -> None:
+    app = create_app(
+        _make_settings(
+            tmp_path,
+            ram_budget_mb=6144,
+            cpu_budget=4.0,
+            max_skip_wait_seconds=60,
+        )
+    )
+    svc = app.state.service
+    db: Database = app.state.db
+    repo = svc.create_repo_admin(name="r", git_url="https://github.com/example/r.git")
+
+    # Simulate an old queued run that exceeds server budget after a budget downgrade
+    r_oversize = db.create_run(
+        repo_id=repo["id"],
+        repo_name="r",
+        requested_ref="main",
+        workflow_path=None,
+        event_name=None,
+        is_private=False,
+        has_overlay=False,
+        has_replacement_workflow=False,
+        encrypted_payload="",
+        callback_url=None,
+        triggered_by="admin-ui",
+    )
+    db.upsert_run_resources(r_oversize["id"], requested_ram_mb=8192, requested_cpus=2.0)
+
+    r_small = svc.trigger_run(
+        ADMIN_PRINCIPAL, TriggerRunRequest(repo="r", ref="main", ram_mb=1024, cpus=1.0)
+    )
+    future = datetime.now(timezone.utc) + timedelta(seconds=120)
+
+    # Even after > max_skip_wait_seconds, oversized run must NOT wedge r_small
+    reasons = db.explain_queued_runs(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=60,
+        now_dt=future,
+    )
+    assert "exceeds 6144 MB server budget" in reasons[r_oversize["id"]]
+    assert reasons[r_small.id] == "Ready to start"
+
+    c_small = db.claim_next_run(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=60,
+        now_dt=future,
+    )
+    assert c_small is not None and c_small["id"] == r_small.id
+    db.release_run_reservation(r_small.id)
+
+    # Idle server + live host RAM check: big run (4096 MB) blocked when only 2048 MB host RAM free,
+    # must NOT deadlock a 1024 MB run behind it even after max_skip_wait_seconds!
+    r_big = svc.trigger_run(
+        ADMIN_PRINCIPAL, TriggerRunRequest(repo="r", ref="main", ram_mb=4096, cpus=1.0)
+    )
+    r_tiny = svc.trigger_run(
+        ADMIN_PRINCIPAL, TriggerRunRequest(repo="r", ref="main", ram_mb=1024, cpus=1.0)
+    )
+    c_tiny = db.claim_next_run(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=60,
+        live_available_ram_mb=2048,
+        now_dt=future,
+    )
+    assert c_tiny is not None and c_tiny["id"] == r_tiny.id
+    assert db.get_run(r_big.id)["status"] == "queued"
+
+
+def test_cancel_run_unblocks_starved_queue_and_cancel_outdated_holds_reservation(
+    tmp_path: Path,
+) -> None:
+    app = create_app(
+        _make_settings(
+            tmp_path,
+            ram_budget_mb=6144,
+            cpu_budget=4.0,
+            max_skip_wait_seconds=60,
+        )
+    )
+    svc = app.state.service
+    db: Database = app.state.db
+    svc.create_repo_admin(name="app", git_url="https://github.com/example/app.git")
+
+    r1 = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(repo="app", ref="main", group="pr-1", ram_mb=2048, cpus=1.0),
+    )
+    r_starved = svc.trigger_run(
+        ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main", ram_mb=5120, cpus=1.0)
+    )
+    r_small = svc.trigger_run(
+        ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main", ram_mb=1024, cpus=1.0)
+    )
+
+    c1 = db.claim_next_run(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=60,
+    )
+    assert c1 is not None and c1["id"] == r1.id
+
+    future = datetime.now(timezone.utc) + timedelta(seconds=120)
+    assert (
+        db.claim_next_run(
+            healthy_slots=("slot-0", "slot-1"),
+            ram_budget_mb=6144,
+            cpu_budget=4.0,
+            default_run_ram_mb=4096,
+            default_run_cpus=2.0,
+            max_skip_wait_seconds=60,
+            now_dt=future,
+        )
+        is None
+    )
+
+    # Cancelling the starved queued run immediately unblocks r_small
+    svc.cancel_run(ADMIN_PRINCIPAL, r_starved.id)
+    c_small = db.claim_next_run(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=60,
+        now_dt=future,
+    )
+    assert c_small is not None and c_small["id"] == r_small.id
+    db.release_run_reservation(r_small.id)
+
+    # cancel_outdated on running r1 sets cancel_requested=1 but MUST keep r1's reservation active
+    r_new = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(
+            repo="app",
+            ref="main",
+            group="pr-1",
+            cancel_outdated=True,
+            ram_mb=5120,
+            cpus=1.0,
+        ),
+    )
+    assert db.get_run(r1.id)["cancel_requested"] == 1
+    assert any(a["run_id"] == r1.id for a in db.list_active_reservations())
+    # r_new cannot claim 5120 MB while r1 still holds 2048 MB
+    assert (
+        db.claim_next_run(
+            healthy_slots=("slot-0", "slot-1"),
+            ram_budget_mb=6144,
+            cpu_budget=4.0,
+            default_run_ram_mb=4096,
+            default_run_cpus=2.0,
+            max_skip_wait_seconds=60,
+        )
+        is None
+    )
+    # Releasing r1's reservation after cleanup lets r_new claim immediately
+    db.release_run_reservation(r1.id)
+    c_new = db.claim_next_run(
+        healthy_slots=("slot-0", "slot-1"),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=60,
+    )
+    assert c_new is not None and c_new["id"] == r_new.id
+
+
+@pytest.mark.asyncio
+async def test_slow_callback_does_not_block_or_clobber_next_slot_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify slow callback delivery for run 1 does not race with or clobber run 2 on the same slot."""
+    settings = _make_settings(
+        tmp_path,
+        docker_hosts=("unix:///tmp/slot0.sock",),
+        ram_budget_mb=4096,
+        cpu_budget=2.0,
+        default_run_ram_mb=1024,
+        default_run_cpus=1.0,
+        allow_loopback_callbacks=True,
+        enable_worker=True,
+    )
+    app = create_app(settings)
+    svc = app.state.service
+    worker: RunnerWorker = app.state.worker
+    svc.create_repo_admin(name="cb-repo", git_url="https://github.com/example/cb.git")
+
+    cb1_started = asyncio.Event()
+    cb1_release = asyncio.Event()
+    run2_started = asyncio.Event()
+    run2_release = asyncio.Event()
+    delivered: list[str] = []
+
+    async def fake_cleanup(slot=None, ignore_errors=True):
+        return True
+
+    async def fake_clone(*, run_id, **kwargs):
+        if run_id == r2.id:
+            run2_started.set()
+            await run2_release.wait()
+        return "abc123"
+
+    async def fake_invoke(*args, **kwargs):
+        return 0
+
+    async def fake_deliver(callback_url, run_id, status):
+        if run_id == r1.id:
+            cb1_started.set()
+            await cb1_release.wait()
+        delivered.append(run_id)
+
+    monkeypatch.setattr(worker, "_cleanup_slot_daemon_containers", fake_cleanup)
+    monkeypatch.setattr(worker, "_clone_and_checkout", fake_clone)
+    monkeypatch.setattr(worker, "_invoke_act", fake_invoke)
+    monkeypatch.setattr(worker, "_deliver_callback", fake_deliver)
+
+    r1 = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(
+            repo="cb-repo",
+            ref="main",
+            callback_url="http://127.0.0.1:9999/cb",
+        ),
+    )
+    r2 = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(repo="cb-repo", ref="main"),
+    )
+
+    await worker.start()
+    try:
+        await asyncio.wait_for(cb1_started.wait(), timeout=5.0)
+        # Run 2 MUST start on slot-0 even while Run 1's HTTP callback is still in flight!
+        await asyncio.wait_for(run2_started.wait(), timeout=5.0)
+        assert worker.slots[0].active_run_id == r2.id
+        assert worker.slots[0].task is not None
+
+        # Finish Run 1's callback while Run 2 is active — must NOT clobber slot-0 state!
+        cb1_release.set()
+        await asyncio.sleep(0.1)
+        assert worker.slots[0].active_run_id == r2.id
+        assert worker.slots[0].task is not None
+
+        run2_release.set()
+        for _ in range(50):
+            if svc.get_run_status(ADMIN_PRINCIPAL, r2.id).status == "passed":
+                break
+            await asyncio.sleep(0.05)
+        assert svc.get_run_status(ADMIN_PRINCIPAL, r1.id).status == "passed"
+        assert svc.get_run_status(ADMIN_PRINCIPAL, r2.id).status == "passed"
+        assert r1.id in delivered
+    finally:
+        await worker.stop()
+
+
+def test_upsert_run_resources_preserves_cgroup_v2_source(tmp_path: Path) -> None:
+    db = Database(tmp_path / "cg.db")
+    repo = db.create_repo(
+        name="r",
+        git_url="https://github.com/example/r.git",
+        credential_type="none",
+        encrypted_credential="",
+        default_image="node:20",
+        timeout_seconds=60,
+        encrypted_secrets="",
+        secret_keys_json="[]",
+    )
+    run = db.create_run(
+        repo_id=repo["id"],
+        repo_name="r",
+        requested_ref="main",
+        workflow_path=None,
+        event_name=None,
+        is_private=False,
+        has_overlay=False,
+        has_replacement_workflow=False,
+        encrypted_payload="",
+        callback_url=None,
+        triggered_by="admin-ui",
+    )
+    db.upsert_run_resources(
+        run["id"],
+        peak_ram_bytes=123456,
+        measurement_source="cgroup_v2",
+    )
+    # Late sampled update must not downgrade measurement_source
+    db.upsert_run_resources(
+        run["id"],
+        sample_count=3,
+        measurement_source="sampled_docker_stats",
+    )
+    rr = db.get_run_resources(run["id"])
+    assert rr is not None
+    assert rr["measurement_source"] == "cgroup_v2"
+
+
+def test_cgroup_ctl_rejects_bad_arguments_and_non_finite_cpus(tmp_path: Path) -> None:
+    ctl = CgroupCtlClient(tmp_path)
+    with pytest.raises(CgroupCtlError):
+        ctl._call_sync()
+    with pytest.raises(CgroupCtlError):
+        ctl._call_sync("ping\nconfigure 1 1 1")
+    with pytest.raises(CgroupCtlError):
+        asyncio.run(ctl.configure(ram_mb=512, cpus=float("nan")))
+    with pytest.raises(CgroupCtlError):
+        asyncio.run(ctl.configure(ram_mb=512, cpus=True))  # type: ignore[arg-type]
+
+
+def test_artifact_server_port_distinct_per_slot(tmp_path: Path) -> None:
+    app = create_app(
+        _make_settings(
+            tmp_path,
+            docker_hosts=("unix:///tmp/slot0.sock", "unix:///tmp/slot1.sock"),
+            ram_budget_mb=6144,
+            cpu_budget=4.0,
+        )
+    )
+    worker: RunnerWorker = app.state.worker
+    cmd0 = worker.build_act_command(
+        default_image="node:20",
+        event_name="push",
+        workflow_arg=None,
+        workspace_dir=tmp_path / "ws0",
+        secret_file=tmp_path / "s0",
+        artifact_dir=tmp_path / "art0",
+        slot=worker.slots[0].slot,
+    )
+    cmd1 = worker.build_act_command(
+        default_image="node:20",
+        event_name="push",
+        workflow_arg=None,
+        workspace_dir=tmp_path / "ws1",
+        secret_file=tmp_path / "s1",
+        artifact_dir=tmp_path / "art1",
+        slot=worker.slots[1].slot,
+    )
+    idx0 = cmd0.index("--artifact-server-port")
+    idx1 = cmd1.index("--artifact-server-port")
+    assert cmd0[idx0 + 1] != cmd1[idx1 + 1]
+
+
+def test_ui_runs_and_run_detail_live_3c_fields(tmp_path: Path) -> None:
+    app = create_app(
+        _make_settings(tmp_path, ram_budget_mb=6144, cpu_budget=4.0)
+    )
+    svc = app.state.service
+    db: Database = app.state.db
+    svc.create_repo_admin(name="ui-repo", git_url="https://github.com/example/ui.git")
+
+    r_run = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(repo="ui-repo", ref="main", ram_mb=4096, cpus=2.0, group="pr-7"),
+    )
+    r_wait = svc.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(repo="ui-repo", ref="main", ram_mb=4096, cpus=2.0),
+    )
+    claimed = db.claim_next_run(
+        healthy_slots=("slot-1",),
+        ram_budget_mb=6144,
+        cpu_budget=4.0,
+        default_run_ram_mb=4096,
+        default_run_cpus=2.0,
+        max_skip_wait_seconds=900,
+    )
+    assert claimed is not None and claimed["id"] == r_run.id
+    db.upsert_run_resources(
+        r_run.id,
+        slot_id="slot-1",
+        peak_ram_bytes=512 * 1024 * 1024,
+        cpu_seconds=9.5,
+        measurement_source="cgroup_v2",
+        oom_killed=True,
+    )
+
+    client = TestClient(app)
+    runs_html = client.get("/runs").text
+    assert "Needs 4096 MB RAM; 2048 MB available" in runs_html
+    assert f'data-href="/runs/{r_run.id}"' in runs_html
+
+    detail_html = client.get(f"/runs/{r_run.id}").text
+    assert "slot-1" in detail_html
+    assert "Measured (cgroup v2)" in detail_html
+    assert "OOM killed" in detail_html
+    assert "4096 MB" in detail_html
+    assert "2 CPU" in detail_html
+    assert 'name="ram_mb" value="4096"' in detail_html
+    assert 'name="group" value="pr-7"' in detail_html
+
+    live_json = client.get(f"/runs/{r_run.id}/live").json()
+    assert live_json["run"]["resources"]["slot_id"] == "slot-1"
+    assert live_json["run"]["resources"]["sampled"] is False
+    assert live_json["run"]["resources"]["oom_killed"] is True
+    assert live_json["run"]["resources"]["requested_ram_mb"] == 4096
+
+    # Queued run detail page renders pending slot (not hardcoded slot-0) and wait reason
+    wait_html = client.get(f"/runs/{r_wait.id}").text
+    assert "pending slot" in wait_html
+    assert "Needs 4096 MB RAM; 2048 MB available" in wait_html

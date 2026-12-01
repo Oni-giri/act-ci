@@ -35,6 +35,9 @@
         {% if run.workflow %}<input type="hidden" name="workflow" value="{{ run.workflow }}">{% endif %}
         {% if run.event %}<input type="hidden" name="event" value="{{ run.event }}">{% endif %}
         {% if run.private %}<input type="hidden" name="private" value="1">{% endif %}
+        {% if run.group %}<input type="hidden" name="group" value="{{ run.group }}">{% endif %}
+        {% if run.resources and run.resources.ram_limit_source == 'request' and run.resources.requested_ram_mb is not none %}<input type="hidden" name="ram_mb" value="{{ run.resources.requested_ram_mb }}">{% endif %}
+        {% if run.resources and run.resources.cpu_limit_source == 'request' and run.resources.requested_cpus is not none %}<input type="hidden" name="cpus" value="{{ run.resources.requested_cpus }}">{% endif %}
         <button type="submit" class="om-btn om-btn-p">Re-run commit</button>
       </form>
     </div>
@@ -89,7 +92,7 @@
         <strong id="run-error-title" style="font-weight:600">{{ run.error_message or '' }}</strong>
         <span id="run-error-subtitle" style="color:var(--ink-2)">
           {% if run.replaced_by_run_id %}
-            Superseded by newer run <a href="/runs/{{ run.replaced_by_run_id }}" class="om-mono">{{ run.replaced_by_run_id }}</a> in the same group.
+            Superseded by newer run <a href="/runs/{{ run.replaced_by_run_id|urlencode }}" class="om-mono">{{ run.replaced_by_run_id }}</a> in the same group.
           {% else %}
             Inspect the failed step output below, then fix the workflow or re-run the commit.
           {% endif %}
@@ -178,7 +181,7 @@
               <span>Queued run <span class="om-mono">{{ run.id }}</span></span>
               <span class="om-step-t">{{ run.created_at }}</span>
             </li>
-            <li class="om-step {% if not run.started_at %}om-step-todo{% endif %}">
+            <li id="started-lifecycle-step" class="om-step {% if not run.started_at %}om-step-todo{% endif %}">
               {% if run.started_at %}
                 <span class="om-st om-st-ok" aria-hidden="true"></span>
               {% else %}
@@ -252,7 +255,7 @@
       <div id="rail-replaced-by-row" class="om-prop" {% if not run.replaced_by_run_id %}style="display:none"{% endif %}>
         <span class="om-prop-k">Replaced by</span>
         <span id="rail-replaced-by" class="om-mono" style="font-size:12px">
-          {% if run.replaced_by_run_id %}<a href="/runs/{{ run.replaced_by_run_id }}">{{ run.replaced_by_run_id }}</a>{% endif %}
+          {% if run.replaced_by_run_id %}<a href="/runs/{{ run.replaced_by_run_id|urlencode }}">{{ run.replaced_by_run_id }}</a>{% endif %}
         </span>
       </div>
       <div class="om-prop">
@@ -275,13 +278,14 @@
         {% if run.duration_seconds is not none %}{{ "%.1f s"|format(run.duration_seconds) }}{% else %}—{% endif %}
       </span>
       <span class="om-stat-d">
-        Run time on {{ (run.resources.slot_id if run.resources and run.resources.slot_id else 'slot-0') }}.
+        Run time on <span id="run-slot-id" class="om-mono">{{ (run.resources.slot_id if run.resources and run.resources.slot_id else 'pending slot') }}</span>.
         Queue wait: <span id="run-queue-seconds" class="om-mono">{% if run.queue_seconds is not none %}{{ "%.1f s"|format(run.queue_seconds) }}{% else %}—{% endif %}</span>.
       </span>
     </div>
 
     {% set res = run.resources %}
-    {% set has_res = res and (res.sample_count > 0 or res.peak_ram_bytes is not none or res.requested_ram_mb is not none or res.oom_killed) %}
+    {% set has_limits = res and (res.requested_ram_mb is not none or res.requested_cpus is not none) %}
+    {% set has_res = res and (res.sample_count > 0 or res.peak_ram_bytes is not none or has_limits or res.oom_killed) %}
     <div id="run-resources-card" class="om-stat" {% if not has_res %}style="display:none"{% endif %}>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
         <span class="om-stat-k">Resource usage</span>
@@ -289,16 +293,22 @@
           {% if res and not res.sampled %}Measured (cgroup v2){% else %}Sampled{% endif %}
         </span>
       </div>
-      {% if res and res.requested_ram_mb is not none %}
-      <div class="om-prop" style="margin-top:6px">
+      <div id="run-limits-row" class="om-prop" style="margin-top:6px;{% if not has_limits %}display:none{% endif %}">
         <span class="om-prop-k">Limits</span>
-        <span class="om-mono" style="font-size:12px">
-          {{ res.requested_ram_mb }} MB / {{ "%.2g"|format(res.requested_cpus or 0) }} CPU{% if res.ram_limit_source %} ({{ res.ram_limit_source }}){% endif %}
+        <span id="run-limits-val" class="om-mono" style="font-size:12px">
+          {% if has_limits %}
+            {% if res.requested_ram_mb is not none %}{{ res.requested_ram_mb }} MB{% else %}unlimited RAM{% endif %} /
+            {% if res.requested_cpus is not none %}{{ "%.2g"|format(res.requested_cpus) }} CPU{% else %}unlimited CPU{% endif %}
+            {% if res.ram_limit_source and res.cpu_limit_source and res.ram_limit_source != res.cpu_limit_source %}
+              (RAM: {{ res.ram_limit_source }}, CPU: {{ res.cpu_limit_source }})
+            {% elif res.ram_limit_source or res.cpu_limit_source %}
+              ({{ res.ram_limit_source or res.cpu_limit_source }})
+            {% endif %}
+          {% endif %}
         </span>
       </div>
-      {% endif %}
       <div class="om-prop" style="margin-top:6px">
-        <span class="om-prop-k">Peak RAM {% if not res or res.sampled %}(sampled){% endif %}</span>
+        <span id="run-peak-ram-label" class="om-prop-k">Peak RAM{% if not res or res.sampled %} (sampled){% endif %}</span>
         <span id="run-peak-ram" class="om-mono" style="font-size:12.5px">
           {% if res and res.peak_ram_bytes is not none %}{{ res.peak_ram_bytes|filesize }}{% else %}—{% endif %}
         </span>
@@ -310,7 +320,7 @@
         </span>
       </div>
       <div class="om-prop">
-        <span class="om-prop-k">CPU time {% if not res or res.sampled %}(sampled){% endif %}</span>
+        <span id="run-cpu-seconds-label" class="om-prop-k">CPU time{% if not res or res.sampled %} (sampled){% endif %}</span>
         <span id="run-cpu-seconds" class="om-mono" style="font-size:12.5px">
           {% if res and res.cpu_seconds is not none %}{{ "%.1f s"|format(res.cpu_seconds) }}{% else %}—{% endif %}
         </span>
@@ -319,7 +329,7 @@
         {% if res and not res.sampled %}
           Whole-run cgroup v2 total across jobs, services, and builds{% if res.oom_killed %} · OOM killed{% endif %}.
         {% else %}
-          Sampled via sidecar Docker API (<span id="run-sample-count">{{ res.sample_count if res else 0 }}</span> samples); may miss short peaks and Docker builds.
+          Sampled via sidecar Docker API (<span id="run-sample-count">{{ res.sample_count if res else 0 }}</span> samples){% if res and res.oom_killed %} · OOM killed{% endif %}; may miss short peaks and Docker builds.
         {% endif %}
       </span>
     </div>
@@ -389,10 +399,25 @@
         const qEl = document.getElementById("run-queue-seconds");
         if (qEl) qEl.textContent = r.queue_seconds.toFixed(1) + " s";
       }
+      if (r.started_at) {
+        const stStep = document.getElementById("started-lifecycle-step");
+        if (stStep) {
+          stStep.classList.remove("om-step-todo");
+          stStep.innerHTML = '<span class="om-st om-st-ok" aria-hidden="true"></span><span>Cloned repository into isolated slot workspace</span><span class="om-step-t">' + escapeHtml(r.started_at) + '</span>';
+        }
+      }
+      if (r.resources && r.resources.slot_id) {
+        const slotEl = document.getElementById("run-slot-id");
+        if (slotEl) slotEl.textContent = r.resources.slot_id;
+      }
       if (r.status === "queued") {
         const barText = document.getElementById("cancel-bar-text");
-        if (barText && r.wait_reason && r.wait_reason !== "Ready to start") {
-          barText.textContent = "Queued: " + r.wait_reason + ".";
+        if (barText) {
+          if (r.wait_reason && r.wait_reason !== "Ready to start") {
+            barText.textContent = "Queued: " + r.wait_reason + ".";
+          } else {
+            barText.textContent = "This run is queued and starts automatically as soon as capacity is available.";
+          }
         }
       } else if (r.status === "running") {
         const barText = document.getElementById("cancel-bar-text");
@@ -400,9 +425,33 @@
           barText.textContent = "This run is executing inside the isolated sidecar daemon; logs refresh live every 1.5 seconds.";
         }
       }
-      if (r.resources && (r.resources.sample_count > 0 || r.resources.peak_ram_bytes != null)) {
+      const hasLimits = r.resources && (r.resources.requested_ram_mb != null || r.resources.requested_cpus != null);
+      if (r.resources && (r.resources.sample_count > 0 || r.resources.peak_ram_bytes != null || hasLimits || r.resources.oom_killed)) {
         const card = document.getElementById("run-resources-card");
         if (card) card.style.display = "";
+        const isSampled = r.resources.sampled !== false;
+        const badge = document.getElementById("run-resources-badge");
+        if (badge) badge.textContent = isSampled ? "Sampled" : "Measured (cgroup v2)";
+        const ramLbl = document.getElementById("run-peak-ram-label");
+        if (ramLbl) ramLbl.textContent = isSampled ? "Peak RAM (sampled)" : "Peak RAM";
+        const cpuLbl = document.getElementById("run-cpu-seconds-label");
+        if (cpuLbl) cpuLbl.textContent = isSampled ? "CPU time (sampled)" : "CPU time";
+        if (hasLimits) {
+          const limRow = document.getElementById("run-limits-row");
+          const limVal = document.getElementById("run-limits-val");
+          if (limRow) limRow.style.display = "";
+          if (limVal) {
+            const ramPart = r.resources.requested_ram_mb != null ? (r.resources.requested_ram_mb + " MB") : "unlimited RAM";
+            const cpuPart = r.resources.requested_cpus != null ? (String(Math.round(Number(r.resources.requested_cpus) * 100) / 100) + " CPU") : "unlimited CPU";
+            let srcPart = "";
+            if (r.resources.ram_limit_source && r.resources.cpu_limit_source && r.resources.ram_limit_source !== r.resources.cpu_limit_source) {
+              srcPart = " (RAM: " + r.resources.ram_limit_source + ", CPU: " + r.resources.cpu_limit_source + ")";
+            } else if (r.resources.ram_limit_source || r.resources.cpu_limit_source) {
+              srcPart = " (" + (r.resources.ram_limit_source || r.resources.cpu_limit_source) + ")";
+            }
+            limVal.textContent = ramPart + " / " + cpuPart + srcPart;
+          }
+        }
         const formatBytes = function (n) {
           let sz = Number(n);
           const units = ["B", "KB", "MB", "GB"];
@@ -426,8 +475,15 @@
           const el = document.getElementById("run-cpu-seconds");
           if (el) el.textContent = r.resources.cpu_seconds.toFixed(1) + " s";
         }
-        const cnt = document.getElementById("run-sample-count");
-        if (cnt) cnt.textContent = String(r.resources.sample_count);
+        const note = document.getElementById("run-resources-note");
+        if (note) {
+          const oomSuffix = r.resources.oom_killed ? " · OOM killed" : "";
+          if (!isSampled) {
+            note.textContent = "Whole-run cgroup v2 total across jobs, services, and builds" + oomSuffix + ".";
+          } else {
+            note.textContent = "Sampled via sidecar Docker API (" + String(r.resources.sample_count || 0) + " samples)" + oomSuffix + "; may miss short peaks and Docker builds.";
+          }
+        }
       }
       if (r.error_message) {
         document.getElementById("run-error-wrap").style.display = "block";

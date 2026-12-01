@@ -87,14 +87,17 @@ def real_docker_env(tmp_path: Path) -> tuple[Settings, str]:
     return settings, docker_host
 
 
-def _assert_slot_clean(settings: Settings, docker_host: str) -> None:
+def _assert_slot_clean(
+    settings: Settings, docker_host: str, *, slot_index: int = 0
+) -> None:
     """Verify no workspace directory and zero containers remain on the slot daemon (`docker ps -a`)."""
-    if settings.slot_workspace_root.exists():
-        leftover_ws = list(settings.slot_workspace_root.iterdir())
-        assert leftover_ws == [], f"Workspace directory left behind: {leftover_ws}"
-    if settings.slot_temp_root.exists():
-        leftover_tmp = list(settings.slot_temp_root.iterdir())
-        assert leftover_tmp == [], f"Temp directory left behind: {leftover_tmp}"
+    _, ws_root, tmp_root = settings.slot_dirs(slot_index)
+    if ws_root.exists():
+        leftover_ws = list(ws_root.iterdir())
+        assert leftover_ws == [], f"slot-{slot_index} workspace directory left behind: {leftover_ws}"
+    if tmp_root.exists():
+        leftover_tmp = list(tmp_root.iterdir())
+        assert leftover_tmp == [], f"slot-{slot_index} temp directory left behind: {leftover_tmp}"
 
     ps_out = subprocess.run(
         ["docker", "-H", docker_host, "ps", "-a", "--format", "{{.ID}} {{.Names}} {{.Status}}"],
@@ -102,7 +105,7 @@ def _assert_slot_clean(settings: Settings, docker_host: str) -> None:
         capture_output=True,
         text=True,
     ).stdout.strip()
-    assert ps_out == "", f"Leftover containers on slot daemon:\n{ps_out}"
+    assert ps_out == "", f"Leftover containers on slot-{slot_index} daemon:\n{ps_out}"
 
 
 async def _wait_for_callback(
@@ -503,6 +506,15 @@ async def test_level2_two_slots_overlap_identical_jobs_and_service_ports(
     docker_host_2 = os.environ.get("ACT_CI_TEST_DOCKER_HOST_2", "").strip()
     if not docker_host_2:
         pytest.skip("Set ACT_CI_TEST_DOCKER_HOST_2 to run the two-slot Level 2 overlap test")
+    assert docker_host_2 != docker_host_1, (
+        "ACT_CI_TEST_DOCKER_HOST_2 must point to a distinct second Docker daemon"
+    )
+    info2 = subprocess.run(
+        ["docker", "-H", docker_host_2, "info"],
+        capture_output=True,
+        text=True,
+    )
+    assert info2.returncode == 0, f"Second DinD daemon {docker_host_2} unreachable: {info2.stderr}"
 
     settings = dataclasses.replace(
         base_settings,
@@ -582,7 +594,7 @@ async def test_level2_two_slots_overlap_identical_jobs_and_service_ports(
                 ref="main",
                 ram_mb=1024,
                 cpus=1.0,
-                replacement_workflow=make_pg_workflow(2, "FAST_PG_OK"),
+                replacement_workflow=make_pg_workflow(1, "FAST_PG_OK"),
             ),
         )
         r_slow = svc.trigger_run(
@@ -592,7 +604,7 @@ async def test_level2_two_slots_overlap_identical_jobs_and_service_ports(
                 ref="main",
                 ram_mb=1024,
                 cpus=1.0,
-                replacement_workflow=make_pg_workflow(10, "SLOW_PG_OK"),
+                replacement_workflow=make_pg_workflow(15, "SLOW_PG_OK"),
             ),
         )
 
@@ -619,8 +631,13 @@ async def test_level2_two_slots_overlap_identical_jobs_and_service_ports(
         assert "SLOW_PG_OK=" in logs_slow.raw_log
         assert res_fast.resources is not None and res_slow.resources is not None
         assert res_fast.resources.slot_id != res_slow.resources.slot_id
+        assert res_fast.finished_at is not None and res_slow.finished_at is not None
+        assert res_fast.finished_at < res_slow.finished_at, (
+            f"Expected fast run ({res_fast.finished_at}) to finish and clean up while slow run "
+            f"({res_slow.finished_at}) was still executing"
+        )
         assert app.state.db.list_active_reservations() == []
-        _assert_slot_clean(settings, docker_host_1)
-        _assert_slot_clean(settings, docker_host_2)
+        _assert_slot_clean(settings, docker_host_1, slot_index=0)
+        _assert_slot_clean(settings, docker_host_2, slot_index=1)
     finally:
         await worker.stop()

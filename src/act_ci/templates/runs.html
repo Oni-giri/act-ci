@@ -114,7 +114,7 @@
         <tbody>
           {% for run in runs %}
           {% set ss = step_summaries.get(run.id, {'passed': 0, 'failed': 0, 'total': 0}) %}
-          <tr onclick="window.location.href='/runs/{{ run.id }}'" style="cursor:pointer">
+          <tr data-href="/runs/{{ run.id|urlencode }}" onclick="window.location.href=this.dataset.href" style="cursor:pointer">
             <td>
               <div style="display:inline-flex;align-items:center;gap:10px">
                 <span class="om-pri {% if run.status in ('failed', 'timed_out') %}om-pri-urgent{% elif run.status == 'running' %}om-pri-high{% else %}om-pri-low{% endif %}" role="img" aria-label="{{ run.status }} run"></span>

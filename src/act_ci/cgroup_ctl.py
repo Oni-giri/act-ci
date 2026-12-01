@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import math
 import os
 import time
 import uuid
@@ -18,6 +19,7 @@ from pathlib import Path
 
 MEASUREMENT_SOURCE_CGROUP_V2 = "cgroup_v2"
 CPU_PERIOD_US = 100_000
+MAX_FIFO_LINE_BYTES = 512
 
 
 class CgroupCtlError(RuntimeError):
@@ -53,6 +55,11 @@ class CgroupCtlClient:
         self.default_timeout = float(default_timeout)
 
     def _call_sync(self, *parts: str, timeout: float | None = None) -> dict[str, str]:
+        if not parts:
+            raise CgroupCtlError("Cgroup helper command must not be empty")
+        for part in parts:
+            if not part or any(ch.isspace() or ord(ch) < 32 or ord(ch) > 126 for ch in part):
+                raise CgroupCtlError(f"Invalid cgroup helper command argument: {part!r}")
         wait_timeout = self.default_timeout if timeout is None else float(timeout)
         if not self.fifo_path.exists():
             raise CgroupCtlError(f"Cgroup helper FIFO not found: {self.fifo_path}")
@@ -60,6 +67,10 @@ class CgroupCtlClient:
         req_id = uuid.uuid4().hex[:16]
         resp_path = self.ctl_dir / f"resp.{req_id}"
         line = (" ".join([req_id, *parts]) + "\n").encode("ascii")
+        if len(line) > MAX_FIFO_LINE_BYTES:
+            raise CgroupCtlError(
+                f"Cgroup helper request exceeds {MAX_FIFO_LINE_BYTES} bytes"
+            )
 
         try:
             fd = os.open(str(self.fifo_path), os.O_WRONLY | os.O_NONBLOCK)
@@ -116,8 +127,13 @@ class CgroupCtlClient:
         cpus: float,
         timeout: float | None = None,
     ) -> dict[str, str]:
+        if isinstance(ram_mb, bool) or isinstance(cpus, bool):
+            raise CgroupCtlError("ram_mb and cpus must be numeric")
+        cpus_val = float(cpus)
+        if not math.isfinite(cpus_val) or cpus_val <= 0:
+            raise CgroupCtlError(f"Invalid cpus value for cgroup configure: {cpus!r}")
         ram_bytes = max(1, int(ram_mb)) * 1024 * 1024
-        cpu_quota_us = max(1000, int(round(float(cpus) * CPU_PERIOD_US)))
+        cpu_quota_us = max(1000, int(round(cpus_val * CPU_PERIOD_US)))
         return await asyncio.to_thread(
             self._call_sync,
             "configure",

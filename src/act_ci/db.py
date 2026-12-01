@@ -1064,11 +1064,22 @@ class Database:
             return [dict(r) for r in rows]
 
     @staticmethod
+    def _normalize_utc_dt(dt: datetime | None) -> datetime:
+        if dt is None:
+            return datetime.now(timezone.utc)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
+    @staticmethod
     def _parse_iso_dt(ts: str | None) -> datetime | None:
         if not ts:
             return None
         try:
-            return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                return parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
         except ValueError:
             return None
 
@@ -1097,7 +1108,7 @@ class Database:
         now_dt: datetime | None = None,
     ) -> dict[str, Any] | None:
         """Atomically pick the next runnable queued run and reserve its slot & budget."""
-        now_obj = now_dt or datetime.now(timezone.utc)
+        now_obj = self._normalize_utc_dt(now_dt)
         now = now_obj.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         budgets_enabled = ram_budget_mb is not None and cpu_budget is not None
         healthy_list = list(healthy_slots)
@@ -1182,15 +1193,23 @@ class Database:
                 ram_src = row["rr_ram_source"] or "default"
                 cpu_src = row["rr_cpu_source"] or "default"
                 run_is_dind = (
-                    bool(row["rr_allow_dind"])
-                    if row["rr_allow_dind"] is not None
-                    else (bool(row["repo_allow_dind"]) and allow_dind_jobs_enabled)
-                )
+                    bool(row["rr_allow_dind"]) or bool(row["repo_allow_dind"])
+                ) and allow_dind_jobs_enabled
 
                 fits_dind = (not run_is_dind) or (len(active_rows) == 0)
                 fits_budget = True
+                exceeds_total_budget = False
                 if budgets_enabled:
-                    assert free_ram is not None and free_cpu is not None
+                    assert (
+                        free_ram is not None
+                        and free_cpu is not None
+                        and ram_budget_mb is not None
+                        and cpu_budget is not None
+                    )
+                    exceeds_total_budget = (
+                        req_ram > int(ram_budget_mb)
+                        or req_cpu > float(cpu_budget) + 1e-9
+                    )
                     fits_budget = (req_ram <= free_ram) and (req_cpu <= free_cpu + 1e-9)
                 fits_live_ram = True
                 if budgets_enabled and live_available_ram_mb is not None:
@@ -1252,15 +1271,18 @@ class Database:
                     # Legacy single-slot FIFO never skips ahead of the oldest queued run.
                     return None
 
-                created_dt = self._parse_iso_dt(row["created_at"])
-                waited = (
-                    (now_obj - created_dt).total_seconds()
-                    if created_dt is not None
-                    else 0.0
-                )
-                if waited >= max_skip_wait_seconds:
-                    # Save space for the oldest blocked run so newer small runs cannot starve it.
-                    return None
+                # Only trigger anti-starvation drain when active runs exist to drain AND
+                # the blocked run can actually fit once the server is idle.
+                if len(active_rows) > 0 and not exceeds_total_budget:
+                    created_dt = self._parse_iso_dt(row["created_at"])
+                    waited = (
+                        (now_obj - created_dt).total_seconds()
+                        if created_dt is not None
+                        else 0.0
+                    )
+                    if waited >= max_skip_wait_seconds:
+                        # Save space for the oldest blocked run so newer small runs cannot starve it.
+                        return None
 
             return None
 
@@ -1333,23 +1355,26 @@ class Database:
         live_available_ram_mb: int | None = None,
         allow_dind_jobs_enabled: bool = False,
         now_dt: datetime | None = None,
+        redact_private_blockers: bool = False,
     ) -> dict[str, str]:
         """Compute human-readable waiting reasons for all currently queued runs."""
-        now_obj = now_dt or datetime.now(timezone.utc)
+        now_obj = self._normalize_utc_dt(now_dt)
         budgets_enabled = ram_budget_mb is not None and cpu_budget is not None
         healthy_list = list(healthy_slots)
 
         with self.connection(write=False) as conn:
             active_rows = conn.execute(
                 """
-                SELECT run_id, slot_id, requested_ram_mb, requested_cpus, allow_dind
-                FROM run_resources
-                WHERE reservation_active = 1
+                SELECT rr.run_id, rr.slot_id, rr.requested_ram_mb, rr.requested_cpus,
+                       rr.allow_dind, COALESCE(r.is_private, 0) AS is_private
+                FROM run_resources rr
+                LEFT JOIN runs r ON r.id = rr.run_id
+                WHERE rr.reservation_active = 1
                 """
             ).fetchall()
             queued_rows = conn.execute(
                 """
-                SELECT r.id, r.created_at,
+                SELECT r.id, r.created_at, r.is_private,
                        rr.requested_ram_mb AS rr_ram_mb,
                        rr.requested_cpus AS rr_cpus,
                        rr.allow_dind AS rr_allow_dind,
@@ -1357,7 +1382,7 @@ class Database:
                 FROM runs r
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
                 LEFT JOIN repos rp ON rp.id = r.repo_id
-                WHERE r.status = 'queued'
+                WHERE r.status = 'queued' AND r.cancel_requested = 0
                 ORDER BY r.created_at ASC, r.rowid ASC
                 """
             ).fetchall()
@@ -1367,10 +1392,7 @@ class Database:
 
         busy_slots = {str(r["slot_id"]) for r in active_rows if r["slot_id"]}
         free_slots = [s for s in healthy_list if s not in busy_slots]
-        dind_holder = next(
-            (str(r["run_id"]) for r in active_rows if bool(r["allow_dind"])),
-            None,
-        )
+        dind_holder_row = next((r for r in active_rows if bool(r["allow_dind"])), None)
         used_ram = sum(
             int(r["requested_ram_mb"])
             if r["requested_ram_mb"] is not None
@@ -1384,21 +1406,34 @@ class Database:
             for r in active_rows
         )
         free_ram = max(0, int(ram_budget_mb) - used_ram) if budgets_enabled else None
-        free_cpu = max(0.0, round(float(cpu_budget) - used_cpu, 2)) if budgets_enabled else None
+        free_cpu = max(0.0, float(cpu_budget) - used_cpu) if budgets_enabled else None
 
         reasons: dict[str, str] = {}
         saving_for_run_id: str | None = None
+        saving_for_private = False
+        fifo_blocked = False
 
         for row in queued_rows:
             run_id = str(row["id"])
             if not free_slots:
                 reasons[run_id] = "No free slot"
                 continue
-            if dind_holder is not None:
-                reasons[run_id] = f"Waiting for Docker-enabled {dind_holder} to finish"
+            if dind_holder_row is not None:
+                if redact_private_blockers and bool(dind_holder_row["is_private"]):
+                    reasons[run_id] = "Waiting for an active Docker-enabled run to finish"
+                else:
+                    reasons[run_id] = (
+                        f"Waiting for Docker-enabled {dind_holder_row['run_id']} to finish"
+                    )
                 continue
             if saving_for_run_id is not None:
-                reasons[run_id] = f"Space is being saved for {saving_for_run_id}"
+                if redact_private_blockers and saving_for_private:
+                    reasons[run_id] = "Space is being saved for an older queued run"
+                else:
+                    reasons[run_id] = f"Space is being saved for {saving_for_run_id}"
+                continue
+            if not budgets_enabled and fifo_blocked:
+                reasons[run_id] = "Waiting for earlier queued runs"
                 continue
 
             req_ram = (
@@ -1412,22 +1447,39 @@ class Database:
                 else float(default_run_cpus)
             )
             run_is_dind = (
-                bool(row["rr_allow_dind"])
-                if row["rr_allow_dind"] is not None
-                else (bool(row["repo_allow_dind"]) and allow_dind_jobs_enabled)
-            )
+                bool(row["rr_allow_dind"]) or bool(row["repo_allow_dind"])
+            ) and allow_dind_jobs_enabled
 
             blocked_reason: str | None = None
+            exceeds_total_budget = False
             if run_is_dind and len(active_rows) > 0:
                 blocked_reason = (
                     "Waiting for active runs to finish (Docker-enabled run needs the whole server)"
                 )
             elif budgets_enabled:
-                assert free_ram is not None and free_cpu is not None
-                if req_ram > free_ram:
+                assert (
+                    free_ram is not None
+                    and free_cpu is not None
+                    and ram_budget_mb is not None
+                    and cpu_budget is not None
+                )
+                exceeds_total_budget = (
+                    req_ram > int(ram_budget_mb)
+                    or req_cpu > float(cpu_budget) + 1e-9
+                )
+                if req_ram > int(ram_budget_mb):
+                    blocked_reason = (
+                        f"Needs {req_ram} MB RAM (exceeds {int(ram_budget_mb)} MB server budget)"
+                    )
+                elif req_cpu > float(cpu_budget) + 1e-9:
+                    blocked_reason = (
+                        f"Needs {req_cpu:g} CPUs (exceeds {float(cpu_budget):g} CPU server budget)"
+                    )
+                elif req_ram > free_ram:
                     blocked_reason = f"Needs {req_ram} MB RAM; {free_ram} MB available"
                 elif req_cpu > free_cpu + 1e-9:
-                    blocked_reason = f"Needs {req_cpu:g} CPUs; {free_cpu:g} CPUs available"
+                    shown_free_cpu = round(free_cpu, 2)
+                    blocked_reason = f"Needs {req_cpu:g} CPUs; {shown_free_cpu:g} CPUs available"
                 elif live_available_ram_mb is not None and req_ram > live_available_ram_mb:
                     blocked_reason = (
                         f"Waiting for host RAM (needs {req_ram} MB; {live_available_ram_mb} MB free)"
@@ -1435,14 +1487,18 @@ class Database:
 
             if blocked_reason is not None:
                 reasons[run_id] = blocked_reason
-                created_dt = self._parse_iso_dt(row["created_at"])
-                waited = (
-                    (now_obj - created_dt).total_seconds()
-                    if created_dt is not None
-                    else 0.0
-                )
-                if budgets_enabled and waited >= max_skip_wait_seconds:
-                    saving_for_run_id = run_id
+                if not budgets_enabled:
+                    fifo_blocked = True
+                elif len(active_rows) > 0 and not exceeds_total_budget:
+                    created_dt = self._parse_iso_dt(row["created_at"])
+                    waited = (
+                        (now_obj - created_dt).total_seconds()
+                        if created_dt is not None
+                        else 0.0
+                    )
+                    if waited >= max_skip_wait_seconds:
+                        saving_for_run_id = run_id
+                        saving_for_private = bool(row["is_private"])
             else:
                 reasons[run_id] = "Ready to start"
 
@@ -1622,7 +1678,12 @@ class Database:
                         WHEN excluded.sample_count > run_resources.sample_count THEN excluded.sample_count
                         ELSE run_resources.sample_count
                     END,
-                    measurement_source = excluded.measurement_source,
+                    measurement_source = CASE
+                        WHEN run_resources.measurement_source = 'cgroup_v2'
+                             AND excluded.measurement_source != 'cgroup_v2'
+                        THEN run_resources.measurement_source
+                        ELSE excluded.measurement_source
+                    END,
                     oom_killed = CASE
                         WHEN excluded.oom_killed = 1 THEN 1
                         ELSE run_resources.oom_killed

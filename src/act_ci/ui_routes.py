@@ -20,6 +20,7 @@ from act_ci.models import (
     Principal,
     TriggerRunRequest,
     UnauthorizedError,
+    ValidationApiError,
 )
 from act_ci.security import (
     ADMIN_SESSION_COOKIE_NAME,
@@ -584,16 +585,34 @@ async def ui_trigger_run(
     workflow: str = Form(default=""),
     event: str = Form(default=""),
     private: str | None = Form(default=None),
+    group: str = Form(default=""),
+    ram_mb: str = Form(default=""),
+    cpus: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
+    parsed_ram: int | None = None
+    parsed_cpus: float | None = None
+    if ram_mb.strip():
+        try:
+            parsed_ram = int(ram_mb.strip())
+        except ValueError as exc:
+            raise ValidationApiError("ram_mb must be an integer") from exc
+    if cpus.strip():
+        try:
+            parsed_cpus = float(cpus.strip())
+        except ValueError as exc:
+            raise ValidationApiError("cpus must be a number") from exc
     req = TriggerRunRequest(
         repo=repo.strip(),
         ref=ref.strip() or "HEAD",
         workflow=workflow.strip() or None,
         event=event.strip() or None,
         private=bool(private),
+        group=group.strip() or None,
+        ram_mb=parsed_ram,
+        cpus=parsed_cpus,
     )
     run = svc.trigger_run(ADMIN_PRINCIPAL, req)
     return RedirectResponse(url=f"/runs/{run.id}", status_code=303)

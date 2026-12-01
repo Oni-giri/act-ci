@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,12 +67,32 @@ def validate_scheduler_settings(settings: "Settings") -> None:
         )
     if has_ram and settings.ram_budget_mb is not None and settings.ram_budget_mb < 64:
         raise RuntimeError("ACT_CI_RAM_BUDGET_MB must be at least 64 MB.")
-    if has_cpu and settings.cpu_budget is not None and settings.cpu_budget <= 0:
-        raise RuntimeError("ACT_CI_CPU_BUDGET must be greater than 0.")
+    if has_cpu and settings.cpu_budget is not None and (
+        not math.isfinite(settings.cpu_budget) or settings.cpu_budget <= 0
+    ):
+        raise RuntimeError("ACT_CI_CPU_BUDGET must be a finite number greater than 0.")
     if settings.default_run_ram_mb < 64:
         raise RuntimeError("ACT_CI_DEFAULT_RUN_RAM_MB must be at least 64 MB.")
-    if settings.default_run_cpus <= 0:
-        raise RuntimeError("ACT_CI_DEFAULT_RUN_CPUS must be greater than 0.")
+    if not math.isfinite(settings.default_run_cpus) or settings.default_run_cpus <= 0:
+        raise RuntimeError("ACT_CI_DEFAULT_RUN_CPUS must be a finite number greater than 0.")
+    if (
+        has_ram
+        and settings.ram_budget_mb is not None
+        and settings.default_run_ram_mb > settings.ram_budget_mb
+    ):
+        raise RuntimeError(
+            f"ACT_CI_DEFAULT_RUN_RAM_MB ({settings.default_run_ram_mb} MB) cannot exceed "
+            f"ACT_CI_RAM_BUDGET_MB ({settings.ram_budget_mb} MB)."
+        )
+    if (
+        has_cpu
+        and settings.cpu_budget is not None
+        and settings.default_run_cpus > settings.cpu_budget + 1e-9
+    ):
+        raise RuntimeError(
+            f"ACT_CI_DEFAULT_RUN_CPUS ({settings.default_run_cpus:g}) cannot exceed "
+            f"ACT_CI_CPU_BUDGET ({settings.cpu_budget:g})."
+        )
     if settings.max_skip_wait_seconds < 0:
         raise RuntimeError("ACT_CI_MAX_SKIP_WAIT_SECONDS cannot be negative.")
     if settings.live_ram_headroom_mb < 0:
@@ -169,9 +190,13 @@ def load_settings() -> Settings:
 
     raw_ctl_dirs = os.environ.get("ACT_CI_CGROUP_CTL_DIRS", "").strip()
     if raw_ctl_dirs:
-        cgroup_ctl_dirs: tuple[Path | None, ...] = tuple(
-            Path(p.strip()) if p.strip() else None for p in raw_ctl_dirs.split(",")
-        )
+        trimmed_ctl = raw_ctl_dirs.rstrip(",").strip()
+        if trimmed_ctl:
+            cgroup_ctl_dirs: tuple[Path | None, ...] = tuple(
+                Path(p.strip()) if p.strip() else None for p in trimmed_ctl.split(",")
+            )
+        else:
+            cgroup_ctl_dirs = ()
     else:
         cgroup_ctl_dirs = ()
 
