@@ -113,6 +113,19 @@ class RepoPublicView(BaseModel):
     updated_at: str
 
 
+class RunResourceMetricsView(BaseModel):
+    slot_id: str | None = None
+    queue_seconds: float | None = None
+    run_seconds: float | None = None
+    peak_ram_bytes: int | None = None
+    peak_cpu_percent: float | None = None
+    cpu_seconds: float | None = None
+    sample_count: int = 0
+    measurement_source: str = "sampled_docker_stats"
+    sampled: bool = True
+    oom_killed: bool = False
+
+
 class RunPublicView(BaseModel):
     id: str
     repo: str
@@ -130,10 +143,12 @@ class RunPublicView(BaseModel):
     created_at: str
     started_at: str | None
     finished_at: str | None
+    queue_seconds: float | None = None
     duration_seconds: float | None
     triggered_by: str | None = None
     group: str | None = None
     replaced_by_run_id: str | None = None
+    resources: RunResourceMetricsView | None = None
 
 
 class StepLogView(BaseModel):
