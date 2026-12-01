@@ -699,8 +699,12 @@ def test_cgroup_ctl_fifo_protocol_and_oom_detection(tmp_path: Path, monkeypatch)
         async def fake_act(*args, **kwargs):
             return 137
 
+        async def fake_cleanup(slot=None, *, ignore_errors=True):
+            return True
+
         monkeypatch.setattr(worker, "_clone_and_checkout", fake_clone)
         monkeypatch.setattr(worker, "_invoke_act", fake_act)
+        monkeypatch.setattr(worker, "_cleanup_slot_daemon_containers", fake_cleanup)
 
         asyncio.run(worker.execute_claimed_run(claimed))
 
