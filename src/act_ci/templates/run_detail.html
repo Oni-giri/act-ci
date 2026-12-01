@@ -266,11 +266,45 @@
     </div>
 
     <div class="om-stat">
-      <span class="om-stat-k">Duration</span>
+      <span class="om-stat-k">Timing</span>
       <span id="run-duration" class="om-stat-v">
         {% if run.duration_seconds is not none %}{{ "%.1f s"|format(run.duration_seconds) }}{% else %}—{% endif %}
       </span>
-      <span class="om-stat-d">Wall-clock execution on slot-0.</span>
+      <span class="om-stat-d">
+        Run time on {{ (run.resources.slot_id if run.resources and run.resources.slot_id else 'slot-0') }}.
+        Queue wait: <span id="run-queue-seconds" class="om-mono">{% if run.queue_seconds is not none %}{{ "%.1f s"|format(run.queue_seconds) }}{% else %}—{% endif %}</span>.
+      </span>
+    </div>
+
+    {% set res = run.resources %}
+    <div id="run-resources-card" class="om-stat" {% if not res or res.sample_count == 0 %}style="display:none"{% endif %}>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <span class="om-stat-k">Resource usage</span>
+        <span id="run-resources-badge" class="om-mark om-m-all">
+          {% if res and not res.sampled %}Measured{% else %}Sampled{% endif %}
+        </span>
+      </div>
+      <div class="om-prop" style="margin-top:6px">
+        <span class="om-prop-k">Peak RAM (sampled)</span>
+        <span id="run-peak-ram" class="om-mono" style="font-size:12.5px">
+          {% if res and res.peak_ram_bytes is not none %}{{ res.peak_ram_bytes|filesize }}{% else %}—{% endif %}
+        </span>
+      </div>
+      <div class="om-prop">
+        <span class="om-prop-k">Peak CPU (sampled)</span>
+        <span id="run-peak-cpu" class="om-mono" style="font-size:12.5px">
+          {% if res and res.peak_cpu_percent is not none %}{{ "%.1f%%"|format(res.peak_cpu_percent) }}{% else %}—{% endif %}
+        </span>
+      </div>
+      <div class="om-prop">
+        <span class="om-prop-k">CPU time (sampled)</span>
+        <span id="run-cpu-seconds" class="om-mono" style="font-size:12.5px">
+          {% if res and res.cpu_seconds is not none %}{{ "%.1f s"|format(res.cpu_seconds) }}{% else %}—{% endif %}
+        </span>
+      </div>
+      <span id="run-resources-note" class="om-stat-d">
+        Sampled via sidecar Docker API (<span id="run-sample-count">{{ res.sample_count if res else 0 }}</span> samples); may miss short peaks and Docker builds.
+      </span>
     </div>
   </aside>
 {% endblock %}
@@ -333,6 +367,39 @@
       }
       if (r.duration_seconds != null) {
         document.getElementById("run-duration").textContent = r.duration_seconds.toFixed(1) + " s";
+      }
+      if (r.queue_seconds != null) {
+        const qEl = document.getElementById("run-queue-seconds");
+        if (qEl) qEl.textContent = r.queue_seconds.toFixed(1) + " s";
+      }
+      if (r.resources && r.resources.sample_count > 0) {
+        const card = document.getElementById("run-resources-card");
+        if (card) card.style.display = "";
+        const formatBytes = function (n) {
+          let sz = Number(n);
+          const units = ["B", "KB", "MB", "GB"];
+          for (let i = 0; i < units.length; i++) {
+            if (sz < 1024 || i === units.length - 1) {
+              return (i === 0 ? sz.toFixed(0) : sz.toFixed(1)) + " " + units[i];
+            }
+            sz /= 1024;
+          }
+          return sz.toFixed(1) + " GB";
+        };
+        if (r.resources.peak_ram_bytes != null) {
+          const el = document.getElementById("run-peak-ram");
+          if (el) el.textContent = formatBytes(r.resources.peak_ram_bytes);
+        }
+        if (r.resources.peak_cpu_percent != null) {
+          const el = document.getElementById("run-peak-cpu");
+          if (el) el.textContent = r.resources.peak_cpu_percent.toFixed(1) + "%";
+        }
+        if (r.resources.cpu_seconds != null) {
+          const el = document.getElementById("run-cpu-seconds");
+          if (el) el.textContent = r.resources.cpu_seconds.toFixed(1) + " s";
+        }
+        const cnt = document.getElementById("run-sample-count");
+        if (cnt) cnt.textContent = String(r.resources.sample_count);
       }
       if (r.error_message) {
         document.getElementById("run-error-wrap").style.display = "block";

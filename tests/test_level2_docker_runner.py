@@ -219,6 +219,13 @@ async def test_level2_passing_failing_overlay_replacement_and_callback(
         assert res1.status == "passed", f"r1 failed ({res1.error_message}):\n{logs1.raw_log}"
         await _wait_for_callback(received_callbacks, r1.id, "passed")
         assert res1.commit_sha == sha_pass
+        assert res1.queue_seconds is not None
+        assert res1.resources is not None
+        assert res1.resources.slot_id == "slot-0"
+        assert res1.resources.sampled is True
+        assert res1.resources.run_seconds is not None
+        if res1.resources.sample_count > 0:
+            assert res1.resources.peak_ram_bytes is not None and res1.resources.peak_ram_bytes > 0
         assert "UNCHANGED_REPO_CONTENT" in logs1.raw_log
         _assert_slot_clean(settings, docker_host)
         assert received_callbacks[-1] == {"run_id": r1.id, "status": "passed"}

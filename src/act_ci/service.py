@@ -28,6 +28,7 @@ from act_ci.models import (
     RepoPublicView,
     RunLogsResponse,
     RunPublicView,
+    RunResourceMetricsView,
     StepLogView,
     TriggerRunRequest,
     UnauthorizedError,
@@ -870,6 +871,7 @@ class CiService:
         row: dict[str, Any],
         principal: Principal,
         masker: SecretMasker,
+        resources_row: dict[str, Any] | None = None,
     ) -> RunPublicView:
         is_private = bool(row["is_private"])
         can_inspect_private = principal.role in ("admin", "operator")
@@ -904,6 +906,33 @@ class CiService:
             except Exception:
                 overlay_files = []
 
+        queue_secs = (
+            resources_row["queue_seconds"]
+            if resources_row and resources_row.get("queue_seconds") is not None
+            else compute_duration_seconds(row["created_at"], row["started_at"])
+        )
+        duration_secs = compute_duration_seconds(row["started_at"], row["finished_at"])
+
+        resources_view: RunResourceMetricsView | None = None
+        if resources_row is not None:
+            source = str(resources_row.get("measurement_source") or "sampled_docker_stats")
+            resources_view = RunResourceMetricsView(
+                slot_id=resources_row.get("slot_id"),
+                queue_seconds=queue_secs,
+                run_seconds=(
+                    resources_row["run_seconds"]
+                    if resources_row.get("run_seconds") is not None
+                    else duration_secs
+                ),
+                peak_ram_bytes=resources_row.get("peak_ram_bytes"),
+                peak_cpu_percent=resources_row.get("peak_cpu_percent"),
+                cpu_seconds=resources_row.get("cpu_seconds"),
+                sample_count=int(resources_row.get("sample_count") or 0),
+                measurement_source=source,
+                sampled=source.startswith("sampled"),
+                oom_killed=bool(resources_row.get("oom_killed")),
+            )
+
         return RunPublicView(
             id=row["id"],
             repo=row["repo_name"],
@@ -921,12 +950,12 @@ class CiService:
             created_at=row["created_at"],
             started_at=row["started_at"],
             finished_at=row["finished_at"],
-            duration_seconds=compute_duration_seconds(
-                row["started_at"], row["finished_at"]
-            ),
+            queue_seconds=queue_secs,
+            duration_seconds=duration_secs,
             triggered_by=triggered_by_shown,
             group=group_shown,
             replaced_by_run_id=replaced_by_shown,
+            resources=resources_view,
         )
 
     def list_runs(
@@ -959,9 +988,13 @@ class CiService:
             status=clean_status,
             limit=limit,
         )
+        resources_map = self.db.get_run_resources_map([r["id"] for r in rows])
         masker = self.build_global_masker()
         self._audit(principal, "runs.list", "ok", repo_name=clean_repo)
-        return [self._serialize_run(r, principal, masker) for r in rows]
+        return [
+            self._serialize_run(r, principal, masker, resources_map.get(r["id"]))
+            for r in rows
+        ]
 
     def get_run_status(self, principal: Principal, run_id: str) -> RunPublicView:
         self._require_role(
@@ -977,6 +1010,7 @@ class CiService:
 
         repo_row = self.db.get_repo_by_id(row["repo_id"])
         masker = self.build_masker_for_repo(repo_row)
+        resources_row = self.db.get_run_resources(row["id"])
         self._audit(
             principal,
             "runs.get",
@@ -984,7 +1018,7 @@ class CiService:
             repo_name=row["repo_name"],
             run_id=row["id"],
         )
-        return self._serialize_run(row, principal, masker)
+        return self._serialize_run(row, principal, masker, resources_row)
 
     def get_run_logs(self, principal: Principal, run_id: str) -> RunLogsResponse:
         self._require_role(
@@ -1110,7 +1144,9 @@ class CiService:
             repo_name=updated["repo_name"],
             run_id=updated["id"],
         )
-        return self._serialize_run(updated, principal, masker)
+        return self._serialize_run(
+            updated, principal, masker, self.db.get_run_resources(updated["id"])
+        )
 
     def get_run_private_overlay_admin_or_operator(
         self, principal: Principal, run_id: str

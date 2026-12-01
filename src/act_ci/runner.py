@@ -23,7 +23,13 @@ import httpx
 
 from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
+from act_ci.metrics import (
+    MEASUREMENT_SOURCE_SAMPLED,
+    DockerStatsSampler,
+    SampledRunMetrics,
+)
 from act_ci.service import (
+    compute_duration_seconds,
     is_disallowed_callback_ip,
     validate_callback_url,
     validate_relative_workspace_path,
@@ -300,15 +306,61 @@ class RunnerWorker:
         rc = image_rc or builder_rc
         return rc, f"{image_out}{builder_out}"
 
+    def _create_stats_sampler(
+        self, run_id: str, queue_seconds: float | None
+    ) -> DockerStatsSampler:
+        def _persist_sample(m: SampledRunMetrics) -> None:
+            self.db.upsert_run_resources(
+                run_id,
+                slot_id=self.slot.slot_id,
+                queue_seconds=queue_seconds,
+                peak_ram_bytes=m.peak_ram_bytes,
+                peak_cpu_percent=m.peak_cpu_percent,
+                cpu_seconds=m.cpu_seconds,
+                sample_count=m.sample_count,
+                measurement_source=m.measurement_source,
+                oom_killed=m.oom_killed,
+            )
+
+        return DockerStatsSampler(
+            self.slot.docker_host,
+            interval_seconds=self.settings.metrics_sample_interval_seconds,
+            on_sample=_persist_sample,
+        )
+
     async def execute_claimed_run(self, run_row: dict[str, Any]) -> None:
         run_id = run_row["id"]
+        queue_seconds = compute_duration_seconds(
+            run_row.get("created_at"), run_row.get("started_at")
+        )
+        self.db.upsert_run_resources(
+            run_id,
+            slot_id=self.slot.slot_id,
+            queue_seconds=queue_seconds,
+            measurement_source=MEASUREMENT_SOURCE_SAMPLED,
+        )
+        sampled_metrics = SampledRunMetrics()
         repo_row = self.db.get_repo_by_id(run_row["repo_id"])
         if not repo_row:
-            self.db.finish_run(
+            finished_row = self.db.finish_run(
                 run_id,
                 status="failed",
                 exit_code=1,
                 error_message="Repository no longer exists",
+            )
+            run_seconds = (
+                compute_duration_seconds(
+                    finished_row.get("started_at"), finished_row.get("finished_at")
+                )
+                if finished_row
+                else None
+            )
+            self.db.upsert_run_resources(
+                run_id,
+                slot_id=self.slot.slot_id,
+                queue_seconds=queue_seconds,
+                run_seconds=run_seconds,
+                measurement_source=MEASUREMENT_SOURCE_SAMPLED,
             )
             await self._deliver_callback(run_row.get("callback_url"), run_id, "failed")
             return
@@ -387,18 +439,41 @@ class RunnerWorker:
                 run_tmp_dir=run_tmp_dir,
             )
 
-            # Step 3: Run nektos/act against the slot's Docker daemon
-            act_rc = await self._invoke_act(
-                run_id=run_id,
-                repo_row=repo_row,
-                run_row=run_row,
-                secrets_dict=secrets_dict,
-                workspace_dir=workspace_dir,
-                run_tmp_dir=run_tmp_dir,
-                workflow_arg=workflow_arg,
-                masker=masker,
-                deadline=deadline,
-            )
+            # Step 3: Run nektos/act against the slot's Docker daemon while sampling sidecar stats
+            sampler_stop = asyncio.Event()
+            sampler_task: asyncio.Task[SampledRunMetrics] | None = None
+            sampler: DockerStatsSampler | None = None
+            if self.settings.metrics_sample_interval_seconds > 0:
+                sampler = self._create_stats_sampler(run_id, queue_seconds)
+                sampler_task = asyncio.create_task(
+                    sampler.run_until_stopped(sampler_stop),
+                    name=f"act-ci-metrics-{run_id}",
+                )
+            try:
+                act_rc = await self._invoke_act(
+                    run_id=run_id,
+                    repo_row=repo_row,
+                    run_row=run_row,
+                    secrets_dict=secrets_dict,
+                    workspace_dir=workspace_dir,
+                    run_tmp_dir=run_tmp_dir,
+                    workflow_arg=workflow_arg,
+                    masker=masker,
+                    deadline=deadline,
+                )
+            finally:
+                sampler_stop.set()
+                if sampler_task is not None:
+                    try:
+                        await asyncio.wait_for(sampler_task, timeout=2.5)
+                    except asyncio.TimeoutError:
+                        sampler_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await sampler_task
+                    except asyncio.CancelledError:
+                        pass
+                if sampler is not None:
+                    sampled_metrics = sampler.metrics
 
             if self._is_cancelled(run_id):
                 raise _RunCancelled()
@@ -472,11 +547,30 @@ class RunnerWorker:
             shutil.rmtree(workspace_dir, ignore_errors=True)
             await self._cleanup_slot_daemon_containers(ignore_errors=True)
 
-        self.db.finish_run(
+        finished_row = self.db.finish_run(
             run_id,
             status=final_status,
             exit_code=final_exit_code,
             error_message=masker.mask(final_error) if final_error else None,
+        )
+        run_seconds = (
+            compute_duration_seconds(
+                finished_row.get("started_at"), finished_row.get("finished_at")
+            )
+            if finished_row
+            else None
+        )
+        self.db.upsert_run_resources(
+            run_id,
+            slot_id=self.slot.slot_id,
+            queue_seconds=queue_seconds,
+            run_seconds=run_seconds,
+            peak_ram_bytes=sampled_metrics.peak_ram_bytes,
+            peak_cpu_percent=sampled_metrics.peak_cpu_percent,
+            cpu_seconds=sampled_metrics.cpu_seconds,
+            sample_count=sampled_metrics.sample_count,
+            measurement_source=sampled_metrics.measurement_source,
+            oom_killed=sampled_metrics.oom_killed,
         )
         await self._deliver_callback(
             run_row.get("callback_url"), run_id, final_status

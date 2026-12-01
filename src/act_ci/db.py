@@ -128,6 +128,20 @@ CREATE TABLE IF NOT EXISTS run_log_sizes (
     log_bytes INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS run_resources (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    slot_id TEXT,
+    queue_seconds REAL,
+    run_seconds REAL,
+    peak_ram_bytes INTEGER,
+    peak_cpu_percent REAL,
+    cpu_seconds REAL,
+    sample_count INTEGER NOT NULL DEFAULT 0,
+    measurement_source TEXT NOT NULL DEFAULT 'sampled_docker_stats',
+    oom_killed INTEGER NOT NULL DEFAULT 0 CHECK (oom_killed IN (0, 1)),
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,
@@ -381,6 +395,39 @@ class Database:
                         "CREATE INDEX IF NOT EXISTS idx_runs_repo_group_status "
                         "ON runs(repo_id, run_group, status)"
                     )
+
+                # Migration 6: ensure run_resources table exists for timing and sampled RAM/CPU metrics
+                cur6 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 6"
+                ).fetchone()
+                if not cur6:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS run_resources (
+                                run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+                                slot_id TEXT,
+                                queue_seconds REAL,
+                                run_seconds REAL,
+                                peak_ram_bytes INTEGER,
+                                peak_cpu_percent REAL,
+                                cpu_seconds REAL,
+                                sample_count INTEGER NOT NULL DEFAULT 0,
+                                measurement_source TEXT NOT NULL DEFAULT 'sampled_docker_stats',
+                                oom_killed INTEGER NOT NULL DEFAULT 0 CHECK (oom_killed IN (0, 1)),
+                                updated_at TEXT NOT NULL
+                            )
+                            """
+                        )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
             finally:
                 conn.close()
 
@@ -990,6 +1037,86 @@ class Database:
                 "UPDATE runs SET callback_status = ? WHERE id = ?",
                 (callback_status, run_id),
             )
+
+    # ---- Run resource metrics (3A sampled, later 3B/3C whole-run) ----
+
+    def upsert_run_resources(
+        self,
+        run_id: str,
+        *,
+        slot_id: str | None = None,
+        queue_seconds: float | None = None,
+        run_seconds: float | None = None,
+        peak_ram_bytes: int | None = None,
+        peak_cpu_percent: float | None = None,
+        cpu_seconds: float | None = None,
+        sample_count: int = 0,
+        measurement_source: str = "sampled_docker_stats",
+        oom_killed: bool = False,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self.connection(write=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO run_resources (
+                    run_id, slot_id, queue_seconds, run_seconds,
+                    peak_ram_bytes, peak_cpu_percent, cpu_seconds,
+                    sample_count, measurement_source, oom_killed, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    slot_id = COALESCE(excluded.slot_id, run_resources.slot_id),
+                    queue_seconds = COALESCE(excluded.queue_seconds, run_resources.queue_seconds),
+                    run_seconds = COALESCE(excluded.run_seconds, run_resources.run_seconds),
+                    peak_ram_bytes = COALESCE(excluded.peak_ram_bytes, run_resources.peak_ram_bytes),
+                    peak_cpu_percent = COALESCE(excluded.peak_cpu_percent, run_resources.peak_cpu_percent),
+                    cpu_seconds = COALESCE(excluded.cpu_seconds, run_resources.cpu_seconds),
+                    sample_count = CASE
+                        WHEN excluded.sample_count > run_resources.sample_count THEN excluded.sample_count
+                        ELSE run_resources.sample_count
+                    END,
+                    measurement_source = excluded.measurement_source,
+                    oom_killed = CASE
+                        WHEN excluded.oom_killed = 1 THEN 1
+                        ELSE run_resources.oom_killed
+                    END,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    run_id,
+                    slot_id,
+                    queue_seconds,
+                    run_seconds,
+                    peak_ram_bytes,
+                    peak_cpu_percent,
+                    cpu_seconds,
+                    max(0, int(sample_count)),
+                    measurement_source,
+                    1 if oom_killed else 0,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM run_resources WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            return dict(row)
+
+    def get_run_resources(self, run_id: str) -> dict[str, Any] | None:
+        with self.connection(write=False) as conn:
+            row = conn.execute(
+                "SELECT * FROM run_resources WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_run_resources_map(self, run_ids: list[str]) -> dict[str, dict[str, Any]]:
+        if not run_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in run_ids)
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM run_resources WHERE run_id IN ({placeholders})",
+                run_ids,
+            ).fetchall()
+        return {r["run_id"]: dict(r) for r in rows}
 
     def upsert_step_log(
         self,

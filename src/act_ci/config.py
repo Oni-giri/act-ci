@@ -30,6 +30,7 @@ class Settings:
     allow_dind_jobs: bool = False
     admin_password_env: str | None = None
     default_runner_image: str = DEFAULT_RUNNER_IMAGE
+    metrics_sample_interval_seconds: float = 2.0
 
     @property
     def db_path(self) -> Path:
@@ -94,6 +95,9 @@ def load_settings() -> Settings:
         os.environ.get("ACT_CI_DEFAULT_RUNNER_IMAGE", "").strip()
         or DEFAULT_RUNNER_IMAGE
     )
+    metrics_sample_interval_seconds = max(
+        0.0, float(os.environ.get("ACT_CI_METRICS_SAMPLE_INTERVAL_SECONDS", "2.0"))
+    )
     return Settings(
         data_dir=data_dir,
         host=host,
@@ -113,4 +117,5 @@ def load_settings() -> Settings:
         allow_dind_jobs=allow_dind_jobs,
         admin_password_env=admin_password_env,
         default_runner_image=default_runner_image,
+        metrics_sample_interval_seconds=metrics_sample_interval_seconds,
     )
