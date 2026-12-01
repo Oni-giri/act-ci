@@ -16,6 +16,7 @@ Covers all required Level 2 checks:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import shutil
@@ -488,5 +489,138 @@ async def test_level2_postgres_service_container_workflow(
         assert res_pg.status == "passed", f"Postgres service run failed:\n{logs_pg.raw_log}"
         assert "POSTGRES_CONNECTED_ON=" in logs_pg.raw_log
         _assert_slot_clean(settings, docker_host)
+    finally:
+        await worker.stop()
+
+
+@pytest.mark.asyncio
+async def test_level2_two_slots_overlap_identical_jobs_and_service_ports(
+    real_docker_env: tuple[Settings, str], tmp_path: Path
+) -> None:
+    """Level 2 3C check: two real runs overlap across two DinD sidecars with identical
+    job names and service ports (5432), and finishing one does not affect the other."""
+    base_settings, docker_host_1 = real_docker_env
+    docker_host_2 = os.environ.get("ACT_CI_TEST_DOCKER_HOST_2", "").strip()
+    if not docker_host_2:
+        pytest.skip("Set ACT_CI_TEST_DOCKER_HOST_2 to run the two-slot Level 2 overlap test")
+
+    settings = dataclasses.replace(
+        base_settings,
+        data_dir=tmp_path / "data-multi",
+        docker_host=docker_host_1,
+        docker_hosts=(docker_host_1, docker_host_2),
+        ram_budget_mb=4096,
+        cpu_budget=4.0,
+        default_run_ram_mb=1024,
+        default_run_cpus=1.0,
+        check_live_host_ram=False,
+    )
+
+    repo_dir = tmp_path / "repo-overlap"
+    init_local_git_fixture(repo_dir)
+
+    def make_pg_workflow(sleep_seconds: int, marker: str) -> str:
+        return (
+            "name: OverlapServiceCheck\n"
+            "on: [push]\n"
+            "jobs:\n"
+            "  db-integration:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    services:\n"
+            "      postgres:\n"
+            "        image: postgres:16-alpine\n"
+            "        env:\n"
+            "          POSTGRES_USER: ciuser\n"
+            "          POSTGRES_PASSWORD: cipassword\n"
+            "          POSTGRES_DB: cidb\n"
+            "        ports:\n"
+            "          - 5432:5432\n"
+            "        options: >-\n"
+            "          --health-cmd=\"pg_isready -U ciuser -d cidb\"\n"
+            "          --health-interval=2s\n"
+            "          --health-timeout=3s\n"
+            "          --health-retries=15\n"
+            "    steps:\n"
+            "      - name: Hold and verify Postgres on port 5432\n"
+            "        run: |\n"
+            f"          sleep {sleep_seconds}\n"
+            "          node -e '\n"
+            "            const net = require(\"net\");\n"
+            "            const hosts = [\"postgres\", \"localhost\", \"127.0.0.1\"];\n"
+            "            (async () => {\n"
+            "              for (let attempt = 0; attempt < 20; attempt++) {\n"
+            "                for (const h of hosts) {\n"
+            "                  const ok = await new Promise((res) => {\n"
+            "                    const s = net.createConnection({host: h, port: 5432}, () => { s.end(); res(true); });\n"
+            "                    s.on(\"error\", () => res(false));\n"
+            "                  });\n"
+            f"                  if (ok) {{ console.log(\"{marker}=\" + h); process.exit(0); }}\n"
+            "                }\n"
+            "                await new Promise(r => setTimeout(r, 500));\n"
+            "              }\n"
+            "              process.exit(1);\n"
+            "            })();\n"
+            "          '\n"
+        )
+
+    app = create_app(settings)
+    svc = app.state.service
+    worker: RunnerWorker = app.state.worker
+    svc.create_repo_admin(
+        name="overlap-repo",
+        git_url=str(repo_dir),
+        default_image=TEST_RUNNER_IMAGE,
+        timeout_seconds=180,
+    )
+
+    await worker.start()
+    try:
+        r_fast = svc.trigger_run(
+            ADMIN_PRINCIPAL,
+            TriggerRunRequest(
+                repo="overlap-repo",
+                ref="main",
+                ram_mb=1024,
+                cpus=1.0,
+                replacement_workflow=make_pg_workflow(2, "FAST_PG_OK"),
+            ),
+        )
+        r_slow = svc.trigger_run(
+            ADMIN_PRINCIPAL,
+            TriggerRunRequest(
+                repo="overlap-repo",
+                ref="main",
+                ram_mb=1024,
+                cpus=1.0,
+                replacement_workflow=make_pg_workflow(10, "SLOW_PG_OK"),
+            ),
+        )
+
+        # Wait until BOTH runs are concurrently in 'running' state on different slots!
+        overlapped = False
+        for _ in range(60):
+            s_fast = svc.get_run_status(ADMIN_PRINCIPAL, r_fast.id)
+            s_slow = svc.get_run_status(ADMIN_PRINCIPAL, r_slow.id)
+            if s_fast.status == "running" and s_slow.status == "running":
+                overlapped = True
+                break
+            if s_fast.status in ("passed", "failed") and s_slow.status in ("passed", "failed"):
+                break
+            await asyncio.sleep(0.5)
+        assert overlapped, "Expected both runs to overlap concurrently on slot-0 and slot-1"
+
+        res_fast = await _wait_for_run(svc, r_fast.id, timeout_s=180.0)
+        res_slow = await _wait_for_run(svc, r_slow.id, timeout_s=180.0)
+        logs_fast = svc.get_run_logs(ADMIN_PRINCIPAL, r_fast.id)
+        logs_slow = svc.get_run_logs(ADMIN_PRINCIPAL, r_slow.id)
+        assert res_fast.status == "passed", f"Fast run failed:\n{logs_fast.raw_log}"
+        assert res_slow.status == "passed", f"Slow run failed:\n{logs_slow.raw_log}"
+        assert "FAST_PG_OK=" in logs_fast.raw_log
+        assert "SLOW_PG_OK=" in logs_slow.raw_log
+        assert res_fast.resources is not None and res_slow.resources is not None
+        assert res_fast.resources.slot_id != res_slow.resources.slot_id
+        assert app.state.db.list_active_reservations() == []
+        _assert_slot_clean(settings, docker_host_1)
+        _assert_slot_clean(settings, docker_host_2)
     finally:
         await worker.stop()

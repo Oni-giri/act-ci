@@ -64,9 +64,13 @@
   <div id="cancel-bar-wrap" {% if run.status not in ('queued', 'running') %}style="display:none"{% endif %}>
     <div class="om-card" style="padding:14px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:12px">
       <span class="om-spin" aria-hidden="true"></span>
-      <span style="flex:1;color:var(--ink-2)">
+      <span id="cancel-bar-text" style="flex:1;color:var(--ink-2)">
         {% if run.status == 'queued' %}
-          This run is queued and starts automatically as soon as the runner slot is free.
+          {% if run.wait_reason and run.wait_reason != 'Ready to start' %}
+            Queued: {{ run.wait_reason }}.
+          {% else %}
+            This run is queued and starts automatically as soon as capacity is available.
+          {% endif %}
         {% else %}
           This run is executing inside the isolated sidecar daemon; logs refresh live every 1.5 seconds.
         {% endif %}
@@ -277,15 +281,24 @@
     </div>
 
     {% set res = run.resources %}
-    <div id="run-resources-card" class="om-stat" {% if not res or res.sample_count == 0 %}style="display:none"{% endif %}>
+    {% set has_res = res and (res.sample_count > 0 or res.peak_ram_bytes is not none or res.requested_ram_mb is not none or res.oom_killed) %}
+    <div id="run-resources-card" class="om-stat" {% if not has_res %}style="display:none"{% endif %}>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
         <span class="om-stat-k">Resource usage</span>
         <span id="run-resources-badge" class="om-mark om-m-all">
-          {% if res and not res.sampled %}Measured{% else %}Sampled{% endif %}
+          {% if res and not res.sampled %}Measured (cgroup v2){% else %}Sampled{% endif %}
         </span>
       </div>
+      {% if res and res.requested_ram_mb is not none %}
       <div class="om-prop" style="margin-top:6px">
-        <span class="om-prop-k">Peak RAM (sampled)</span>
+        <span class="om-prop-k">Limits</span>
+        <span class="om-mono" style="font-size:12px">
+          {{ res.requested_ram_mb }} MB / {{ "%.2g"|format(res.requested_cpus or 0) }} CPU{% if res.ram_limit_source %} ({{ res.ram_limit_source }}){% endif %}
+        </span>
+      </div>
+      {% endif %}
+      <div class="om-prop" style="margin-top:6px">
+        <span class="om-prop-k">Peak RAM {% if not res or res.sampled %}(sampled){% endif %}</span>
         <span id="run-peak-ram" class="om-mono" style="font-size:12.5px">
           {% if res and res.peak_ram_bytes is not none %}{{ res.peak_ram_bytes|filesize }}{% else %}—{% endif %}
         </span>
@@ -297,13 +310,17 @@
         </span>
       </div>
       <div class="om-prop">
-        <span class="om-prop-k">CPU time (sampled)</span>
+        <span class="om-prop-k">CPU time {% if not res or res.sampled %}(sampled){% endif %}</span>
         <span id="run-cpu-seconds" class="om-mono" style="font-size:12.5px">
           {% if res and res.cpu_seconds is not none %}{{ "%.1f s"|format(res.cpu_seconds) }}{% else %}—{% endif %}
         </span>
       </div>
       <span id="run-resources-note" class="om-stat-d">
-        Sampled via sidecar Docker API (<span id="run-sample-count">{{ res.sample_count if res else 0 }}</span> samples); may miss short peaks and Docker builds.
+        {% if res and not res.sampled %}
+          Whole-run cgroup v2 total across jobs, services, and builds{% if res.oom_killed %} · OOM killed{% endif %}.
+        {% else %}
+          Sampled via sidecar Docker API (<span id="run-sample-count">{{ res.sample_count if res else 0 }}</span> samples); may miss short peaks and Docker builds.
+        {% endif %}
       </span>
     </div>
   </aside>
@@ -372,7 +389,18 @@
         const qEl = document.getElementById("run-queue-seconds");
         if (qEl) qEl.textContent = r.queue_seconds.toFixed(1) + " s";
       }
-      if (r.resources && r.resources.sample_count > 0) {
+      if (r.status === "queued") {
+        const barText = document.getElementById("cancel-bar-text");
+        if (barText && r.wait_reason && r.wait_reason !== "Ready to start") {
+          barText.textContent = "Queued: " + r.wait_reason + ".";
+        }
+      } else if (r.status === "running") {
+        const barText = document.getElementById("cancel-bar-text");
+        if (barText) {
+          barText.textContent = "This run is executing inside the isolated sidecar daemon; logs refresh live every 1.5 seconds.";
+        }
+      }
+      if (r.resources && (r.resources.sample_count > 0 || r.resources.peak_ram_bytes != null)) {
         const card = document.getElementById("run-resources-card");
         if (card) card.style.display = "";
         const formatBytes = function (n) {

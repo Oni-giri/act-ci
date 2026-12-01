@@ -86,34 +86,41 @@ jobs:
           echo "d3344bd0810c04b000d2444030b08c90ab9fbf905bbe2c3e26298be00c620d65  /tmp/act.tar.gz" | sha256sum -c -
           sudo tar -xzf /tmp/act.tar.gz -C /usr/local/bin act
           act --version
-      - name: Start isolated Docker-in-Docker daemon for Level 2 slot tests
+      - name: Start isolated Docker-in-Docker daemons for Level 2 slot tests
         run: |
-          docker run -d --privileged --name actci-test-dind \
-            -e DOCKER_TLS_CERTDIR="" \
-            -p 127.0.0.1:23750:2375 \
-            docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997 \
-            dockerd --host=tcp://0.0.0.0:2375 --storage-driver=overlay2
-          for i in $(seq 1 30); do
-            if docker -H tcp://127.0.0.1:23750 info >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
+          for pair in "actci-test-dind:23750" "actci-test-dind-2:23751"; do
+            cname="${pair%%:*}"
+            cport="${pair##*:}"
+            docker run -d --privileged --name "${cname}" \
+              -e DOCKER_TLS_CERTDIR="" \
+              -p "127.0.0.1:${cport}:2375" \
+              docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997 \
+              dockerd --host=tcp://0.0.0.0:2375 --storage-driver=overlay2
           done
-          docker -H tcp://127.0.0.1:23750 info
-          # Pre-pull lightweight runner & service images inside the DinD daemon
-          docker -H tcp://127.0.0.1:23750 pull node:20-bookworm-slim
-          docker -H tcp://127.0.0.1:23750 pull postgres:16-alpine
+          for cport in 23750 23751; do
+            for i in $(seq 1 30); do
+              if docker -H "tcp://127.0.0.1:${cport}" info >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            docker -H "tcp://127.0.0.1:${cport}" info
+            # Pre-pull lightweight runner & service images inside each DinD daemon
+            docker -H "tcp://127.0.0.1:${cport}" pull node:20-bookworm-slim
+            docker -H "tcp://127.0.0.1:${cport}" pull postgres:16-alpine
+          done
       - name: Install Python dependencies and run Level 2 runner suite
         env:
           ACT_CI_TEST_DOCKER_HOST: tcp://127.0.0.1:23750
+          ACT_CI_TEST_DOCKER_HOST_2: tcp://127.0.0.1:23751
           ACT_CI_ACT_BINARY: /usr/local/bin/act
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
           pytest -m "docker" -v -s
-      - name: Stop Level 2 DinD container
+      - name: Stop Level 2 DinD containers
         if: always()
-        run: docker rm -f -v actci-test-dind || true
+        run: docker rm -f -v actci-test-dind actci-test-dind-2 || true
       - name: Run Level 3 Docker Compose stack smoke test
         run: python3 scripts/level3_smoke_test.py
       - name: Capture Omakase UI screenshots for visual verification

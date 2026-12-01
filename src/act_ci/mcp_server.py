@@ -221,6 +221,18 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                             "already performed."
                         ),
                     },
+                    "ram_mb": {
+                        "type": "integer",
+                        "minimum": 64,
+                        "maximum": 1048576,
+                        "description": "Optional RAM limit in MiB for this run (up to the server budget).",
+                    },
+                    "cpus": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 256,
+                        "description": "Optional CPU core limit for this run (up to the server budget).",
+                    },
                 },
                 "required": ["repo"],
                 "additionalProperties": False,

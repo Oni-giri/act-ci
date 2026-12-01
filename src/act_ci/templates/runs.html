@@ -125,7 +125,12 @@
                 {% if run.has_overlay %}<span class="om-mark om-l-feat">overlay</span>{% endif %}
               </div>
             </td>
-            <td>{{ status_glyph(run.status) }}</td>
+            <td>
+              {{ status_glyph(run.status) }}
+              {% if run.status == 'queued' and run.wait_reason and run.wait_reason != 'Ready to start' %}
+                <div style="font-size:11.5px;color:var(--ink-subtle);margin-top:2px">{{ run.wait_reason }}</div>
+              {% endif %}
+            </td>
             <td>{{ step_ratio_bar(ss.passed, ss.failed, ss.total) }}</td>
             <td class="om-mono" style="font-size:12.5px;color:var(--ink-2)">
               {{ run.ref }}{% if run.commit_sha %} <span style="color:var(--ink-subtle)">({{ run.commit_sha[:8] }})</span>{% endif %}
