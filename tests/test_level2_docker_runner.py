@@ -734,3 +734,142 @@ async def test_runs_cannot_change_the_tools_of_later_runs(
             assert docker("volume", "ls", "-q") == ""
     finally:
         await worker.stop()
+
+
+CACHE_SCRIPT = """
+const base = process.env.ACTIONS_CACHE_URL + "_apis/artifactcache/";
+const json = { "Content-Type": "application/json" };
+async function load(key) {
+  const found = await fetch(`${base}cache?keys=${key}&version=v`);
+  if (found.status !== 200) return "missing";
+  return (await fetch((await found.json()).archiveLocation)).text();
+}
+async function save(key, value) {
+  const body = JSON.stringify({ key, version: "v", cacheSize: value.length });
+  const reserved = await fetch(base + "caches", { method: "POST", headers: json, body });
+  if (reserved.status === 409) return console.log(`REFUSED ${key}`);
+  const url = base + "caches/" + (await reserved.json()).cacheId;
+  const range = `bytes 0-${value.length - 1}/*`;
+  await fetch(url, { method: "PATCH", headers: { "Content-Range": range }, body: value });
+  const size = JSON.stringify({ size: value.length });
+  const done = await fetch(url, { method: "POST", headers: json, body: size });
+  if (done.status !== 200) throw new Error("save failed: " + done.status);
+}
+(async () => {
+  console.log(`BEFORE shared=${await load("shared")} extra=${await load("extra")}`);
+  for (const key of KEYS) await save(key, VALUE);
+  console.log(`AFTER shared=${await load("shared")} extra=${await load("extra")}`);
+})();
+"""
+
+
+async def test_cache_is_shared_safely_between_real_runs(
+    tmp_path: Path, real_docker_env: tuple[Settings, str]
+) -> None:
+    """With real act and Docker, try to change another run's or repository's cache."""
+    address = os.environ.get("ACT_CI_TEST_CACHE_ADDRESS")
+    if not address:
+        pytest.skip("Set ACT_CI_TEST_CACHE_ADDRESS to an address on this machine jobs can reach")
+    settings, _ = real_docker_env
+    settings = dataclasses.replace(settings, cache_max_mb=50, cache_address=address)
+
+    def files(keys: str, value: str) -> dict[str, str]:
+        script = CACHE_SCRIPT.replace("KEYS", keys).replace("VALUE", json.dumps(value))
+        return {
+            "cache.js": script,
+            ".github/workflows/ci.yml": (
+                "on: [push]\njobs:\n  job:\n    runs-on: ubuntu-latest\n    steps:\n"
+                "      - uses: actions/checkout@v4\n"
+                '      - run: echo "address $ACTIONS_CACHE_URL"\n'
+                "      - run: node cache.js\n"
+            ),
+        }
+
+    def git(repo: Path, *args: str) -> str:
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+        return subprocess.run(
+            ["git", *identity, *args], cwd=repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    app = create_app(settings)
+    svc = app.state.service
+    for name in ("app", "other"):
+        repo = tmp_path / name
+        init_local_git_fixture(repo, files('["shared"]', f"from {name}"))
+        svc.create_repo_admin(
+            name=name, git_url=str(repo), default_image=TEST_RUNNER_IMAGE, timeout_seconds=120
+        )
+    repo = tmp_path / "app"
+    main = git(repo, "symbolic-ref", "--short", "HEAD")
+    git(repo, "checkout", "-q", "-b", "feature")
+    for path, text in files('["shared", "extra"]', "poison").items():
+        (repo / path).write_text(text)
+    git(repo, "commit", "-q", "-am", "try to change the shared cache")
+    git(repo, "checkout", "-q", main)
+
+    worker: RunnerWorker = app.state.worker
+    await worker.start()
+
+    async def run(name: str, ref: str, refused: bool, **request: Any) -> str:
+        started = svc.trigger_run(
+            ADMIN_PRINCIPAL, TriggerRunRequest(repo=name, ref=ref, event="push", **request)
+        )
+        for _ in range(600):
+            status = svc.get_run_status(ADMIN_PRINCIPAL, started.id)
+            if status.status not in ("queued", "running"):
+                break
+            await asyncio.sleep(0.2)
+        logs = svc.get_run_logs(ADMIN_PRINCIPAL, started.id).raw_log
+        assert status.status == "passed", f"{status.error_message}\n{logs}"
+        assert f"address http://{address}:" in logs and "/***/" in logs  # the token is hidden
+        # A key is refused if it's already saved where this run saves.
+        assert ("REFUSED shared" in logs) is refused, logs
+        return next(line.strip() for line in logs.splitlines() if "BEFORE" in line)
+
+    try:
+        assert "shared=missing extra=missing" in await run("app", main, False)
+        # A branch reads the default branch's entries, then saves its own.
+        assert "shared=from app extra=missing" in await run("app", "feature", False)
+        poison = files('["shared", "extra"]', "poison")["cache.js"]
+        overlay = {"cache.js": poison}
+        assert "shared=from app extra=missing" in await run("app", main, True, overlay=overlay)
+        assert "shared=poison extra=poison" in await run("app", "feature", True)
+        # Neither the branch nor the overlay run changed what the default branch uses.
+        assert "shared=from app extra=missing" in await run("app", main, True)
+        assert "shared=missing extra=missing" in await run("other", main, False)
+    finally:
+        await worker.stop()
+    assert not list((settings.dependency_cache_dir / "runs").iterdir())
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["-P custom=-self-hosted", "--cache-server-path /tmp/x", "--trust-project-actrc"],
+)
+def test_act_ignores_dangerous_options_in_a_repositorys_actrc(
+    tmp_path: Path, real_docker_env: tuple[Settings, str], line: str
+) -> None:
+    """Act-CI starts act in the repository's folder, so this protection must stay in place."""
+    settings, _ = real_docker_env
+    repo, home = tmp_path / "repo", tmp_path / "home"
+    home.mkdir()
+    init_local_git_fixture(
+        repo,
+        {
+            ".actrc": f"{line}\n",
+            ".github/workflows/ci.yml": (
+                "on: [push]\njobs:\n  job:\n    runs-on: custom\n"
+                "    steps:\n      - run: touch ran-on-host\n"
+            ),
+        },
+    )
+    result = subprocess.run(
+        [settings.act_binary, "push", "-C", str(repo), "--no-cache-server", "-P", "ubuntu=x"],
+        cwd=repo,
+        env={"PATH": os.environ["PATH"], "HOME": str(home), "DOCKER_HOST": "unix:///none.sock"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "Ignoring" in result.stdout + result.stderr
+    assert not list(tmp_path.rglob("ran-on-host"))

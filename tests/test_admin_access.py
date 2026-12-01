@@ -338,7 +338,15 @@ def test_compose_files_keep_every_sidecar_on_its_own_network(name: str) -> None:
     assert networks["web"] == ["default"]
     assert sidecars and all(len(v) == 1 and v != ["default"] for v in sidecars.values())
     assert len({v[0] for v in sidecars.values()}) == len(sidecars)
-    assert set(networks) == {"web", *sidecars}
+    # Each slot's optional cache proxy is only on that slot's jobs network, and only shares the
+    # cache folder with web.
+    proxies = {k: v for k, v in networks.items() if k.startswith("cache")}
+    assert sorted(v for v in proxies.values()) == sorted(v for v in sidecars.values())
+    for block in blocks:
+        if block.startswith("cache"):
+            assert re.findall(r"(?m)^      - (\S+):", block) == ["cache-run"]
+            assert 'profiles: ["cache"]' in block
+    assert set(networks) == {"web", *sidecars, *proxies}
 
 
 def test_refused_message_explains_what_to_do(test_settings: Settings) -> None:

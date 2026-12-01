@@ -31,6 +31,7 @@ dev = [
 
 [project.scripts]
 act-ci = "act_ci.cli:main"
+act-ci-cache-proxy = "act_ci.cache_proxy:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -220,12 +220,47 @@ services:
       ACT_CI_MASTER_KEY: "${ACT_CI_MASTER_KEY:-}"
       ACT_CI_CSRF_SECRET: "${ACT_CI_CSRF_SECRET:-}"
       ACT_CI_CONCURRENT_JOBS: "${ACT_CI_CONCURRENT_JOBS:-1}"
+      ACT_CI_CACHE_MAX_MB: "${ACT_CI_CACHE_MAX_MB:-0}"
+      ACT_CI_CACHE_DIR: /var/run/actci-cache
     volumes:
       - app-data:/data
       - dind-run-0:/var/run/dind-0
       - dind-run-1:/var/run/dind-1
       - dind-ctl-0:/var/run/actci-ctl-0
       - dind-ctl-1:/var/run/actci-ctl-1
+      - cache-run:/var/run/actci-cache
+
+  # Optional: lets jobs use the dependency cache (ACT_CI_CACHE_MAX_MB). Start them with
+  # COMPOSE_PROFILES=cache. Each slot has its own proxy, only on that slot's jobs network. It only
+  # passes requests on to web's cache server through the cache-run folder, so jobs still can't
+  # reach web or the other slot.
+  cache-0:
+    build: .
+    image: ${ACT_CI_IMAGE:-act-ci:local}
+    profiles: ["cache"]
+    restart: unless-stopped
+    init: true
+    command: ["act-ci-cache-proxy"]
+    environment:
+      ACT_CI_CACHE_SLOT: "0"
+    networks:
+      - jobs-0
+    volumes:
+      - cache-run:/var/run/actci-cache
+
+  cache-1:
+    build: .
+    image: ${ACT_CI_IMAGE:-act-ci:local}
+    profiles: ["cache"]
+    restart: unless-stopped
+    init: true
+    command: ["act-ci-cache-proxy"]
+    environment:
+      ACT_CI_CACHE_SLOT: "1"
+    networks:
+      - jobs-1
+    volumes:
+      - cache-run:/var/run/actci-cache
 
 networks:
   jobs-0:
@@ -239,3 +274,4 @@ volumes:
   dind-run-1:
   dind-ctl-0:
   dind-ctl-1:
+  cache-run:
