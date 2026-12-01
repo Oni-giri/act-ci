@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 
+from act_ci.log_reads import json_response
 from act_ci.models import (
+    Principal,
     RegisterRepoRequest,
     RepoPublicView,
     RunLogsResponse,
@@ -91,7 +93,7 @@ async def api_get_run(run_id: str, request: Request) -> RunPublicView:
 
 
 @api_router.get("/runs/{run_id}/logs", response_model=RunLogsResponse)
-async def api_get_run_logs(run_id: str, request: Request) -> RunLogsResponse:
+async def api_get_run_logs(run_id: str, request: Request) -> Response:
     svc = _svc(request)
     principal = svc.authenticate_bearer(
         request.headers.get("authorization"),
@@ -99,7 +101,12 @@ async def api_get_run_logs(run_id: str, request: Request) -> RunLogsResponse:
         attempted_action="runs.logs",
         run_id=run_id,
     )
-    return svc.get_run_logs(principal, run_id)
+    return await request.app.state.log_reads.run(_run_logs_response, svc, principal, run_id)
+
+
+def _run_logs_response(svc: CiService, principal: Principal, run_id: str) -> Response:
+    # Return a finished response: FastAPI would encode a model on the event loop.
+    return json_response(svc.get_run_logs(principal, run_id).model_dump())
 
 
 @api_router.post("/runs/{run_id}/cancel", response_model=RunPublicView)

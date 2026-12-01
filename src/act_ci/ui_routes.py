@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci.db import VALID_RUN_STATUSES
+from act_ci.log_reads import encode_pieces, json_response, text_pieces
 from act_ci.models import (
     ApiError,
     ForbiddenError,
@@ -309,7 +310,9 @@ def _render_template(
     }
     ctx.update(_shell_counts_and_repos(svc))
     ctx.update(extra)
-    resp = templates.TemplateResponse(request, template_name, ctx, status_code=status_code)
+    # Same output as TemplateResponse, but encoded in pieces: run pages can include large logs.
+    pieces = templates.get_template(template_name).generate(ctx)
+    resp = HTMLResponse(encode_pieces(pieces), status_code=status_code)
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     if needs_cookie:
         resp.set_cookie(
@@ -647,6 +650,7 @@ def _format_bytes(n: int) -> str:
 
 
 templates.env.filters["filesize"] = _format_bytes
+templates.env.filters["text_pieces"] = text_pieces
 
 
 @ui_router.post("/runs/clear-logs")
@@ -677,6 +681,10 @@ async def ui_clear_old_logs(
 @ui_router.get("/runs/{run_id}", response_class=HTMLResponse)
 async def ui_run_detail(run_id: str, request: Request) -> HTMLResponse:
     _require_admin_ui(request)
+    return await request.app.state.log_reads.run(_run_detail_response, request, run_id)
+
+
+def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
     svc: CiService = request.app.state.service
     run = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
     logs = svc.get_run_logs(ADMIN_PRINCIPAL, run_id)
@@ -692,13 +700,17 @@ async def ui_run_detail(run_id: str, request: Request) -> HTMLResponse:
 
 
 @ui_router.get("/runs/{run_id}/live")
-async def ui_run_live_fragment(run_id: str, request: Request) -> JSONResponse:
+async def ui_run_live_fragment(run_id: str, request: Request) -> Response:
     """Admin-only JSON endpoint polled by the Run Detail page while a run is queued or running."""
     _require_admin_ui(request)
+    return await request.app.state.log_reads.run(_run_live_response, request, run_id)
+
+
+def _run_live_response(request: Request, run_id: str) -> Response:
     svc: CiService = request.app.state.service
     run = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
     logs = svc.get_run_logs(ADMIN_PRINCIPAL, run_id)
-    return JSONResponse(
+    return json_response(
         {
             "run": run.model_dump(),
             "jobs": [j.model_dump() for j in logs.jobs],
