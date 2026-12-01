@@ -120,6 +120,7 @@
                 <span class="om-pri {% if run.status in ('failed', 'timed_out') %}om-pri-urgent{% elif run.status == 'running' %}om-pri-high{% else %}om-pri-low{% endif %}" role="img" aria-label="{{ run.status }} run"></span>
                 <a href="/runs/{{ run.id }}" class="om-mono" style="color:var(--ink-muted);text-decoration:none;font-size:12.5px" onclick="event.stopPropagation()">{{ run.id }}</a>
                 <span style="font-weight:500;color:var(--ink)">{{ run.repo }}</span>
+                {% if run.group %}<span class="om-mark om-m-all om-mono">{{ run.group }}</span>{% endif %}
                 {% if run.private %}<span class="om-mark om-m-sealed">Private</span>{% endif %}
                 {% if run.has_overlay %}<span class="om-mark om-l-feat">overlay</span>{% endif %}
               </div>

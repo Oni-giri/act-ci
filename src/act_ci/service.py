@@ -43,6 +43,7 @@ from act_ci.security import (
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
 SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+GROUP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 # Choices offered by "Clear old logs" in the admin UI, in days.
 LOG_RETENTION_CHOICES_DAYS = (7, 30, 90, 180, 365)
 MAX_LOG_RETENTION_DAYS = 3650
@@ -166,12 +167,14 @@ class CiService:
         settings: Settings,
         on_run_enqueued: Callable[[], None] | None = None,
         on_run_cancel_requested: Callable[[str], None] | None = None,
+        on_run_cancelled_immediately: Callable[[str | None, str, str], None] | None = None,
     ) -> None:
         self.db = db
         self.secret_box = secret_box
         self.settings = settings
         self.on_run_enqueued = on_run_enqueued
         self.on_run_cancel_requested = on_run_cancel_requested
+        self.on_run_cancelled_immediately = on_run_cancelled_immediately
 
     # ---- Authentication & Audit ----
 
@@ -781,6 +784,17 @@ class CiService:
                 req.callback_url,
                 allow_loopback=self.settings.allow_loopback_callbacks,
             )
+            run_group: str | None = None
+            if req.group and req.group.strip():
+                grp = req.group.strip()
+                if not GROUP_NAME_RE.match(grp):
+                    raise ValidationApiError(
+                        "group must start with an alphanumeric character and use only "
+                        "letters, digits, '.', '_', ':', '/', or '-'"
+                    )
+                run_group = grp
+            if req.cancel_outdated and not run_group:
+                raise ValidationApiError("cancel_outdated requires a non-empty group")
         except ValidationApiError as exc:
             self._audit(
                 principal,
@@ -802,7 +816,7 @@ class CiService:
             else ""
         )
 
-        run_row = self.db.create_run(
+        run_row, replaced_runs = self.db.create_run_and_cancel_outdated(
             repo_id=repo_row["id"],
             repo_name=repo_row["name"],
             requested_ref=ref,
@@ -814,6 +828,8 @@ class CiService:
             encrypted_payload=encrypted_payload,
             callback_url=callback_url,
             triggered_by=principal.token_name,
+            run_group=run_group,
+            cancel_outdated=bool(req.cancel_outdated),
         )
 
         self._audit(
@@ -823,6 +839,25 @@ class CiService:
             repo_name=repo_row["name"],
             run_id=run_row["id"],
         )
+
+        for old_run in replaced_runs:
+            self._audit(
+                principal,
+                "runs.cancel_outdated",
+                f"replaced_by:{run_row['id']}",
+                repo_name=repo_row["name"],
+                run_id=old_run["id"],
+            )
+            if old_run["status"] == "running" and self.on_run_cancel_requested:
+                self.on_run_cancel_requested(old_run["id"])
+            elif (
+                old_run["status"] == "cancelled"
+                and old_run.get("callback_url")
+                and self.on_run_cancelled_immediately
+            ):
+                self.on_run_cancelled_immediately(
+                    old_run["callback_url"], old_run["id"], "cancelled"
+                )
 
         if self.on_run_enqueued:
             self.on_run_enqueued()
@@ -845,6 +880,10 @@ class CiService:
         error_msg: str | None = masker.mask(row["error_message"]) if row["error_message"] else None
         workflow_shown: str | None = row["workflow_path"]
         triggered_by_shown: str | None = row["triggered_by"]
+        group_shown: str | None = (
+            masker.mask(row["run_group"]) if row.get("run_group") else None
+        )
+        replaced_by_shown: str | None = row.get("replaced_by_run_id")
 
         if is_private and not can_inspect_private:
             # Viewers get status & basic run coordinates ONLY; no private overlay/error details
@@ -854,6 +893,7 @@ class CiService:
             error_msg = None
             workflow_shown = None
             triggered_by_shown = None
+            replaced_by_shown = None
         elif can_inspect_private and row["encrypted_payload"]:
             try:
                 payload = json.loads(self.secret_box.decrypt_str(row["encrypted_payload"]))
@@ -885,6 +925,8 @@ class CiService:
                 row["started_at"], row["finished_at"]
             ),
             triggered_by=triggered_by_shown,
+            group=group_shown,
+            replaced_by_run_id=replaced_by_shown,
         )
 
     def list_runs(
@@ -1047,8 +1089,17 @@ class CiService:
 
         updated, changed = self.db.request_cancel_run(run_id)
         assert updated is not None
-        if changed and self.on_run_cancel_requested:
-            self.on_run_cancel_requested(run_id)
+        if changed:
+            if (
+                updated["status"] == "cancelled"
+                and updated.get("callback_url")
+                and self.on_run_cancelled_immediately
+            ):
+                self.on_run_cancelled_immediately(
+                    updated["callback_url"], updated["id"], "cancelled"
+                )
+            if self.on_run_cancel_requested:
+                self.on_run_cancel_requested(run_id)
 
         repo_row = self.db.get_repo_by_id(updated["repo_id"])
         masker = self.build_masker_for_repo(repo_row)

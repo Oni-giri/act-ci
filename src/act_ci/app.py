@@ -44,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings=cfg,
         on_run_enqueued=worker.notify_enqueued,
         on_run_cancel_requested=worker.notify_cancel,
+        on_run_cancelled_immediately=worker.schedule_callback,
     )
 
     @asynccontextmanager

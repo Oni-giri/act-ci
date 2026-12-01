@@ -62,6 +62,19 @@ class TriggerRunRequest(BaseModel):
     )
     private: bool = Field(default=False)
     callback_url: str | None = Field(default=None, max_length=2048)
+    group: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional per-repository concurrency group name (e.g. 'pr-42').",
+    )
+    cancel_outdated: bool = Field(
+        default=False,
+        description=(
+            "When true (requires group), cancels older queued or running runs in the same "
+            "repository and group. Do not use for deployments: cancelling does not undo work "
+            "already performed."
+        ),
+    )
 
 
 class RegisterRepoRequest(BaseModel):
@@ -119,6 +132,8 @@ class RunPublicView(BaseModel):
     finished_at: str | None
     duration_seconds: float | None
     triggered_by: str | None = None
+    group: str | None = None
+    replaced_by_run_id: str | None = None
 
 
 class StepLogView(BaseModel):

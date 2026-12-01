@@ -150,6 +150,26 @@ curl -sS -X POST "$ACT_CI_URL/api/v1/runs" \
 
 When the run finishes, Act-CI `POST`s `{"run_id": "run_...", "status": "passed"}` to `callback_url`.
 
+### Cancel outdated runs in the same group (opt-in)
+
+When agents or developers push follow-up commits to the same pull request, pass an optional per-repository `group` (such as `"pr-42"`) together with `"cancel_outdated": true` to replace older queued or running runs in that group atomically:
+
+```bash
+curl -sS -X POST "$ACT_CI_URL/api/v1/runs" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "repo": "my-service",
+    "ref": "a1b2c3d4",
+    "group": "pr-42",
+    "cancel_outdated": true
+  }'
+```
+
+Replaced runs end with status `cancelled`, record `replaced_by_run_id` and `error_message: "Replaced by run_..."`, and still deliver their `callback_url` notification. Both `group` and `cancel_outdated` are also supported by the MCP `trigger_run` tool.
+
+> **Do not use `cancel_outdated` for deployments or release workflows.** Cancelling a running job stops its containers immediately and does **not** roll back side effects it already performed.
+
 ### Poll status, fetch logs, or cancel
 
 ```bash

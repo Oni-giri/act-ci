@@ -167,6 +167,7 @@ class RunnerWorker:
         self._cancel_active_event = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
         self._prune_task: asyncio.Task[None] | None = None
+        self._callback_tasks: set[asyncio.Task[None]] = set()
 
     def notify_enqueued(self) -> None:
         self._wake_event.set()
@@ -175,6 +176,32 @@ class RunnerWorker:
         if self._active_run_id == run_id:
             self._cancel_active_event.set()
         self._wake_event.set()
+
+    def schedule_callback(
+        self, callback_url: str | None, run_id: str, status: str
+    ) -> None:
+        """Schedule asynchronous callback delivery for a run cancelled outside the worker loop."""
+        if not callback_url:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._wake_event.set()
+            return
+        task = loop.create_task(
+            self._deliver_callback(callback_url, run_id, status),
+            name=f"act-ci-callback-{run_id}",
+        )
+        self._callback_tasks.add(task)
+        task.add_done_callback(self._callback_tasks.discard)
+
+    async def deliver_pending_callbacks(self) -> None:
+        """Deliver callbacks for finished runs whose callback was not yet sent."""
+        pending = self.db.list_runs_needing_callback(limit=50)
+        for item in pending:
+            await self._deliver_callback(
+                item.get("callback_url"), item["id"], item["status"]
+            )
 
     async def start(self) -> None:
         self.slot.ensure_dirs()
@@ -198,21 +225,23 @@ class RunnerWorker:
         self._stop_event.set()
         self._cancel_active_event.set()
         self._wake_event.set()
-        for task in (self._worker_task, self._prune_task):
+        for task in (self._worker_task, self._prune_task, *list(self._callback_tasks)):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
         self._worker_task = None
         self._prune_task = None
+        self._callback_tasks.clear()
 
     async def _worker_loop(self) -> None:
         while not self._stop_event.is_set():
+            await self.deliver_pending_callbacks()
             run_row = self.db.claim_next_queued_run()
             if run_row is None:
                 self._wake_event.clear()
                 # Double-check in case an enqueue raced right before clear()
-                if self.db.list_runs(status="queued", limit=1):
+                if self.db.list_runs(status="queued", limit=1) or self.db.list_runs_needing_callback(limit=1):
                     continue
                 try:
                     await asyncio.wait_for(self._wake_event.wait(), timeout=2.0)
@@ -385,13 +414,22 @@ class RunnerWorker:
         except _RunCancelled:
             final_status = "cancelled"
             final_exit_code = -1
-            final_error = "Run cancelled"
+            fresh_row = self.db.get_run(run_id)
+            replaced_by = (
+                fresh_row.get("replaced_by_run_id") if fresh_row else None
+            )
+            if replaced_by:
+                final_error = f"Replaced by {replaced_by}"
+                cancel_text = f"Replaced by {replaced_by}; stopping containers.\n"
+            else:
+                final_error = "Run cancelled"
+                cancel_text = "Cancellation requested; stopping containers.\n"
             self._append_system_step(
                 run_id,
                 step_id="lifecycle",
                 step_name="Run cancelled",
                 status="cancelled",
-                text="Cancellation requested; stopping containers.\n",
+                text=cancel_text,
             )
         except _RunTimedOut:
             final_status = "timed_out"
@@ -1168,6 +1206,8 @@ class RunnerWorker:
         self, callback_url: str | None, run_id: str, status: str
     ) -> None:
         if not callback_url:
+            return
+        if not self.db.claim_callback_delivery(run_id):
             return
         payload = {"run_id": run_id, "status": status}
         allow_loopback = self.settings.allow_loopback_callbacks
