@@ -14,6 +14,7 @@ import shutil
 import signal
 import socket
 import stat
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,16 @@ from act_ci.cgroup_ctl import (
 )
 from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
+from act_ci.image_cleanup import (
+    IMAGE_INSPECT_FORMAT,
+    Image,
+    expired_images,
+    load_first_seen,
+    parse_images,
+    parse_max_age,
+    save_first_seen,
+    update_first_seen,
+)
 from act_ci.metrics import (
     MEASUREMENT_SOURCE_SAMPLED,
     DockerStatsSampler,
@@ -67,6 +78,11 @@ class Slot:
         (self.cache_dir / "actions").mkdir(parents=True, exist_ok=True)
         self.workspace_root.mkdir(parents=True, exist_ok=True)
         self.temp_root.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def images_first_seen_path(self) -> Path:
+        # Jobs can't reach this folder. It's separate for each slot, like the images.
+        return self.cache_dir.parent / "images-first-seen.json"
 
     @property
     def cgroup_ctl(self) -> CgroupCtlClient | None:
@@ -540,27 +556,78 @@ class RunnerWorker:
                         self._wake_event.set()
 
     async def prune_old_images(self, slot: Slot | None = None) -> tuple[int, str]:
-        """Prune old unused images and build cache on one slot's Docker daemon.
+        """Delete old unused images and build cache on one slot's Docker daemon.
 
-        Workflows that run ``docker build`` inside the slot leave BuildKit cache
-        behind; ``image prune`` does not touch it, so it is pruned separately with
-        the same age filter.
+        Workflows that run ``docker build`` inside the slot leave BuildKit cache behind, which
+        deleting images doesn't remove, so it's pruned separately.
         """
         target_slot = slot or self.slot
         docker = self.settings.docker_binary
         if not shutil.which(docker):
             return 0, "docker binary not installed; skipping prune"
-        age_filter = f"until={self.settings.prune_until}"
-        image_rc, image_out = await self._run_short_cmd(
-            [docker, "-H", target_slot.docker_host, "image", "prune", "-af", "--filter", age_filter],
-            timeout=120.0,
-        )
+        image_rc, image_out = await self._delete_expired_images(target_slot)
         builder_rc, builder_out = await self._run_short_cmd(
-            [docker, "-H", target_slot.docker_host, "builder", "prune", "-af", "--filter", age_filter],
+            [
+                docker, "-H", target_slot.docker_host,
+                "builder", "prune", "-af", "--filter", f"until={self.settings.prune_until}",
+            ],
             timeout=120.0,
         )
         rc = image_rc or builder_rc
         return rc, f"{image_out}{builder_out}"
+
+    async def _delete_expired_images(self, slot: Slot) -> tuple[int, str]:
+        """Delete unused images first seen longer ago than ``prune_until``.
+
+        If Docker can't list the images or containers, nothing is deleted.
+        """
+        docker = [self.settings.docker_binary, "-H", slot.docker_host]
+        rc, out = await self._run_short_cmd([*docker, "image", "ls", "-q", "--no-trunc"])
+        if rc != 0:
+            return rc, out
+        listed = {line for line in out.split() if line.startswith("sha256:")}
+        images: list[Image] = []
+        if listed:
+            rc, out = await self._run_short_cmd(
+                [
+                    *docker, "image", "inspect",
+                    "--format", IMAGE_INSPECT_FORMAT, *sorted(listed),
+                ]
+            )
+            if rc != 0:
+                return rc, out
+            images = parse_images(out)
+
+        rc, out = await self._run_short_cmd([*docker, "ps", "-aq", "--no-trunc"])
+        if rc != 0:
+            return rc, out
+        in_use: set[str] = set()
+        if out.split():
+            rc, out = await self._run_short_cmd(
+                [*docker, "container", "inspect", "--format", "{{.Image}}", *out.split()]
+            )
+            if rc != 0:
+                return rc, out
+            in_use = set(out.split())
+
+        now = time.time()
+        seen_path = slot.images_first_seen_path
+        first_seen = update_first_seen(load_first_seen(seen_path), listed, now=now)
+        try:
+            save_first_seen(seen_path, first_seen)
+        except OSError as exc:
+            return 1, f"Could not save {seen_path}: {exc}\n"
+
+        failed, outputs = 0, []
+        max_age = parse_max_age(self.settings.prune_until)
+        for image in expired_images(images, first_seen, in_use, now=now, max_age=max_age):
+            # No --force, so Docker still refuses to delete an image a container is using.
+            rm_rc, rm_out = await self._run_short_cmd(
+                [*docker, "image", "rm", *image.refs], timeout=120.0
+            )
+            failed = failed or rm_rc
+            outputs.append(rm_out)
+        return failed, "".join(outputs)
 
     def _create_stats_sampler(
         self,

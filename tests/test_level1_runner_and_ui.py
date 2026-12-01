@@ -69,7 +69,7 @@ def test_act_command_flags_verified_against_act_v0_2_98_help(test_settings: Sett
 async def test_prune_removes_old_images_and_build_cache(
     test_settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Periodic prune must clear BuildKit cache too; `image prune` alone leaves it behind."""
+    """Cleanup must clear BuildKit cache too, and never let Docker delete images by build date."""
     app = create_app(test_settings)
     worker: RunnerWorker = app.state.worker
     calls: list[list[str]] = []
@@ -85,11 +85,13 @@ async def test_prune_removes_old_images_and_build_cache(
 
     assert rc == 0
     subcommands = [cmd[3:5] for cmd in calls]
-    assert ["image", "prune"] in subcommands
-    assert ["builder", "prune"] in subcommands
+    assert ["image", "ls"] in subcommands
+    assert ["image", "prune"] not in subcommands
     for cmd in calls:
         assert cmd[1:3] == ["-H", worker.slot.docker_host]
-        assert cmd[-2:] == ["--filter", f"until={test_settings.prune_until}"]
+    assert calls[-1][3:] == [
+        "builder", "prune", "-af", "--filter", f"until={test_settings.prune_until}"
+    ]
 
 
 def test_act_json_parser_groups_jobs_and_steps() -> None:

@@ -641,3 +641,35 @@ async def test_level2_two_slots_overlap_identical_jobs_and_service_ports(
         _assert_slot_clean(settings, docker_host_2, slot_index=1)
     finally:
         await worker.stop()
+
+
+async def test_image_cleanup_keeps_a_new_download_until_it_is_old(
+    real_docker_env: tuple[Settings, str],
+) -> None:
+    """Docker's `until` filter would delete this image right away, because its build is old."""
+    settings, docker_host = real_docker_env
+    app = create_app(dataclasses.replace(settings, enable_worker=False))
+    worker: RunnerWorker = app.state.worker
+    image = "busybox:1.36.0"  # built in 2023
+
+    def docker(*args: str) -> str:
+        return subprocess.run(
+            ["docker", "-H", docker_host, *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    docker("pull", "-q", image)
+    image_id = docker("image", "inspect", "--format", "{{.Id}}", image)
+    assert docker("image", "inspect", "--format", "{{.Created}}", image) < "2025"
+    others = set(docker("image", "ls", "-q", "--no-trunc").split()) - {image_id}
+
+    rc, out = await worker.prune_old_images()
+    assert rc == 0, out
+    assert image_id in docker("image", "ls", "-q", "--no-trunc").split()
+
+    path = worker.slot.images_first_seen_path
+    first_seen = json.loads(path.read_text())
+    first_seen[image_id] -= 169 * 3600
+    path.write_text(json.dumps(first_seen))
+    rc, out = await worker.prune_old_images()
+    assert rc == 0, out
+    assert set(docker("image", "ls", "-q", "--no-trunc").split()) == others
