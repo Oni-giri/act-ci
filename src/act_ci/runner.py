@@ -294,13 +294,11 @@ class RunnerWorker:
                 item.get("callback_url"), item["id"], item["status"]
             )
 
-    async def _cleanup_and_reset_slot(
-        self, slot_state: SlotState, *, strict: bool = False
-    ) -> bool:
+    async def _cleanup_and_reset_slot(self, slot_state: SlotState) -> bool:
         """Clean containers and reset cgroup limits for one slot. Returns True if healthy."""
         slot = slot_state.slot
         containers_ok = await self._cleanup_slot_daemon_containers(
-            slot=slot, ignore_errors=not strict
+            slot=slot, ignore_errors=False
         )
         ctl_ok = True
         ctl = slot.cgroup_ctl
@@ -328,7 +326,7 @@ class RunnerWorker:
         for st in self.slots:
             if st.healthy or st.task is not None or st.active_run_id is not None or st.pruning:
                 continue
-            ok = await self._cleanup_and_reset_slot(st, strict=True)
+            ok = await self._cleanup_and_reset_slot(st)
             if ok:
                 logger.info("Slot %s recovered and passed cleanup health check", st.slot.slot_id)
                 self.db.release_slot_reservations(st.slot.slot_id)
@@ -353,8 +351,7 @@ class RunnerWorker:
             st.slot.ensure_dirs()
             self._clear_directory_children(st.slot.workspace_root)
             self._clear_directory_children(st.slot.temp_root)
-            had_reservation = st.slot.slot_id in reserved_by_slot
-            clean_ok = await self._cleanup_and_reset_slot(st, strict=had_reservation)
+            clean_ok = await self._cleanup_and_reset_slot(st)
             if clean_ok:
                 self.db.release_slot_reservations(st.slot.slot_id)
                 st.healthy = True
@@ -451,9 +448,7 @@ class RunnerWorker:
                 exit_code=-1,
                 error_message="Internal runner error",
             )
-            clean_ok = await self._cleanup_and_reset_slot(
-                slot_state, strict=self.settings.budgets_enabled
-            )
+            clean_ok = await self._cleanup_and_reset_slot(slot_state)
             if clean_ok:
                 self.db.release_run_reservation(run_id)
             else:
@@ -768,8 +763,11 @@ class RunnerWorker:
             workspace_dir.mkdir(parents=True, mode=0o700)
             run_tmp_dir.mkdir(parents=True, mode=0o700)
 
-            # Ensure clean daemon before starting
-            await self._cleanup_slot_daemon_containers(slot=slot, ignore_errors=True)
+            # Never start on a slot that could still hold another run's files.
+            if not await self._cleanup_slot_daemon_containers(slot=slot, ignore_errors=False):
+                raise RuntimeError(
+                    "The slot's Docker could not be cleaned, so the run was not started"
+                )
 
             # Step 1: Clone & checkout exact commit
             self._append_system_step(
@@ -952,9 +950,7 @@ class RunnerWorker:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
-            cleanup_ok = await self._cleanup_and_reset_slot(
-                slot_state, strict=self.settings.budgets_enabled
-            )
+            cleanup_ok = await self._cleanup_and_reset_slot(slot_state)
 
         finished_row = self.db.finish_run(
             run_id,
@@ -1747,7 +1743,11 @@ class RunnerWorker:
         *,
         ignore_errors: bool = True,
     ) -> bool:
-        """Stop & remove ALL containers, custom networks, and anonymous volumes on one slot daemon."""
+        """Remove ALL containers, custom networks and volumes on one slot daemon.
+
+        Volumes can carry files from one run to the next. act mounts a writable one, named
+        act-toolcache, in every job, so any left behind could change later runs.
+        """
         target_slot = slot or self.slot
         docker = self.settings.docker_binary
         if not shutil.which(docker):
@@ -1777,10 +1777,18 @@ class RunnerWorker:
             [docker, "-H", target_slot.docker_host, "network", "prune", "-f"],
             timeout=15.0,
         )
+        # Without -a, this only removes unnamed volumes. Check the result, not the exit code.
         await self._run_short_cmd(
-            [docker, "-H", target_slot.docker_host, "volume", "prune", "-f"],
+            [docker, "-H", target_slot.docker_host, "volume", "prune", "-af"],
+            timeout=120.0,
+        )
+        rc, out = await self._run_short_cmd(
+            [docker, "-H", target_slot.docker_host, "volume", "ls", "-q"],
             timeout=15.0,
         )
+        if rc != 0 or out.strip():
+            logger.error("Volumes could not be cleared on %s: %s", target_slot.slot_id, out.strip())
+            return ignore_errors
         return True
 
     async def _run_short_cmd(

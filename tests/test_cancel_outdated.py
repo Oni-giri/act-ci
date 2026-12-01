@@ -26,6 +26,7 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
         enable_worker=False,
         allow_local_repos=True,
         allow_loopback_callbacks=True,
+        docker_binary="nonexistent-docker-cli",  # these runs use a fake act, not Docker
     )
     return dataclasses.replace(base, **overrides)
 

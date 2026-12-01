@@ -673,3 +673,64 @@ async def test_image_cleanup_keeps_a_new_download_until_it_is_old(
     rc, out = await worker.prune_old_images()
     assert rc == 0, out
     assert set(docker("image", "ls", "-q", "--no-trunc").split()) == others
+
+
+async def test_runs_cannot_change_the_tools_of_later_runs(
+    tmp_path: Path, real_docker_env: tuple[Settings, str]
+) -> None:
+    """act mounts a writable act-toolcache volume in every job, so it must not outlive a run."""
+    settings, docker_host = real_docker_env
+    tools = "/opt/hostedtoolcache"
+
+    def workflow(*commands: str) -> dict[str, str]:
+        steps = "".join(f"      - run: {command}\n" for command in commands)
+        return {
+            ".github/workflows/ci.yml": (
+                "on: [push]\njobs:\n  job:\n    runs-on: ubuntu-latest\n"
+                "    env:\n      TOKEN: ${{ secrets.TOKEN }}\n    steps:\n" + steps
+            )
+        }
+
+    no_marker = f"test ! -e {tools}/marker"
+    repos = {
+        "writer": workflow(no_marker, f"mkdir -p {tools} && touch {tools}/marker"),
+        "reader": workflow('test -n "$TOKEN"', no_marker),
+    }
+
+    def docker(*args: str) -> str:
+        return subprocess.run(
+            ["docker", "-H", docker_host, *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    # Left by an older version: one with a marker, and one with another name.
+    docker(
+        "run", "--rm", "-v", f"act-toolcache:{tools}", TEST_RUNNER_IMAGE,
+        "touch", f"{tools}/marker",
+    )
+    docker("volume", "create", "left-by-an-older-version")
+
+    app = create_app(settings)
+    svc = app.state.service
+    for name, files in repos.items():
+        init_local_git_fixture(tmp_path / name, files)
+        svc.create_repo_admin(
+            name=name, git_url=str(tmp_path / name), default_image=TEST_RUNNER_IMAGE,
+            timeout_seconds=120, secrets_dict={"TOKEN": f"{name}-test-value"},
+        )
+    worker: RunnerWorker = app.state.worker
+    await worker.start()
+    try:
+        for name in ("reader", "writer", "reader", "writer"):
+            run = svc.trigger_run(
+                ADMIN_PRINCIPAL, TriggerRunRequest(repo=name, ref="main", event="push")
+            )
+            for _ in range(600):
+                status = svc.get_run_status(ADMIN_PRINCIPAL, run.id)
+                if status.status not in ("queued", "running"):
+                    break
+                await asyncio.sleep(0.2)
+            logs = svc.get_run_logs(ADMIN_PRINCIPAL, run.id).raw_log
+            assert status.status == "passed", f"{name}: {status.error_message}\n{logs}"
+            assert docker("volume", "ls", "-q") == ""
+    finally:
+        await worker.stop()
