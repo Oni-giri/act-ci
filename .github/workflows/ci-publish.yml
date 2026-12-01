@@ -17,8 +17,44 @@ permissions:
   packages: write
 
 jobs:
+  release-guard:
+    name: "Release Guard: Version & Duplicate Publish Check"
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify package version consistency and tag match
+        id: ver
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/* ]]; then
+            python3 scripts/ci_release_guard.py check-version --tag "${GITHUB_REF_NAME}"
+          else
+            python3 scripts/ci_release_guard.py check-version
+          fi
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refuse to overwrite an already-published version
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/ci_release_guard.py check-not-published \
+            --image ghcr.io/oni-giri/act-ci \
+            --version "${{ steps.ver.outputs.version }}" \
+            --repo "${{ github.repository }}"
+
   level1-tests:
     name: "Level 1: Automated Unit & Security Matrix Tests"
+    needs: release-guard
     if: inputs.only_level4 != 'true'
     runs-on: ubuntu-latest
     steps:
@@ -95,7 +131,10 @@ jobs:
     name: "Publish Multi-Arch Image (linux/amd64, linux/arm64)"
     runs-on: ubuntu-latest
     if: github.event_name != 'workflow_dispatch'
-    needs: [level1-tests, level2-and-level3-tests]
+    needs: [release-guard, level1-tests, level2-and-level3-tests]
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      image_ref: ghcr.io/oni-giri/act-ci:${{ needs.release-guard.outputs.version }}@${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up QEMU
@@ -108,6 +147,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Re-verify version is not already published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/ci_release_guard.py check-not-published \
+            --image ghcr.io/oni-giri/act-ci \
+            --version "${{ needs.release-guard.outputs.version }}" \
+            --repo "${{ github.repository }}"
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -128,14 +175,15 @@ jobs:
       - name: Verify multi-arch manifest list with imagetools inspect
         run: |
           echo "Published digest: ${{ steps.build.outputs.digest }}"
+          echo "Published image_ref: ghcr.io/oni-giri/act-ci:${{ needs.release-guard.outputs.version }}@${{ steps.build.outputs.digest }}"
           docker buildx imagetools inspect "ghcr.io/oni-giri/act-ci@${{ steps.build.outputs.digest }}"
           docker buildx imagetools inspect "docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997"
 
   level4-umbrel-package-checks:
     name: "Level 4: Umbrel Package Static & Containerized umbrelOS Verification"
     runs-on: ubuntu-latest
-    if: always() && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || needs.publish-multiarch.result == 'skipped')))
-    needs: [level1-tests, level2-and-level3-tests, publish-multiarch]
+    if: always() && needs.release-guard.result == 'success' && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || needs.publish-multiarch.result == 'skipped')))
+    needs: [release-guard, level1-tests, level2-and-level3-tests, publish-multiarch]
     steps:
       - name: Check out Act-CI verification scripts
         uses: actions/checkout@v4
@@ -152,14 +200,56 @@ jobs:
         with:
           repository: getumbrel/umbrel-apps
           path: umbrel-lint
-      - name: Run official Umbrel linter, git diff --check, and docker compose config
+      - name: Prepare newly built image, run official Umbrel linter, and validate compose
+        id: target
+        env:
+          PUBLISHED_IMAGE_REF: ${{ needs.publish-multiarch.outputs.image_ref }}
+          TARGET_VERSION: ${{ needs.release-guard.outputs.version }}
         run: |
           set -eux
           test -d store/yakitori-act-ci || git -C store checkout feat/yakitori-act-ci
           git -C store diff HEAD~1...HEAD --check
 
-          cp -a store/yakitori-act-ci umbrel-lint/yakitori-act-ci
-          (cd umbrel-lint && npm install --no-audit --no-fund && npm run lint:apps -- yakitori-act-ci --check-images)
+          if [[ -n "${PUBLISHED_IMAGE_REF}" ]]; then
+            TARGET_IMAGE="${PUBLISHED_IMAGE_REF}"
+            python3 act-ci-repo/scripts/ci_release_guard.py patch-umbrel-package \
+              --package-dir store/yakitori-act-ci \
+              --image "${TARGET_IMAGE}" \
+              --version "${TARGET_VERSION}"
+            # Lint the patched package so --check-images verifies the newly published multi-arch digest
+            cp -a store/yakitori-act-ci umbrel-lint/yakitori-act-ci
+            (cd umbrel-lint && npm install --no-audit --no-fund && npm run lint:apps -- yakitori-act-ci --check-images)
+            docker buildx imagetools inspect "${TARGET_IMAGE}"
+          else
+            # Manual workflow_dispatch: lint the upstream store package, then build the checked-out commit
+            # into a local loopback registry so umbrelOS installs the newly built image without pushing to GHCR.
+            cp -a store/yakitori-act-ci umbrel-lint/yakitori-act-ci
+            (cd umbrel-lint && npm install --no-audit --no-fund && npm run lint:apps -- yakitori-act-ci --check-images)
+
+            docker run -d --name level4-registry -p 127.0.0.1:5000:5000 registry:2
+            for i in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:5000/v2/ >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+
+            LOCAL_TAG="127.0.0.1:5000/oni-giri/act-ci:level4-test"
+            docker build \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              -t "${LOCAL_TAG}" \
+              act-ci-repo
+            docker push "${LOCAL_TAG}"
+            REPO_DIGEST="$(docker inspect --format '{{index .RepoDigests 0}}' "${LOCAL_TAG}")"
+            DIGEST="${REPO_DIGEST##*@}"
+            test -n "${DIGEST}"
+            TARGET_IMAGE="${LOCAL_TAG}@${DIGEST}"
+
+            python3 act-ci-repo/scripts/ci_release_guard.py patch-umbrel-package \
+              --package-dir store/yakitori-act-ci \
+              --image "${TARGET_IMAGE}" \
+              --version "${TARGET_VERSION}"
+          fi
 
           # Render docker compose config with dummy Umbrel variables (filtering Umbrel's virtual app_proxy block)
           python3 -c '
@@ -176,9 +266,8 @@ jobs:
           APP_YAKITORI_ACT_CI_CSRF_SECRET=SI_SECRET_SECRET_U5W01FSH \
           docker compose -f /tmp/umbrel-compose-check.yml config
 
-          web_img="$(python3 -c 'import yaml; print(yaml.safe_load(open("store/yakitori-act-ci/docker-compose.yml"))["services"]["web"]["image"])')"
-          docker buildx imagetools inspect "$web_img"
           docker buildx imagetools inspect "docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997"
+          echo "image_ref=${TARGET_IMAGE}" >> "${GITHUB_OUTPUT}"
       - name: Run containerized umbrelOS 2.0.2 fresh-install & update lifecycle checks
         run: |
           set -eux
@@ -190,7 +279,6 @@ jobs:
             -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
             -v umbrelos-test:/data \
             ghcr.io/getumbrel/umbrelos:2.0.2 /sbin/init
-          trap 'docker rm -f -v umbrelos-test || true' EXIT
           for i in $(seq 1 60); do
             if docker exec umbrelos-test umbreld client appStore.registry.query >/dev/null 2>&1; then
               echo "umbreld tRPC ready at iteration ${i}"
@@ -198,4 +286,11 @@ jobs:
             fi
             sleep 2
           done
-          python3 act-ci-repo/scripts/level4_umbrelos_verify.py
+          python3 act-ci-repo/scripts/level4_umbrelos_verify.py \
+            --store-dir store \
+            --expected-image "${{ steps.target.outputs.image_ref }}" \
+            --expected-version "${{ needs.release-guard.outputs.version }}" \
+            --expected-revision "${{ github.sha }}"
+      - name: Clean up Level 4 containers
+        if: always()
+        run: docker rm -f -v umbrelos-test level4-registry || true

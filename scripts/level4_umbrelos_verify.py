@@ -17,6 +17,7 @@ Follows `.agents/skills/umbrel-test-app` from `getumbrel/umbrel-apps`:
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
@@ -29,6 +30,130 @@ from pathlib import Path
 CONTAINER = "umbrelos-test"
 APP_ID = "yakitori-act-ci"
 APP_PORT = 8755
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Level 4 verification inside containerized umbrelOS")
+    parser.add_argument("--store-dir", default="store", help="Local directory containing yakitori-act-ci package")
+    parser.add_argument(
+        "--expected-image",
+        default=None,
+        help="Full web image ref expected to run inside umbrelOS (e.g. repo:tag@sha256:...)",
+    )
+    parser.add_argument(
+        "--expected-version",
+        default=None,
+        help="Expected act_ci.__version__ inside the running web container",
+    )
+    parser.add_argument(
+        "--expected-revision",
+        default=None,
+        help="Expected org.opencontainers.image.revision label on the running web image",
+    )
+    return parser.parse_args(argv)
+
+
+def extract_digest(image_ref: str) -> str | None:
+    if "@sha256:" not in image_ref:
+        return None
+    return "sha256:" + image_ref.split("@sha256:", 1)[1].strip()
+
+
+def assert_web_container_matches(
+    *,
+    container_info: dict,
+    image_info: dict,
+    installed_version: str,
+    expected_image: str | None,
+    expected_version: str | None,
+    expected_revision: str | None,
+) -> None:
+    actual_config_image = str(container_info.get("Config", {}).get("Image", ""))
+    repo_digests = [str(d) for d in (image_info.get("RepoDigests") or [])]
+    labels = (
+        image_info.get("Config", {}).get("Labels")
+        or container_info.get("Config", {}).get("Labels")
+        or {}
+    )
+    actual_revision = str(labels.get("org.opencontainers.image.revision", ""))
+
+    if expected_image:
+        assert actual_config_image == expected_image, (
+            f"Running container Config.Image mismatch: expected {expected_image!r}, "
+            f"got {actual_config_image!r}"
+        )
+        expected_digest = extract_digest(expected_image)
+        if expected_digest:
+            assert any(rd.endswith(f"@{expected_digest}") for rd in repo_digests), (
+                f"Running image RepoDigests {repo_digests!r} does not contain expected digest "
+                f"@{expected_digest}"
+            )
+
+    if expected_revision:
+        assert actual_revision == expected_revision, (
+            f"Running image org.opencontainers.image.revision mismatch: "
+            f"expected {expected_revision!r}, got {actual_revision!r}"
+        )
+
+    if expected_version:
+        assert installed_version.strip() == expected_version, (
+            f"Running act_ci.__version__ mismatch: expected {expected_version!r}, "
+            f"got {installed_version.strip()!r}"
+        )
+
+
+def verify_running_web_image(
+    *,
+    expected_image: str | None,
+    expected_version: str | None,
+    expected_revision: str | None,
+    phase: str,
+) -> None:
+    if not (expected_image or expected_version or expected_revision):
+        return
+    print(f"==> Verifying running {APP_ID}_web_1 image ({phase})...")
+    c_res = run_cmd(
+        ["docker", "exec", CONTAINER, "docker", "inspect", f"{APP_ID}_web_1"]
+    )
+    container_info = json.loads(c_res.stdout)[0]
+    image_id = container_info["Image"]
+
+    i_res = run_cmd(
+        ["docker", "exec", CONTAINER, "docker", "image", "inspect", image_id]
+    )
+    image_info = json.loads(i_res.stdout)[0]
+
+    v_res = run_cmd(
+        [
+            "docker",
+            "exec",
+            CONTAINER,
+            "docker",
+            "exec",
+            f"{APP_ID}_web_1",
+            "python3",
+            "-c",
+            "import act_ci; print(act_ci.__version__)",
+        ]
+    )
+    installed_version = v_res.stdout.strip()
+
+    print(f"  Config.Image: {container_info.get('Config', {}).get('Image')}")
+    print(f"  RepoDigests:  {image_info.get('RepoDigests')}")
+    print(
+        f"  OCI revision: {(image_info.get('Config', {}).get('Labels') or {}).get('org.opencontainers.image.revision')}"
+    )
+    print(f"  act_ci.__version__: {installed_version}")
+
+    assert_web_container_matches(
+        container_info=container_info,
+        image_info=image_info,
+        installed_version=installed_version,
+        expected_image=expected_image,
+        expected_version=expected_version,
+        expected_revision=expected_revision,
+    )
+    print(f"  Confirmed {APP_ID}_web_1 is running the newly built image ({phase})!")
 
 
 def run_cmd(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -77,12 +202,14 @@ def wait_app_ready(timeout_s: float = 120.0) -> str:
     raise RuntimeError(f"App {APP_ID} did not reach ready state; last state={last_out}")
 
 
-def main() -> None:
-    store_pkg = Path("store") / APP_ID
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    store_dir = Path(args.store_dir)
+    store_pkg = store_dir / APP_ID
     assert store_pkg.is_dir(), f"Missing package directory {store_pkg}"
 
     # Register Yakitori's community app store via umbreld tRPC (`appStore.addRepository.mutate`),
-    # then sync the `feat/yakitori-act-ci` package directory into that store's local checkout inside umbrelOS!
+    # then sync the patched package directory into that store's local checkout inside umbrelOS!
     print("==> Adding Yakitori's community app store via umbreld client appStore.addRepository.mutate...")
     add_store_res = run_cmd(
         [
@@ -135,7 +262,7 @@ def main() -> None:
     for sd in store_dirs:
         print(f"==> Syncing {APP_ID} into umbrelOS store path: {sd}")
         tar_proc = subprocess.Popen(
-            ["tar", "-C", "store", "--exclude=.gitkeep", "-cf", "-", APP_ID],
+            ["tar", "-C", str(store_dir), "--exclude=.gitkeep", "-cf", "-", APP_ID],
             stdout=subprocess.PIPE,
         )
         untar_proc = subprocess.Popen(
@@ -150,6 +277,11 @@ def main() -> None:
         _, err = untar_proc.communicate()
         assert untar_proc.returncode == 0, f"tar sync failed: {err}"
         run_cmd(["docker", "exec", CONTAINER, "chown", "-R", "1000:1000", f"{sd}/{APP_ID}"])
+        img_lines = run_cmd(
+            ["docker", "exec", CONTAINER, "grep", "-n", "image:", f"{sd}/{APP_ID}/docker-compose.yml"],
+            check=False,
+        )
+        print(f"  Synced docker-compose.yml images in {sd}/{APP_ID}:\n{img_lines.stdout.strip()}")
 
     # Query appStore.registry.query INSIDE the container via sh -> file -> grep so docker exec pipe never truncates 64KB!
     def check_registry_has_app() -> bool:
@@ -215,6 +347,13 @@ def main() -> None:
 
     # Give web server 3s to bind cleanly inside its container
     time.sleep(3.0)
+
+    verify_running_web_image(
+        expected_image=args.expected_image,
+        expected_version=args.expected_version,
+        expected_revision=args.expected_revision,
+        phase="fresh-install",
+    )
 
     # Checklist 1 & 2: Opens on Umbrel's app port (8755), not raw internal port (8080), and UI/admin routes require Umbrel login
     print("==> Checklist 1 & 2: Verifying Umbrel app port 8755 & login gate on UI/admin routes...")
@@ -446,6 +585,13 @@ def main() -> None:
     )
     wait_app_ready(timeout_s=150.0)
     time.sleep(3.0)
+
+    verify_running_web_image(
+        expected_image=args.expected_image,
+        expected_version=args.expected_version,
+        expected_revision=args.expected_revision,
+        phase="post-update",
+    )
 
     upd_401, _, _ = http_req("GET", f"http://127.0.0.1:{APP_PORT}/api/v1/repos")
     assert upd_401 == 401, f"Expected 401 without token after update, got {upd_401}"
