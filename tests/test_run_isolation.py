@@ -26,9 +26,14 @@ class FakeDocker:
         self.unnamed = {"f" * 64}
         self.stuck: set[str] = set()
         self.fail: str | None = None
+        self.warning = ""
         self.calls: list[str] = []
 
     async def run(self, cmd: list[str], *, timeout: float = 15.0) -> tuple[int, str]:
+        rc, out = await self._run(cmd)
+        return rc, self.warning + out  # Act-CI reads warnings and output together
+
+    async def _run(self, cmd: list[str]) -> tuple[int, str]:
         call = " ".join(cmd[3:])
         self.calls.append(call)
         if self.fail and call.startswith(self.fail):
@@ -68,11 +73,11 @@ async def test_cleanup_removes_named_and_unnamed_volumes(
     test_settings: Settings, docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     worker = _worker(test_settings, docker, monkeypatch)
-    docker.containers = ["c1"]
+    docker.containers = ["0123456789ab"]
     assert await worker._cleanup_slot_daemon_containers(ignore_errors=False)
     assert docker.named | docker.unnamed == set()
     # Volumes can't be removed while a container uses them, and the check comes last.
-    removed = docker.calls.index("rm -f -v c1")
+    removed = docker.calls.index("rm -f -v 0123456789ab")
     assert removed < docker.calls.index("volume prune -af") < docker.calls.index("volume ls -q")
     assert docker.calls[-1] == "volume ls -q"
 
@@ -163,3 +168,39 @@ async def test_slot_is_not_used_after_an_internal_error_until_it_is_clean(
     run = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app"))
     await worker._execute_on_slot(worker.slots[0], worker.db.get_run(run.id))
     assert worker.healthy_slot_ids() == []
+
+
+async def test_docker_warnings_are_ignored_but_leftovers_are_not(
+    test_settings: Settings, docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = _worker(test_settings, docker, monkeypatch)
+    docker.warning = (
+        "WARNING: Error loading config file: /root/.docker/config.json: permission denied\n"
+    )
+    docker.containers = ["0123456789ab", "f" * 64]
+    assert await worker._cleanup_slot_daemon_containers(ignore_errors=False)
+    assert f"rm -f -v 0123456789ab {'f' * 64}" in docker.calls
+    assert docker.named | docker.unnamed == set()
+
+    for name in ("act-toolcache", "a", "x_1.2-y"):
+        docker.named, docker.stuck = {name}, {name}
+        assert not await worker._cleanup_slot_daemon_containers(ignore_errors=False)
+    docker.named, docker.stuck = set(), set()
+    for command in ("ps", "volume ls"):
+        docker.fail = command
+        assert not await worker._cleanup_slot_daemon_containers(ignore_errors=False)
+
+
+async def test_a_container_that_cannot_be_removed_keeps_the_slot_out_of_use(
+    test_settings: Settings, docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = _worker(test_settings, docker, monkeypatch)
+    docker.warning = "WARNING: something is deprecated\n"
+    real = docker._run
+
+    async def keep_container(cmd: list[str]) -> tuple[int, str]:
+        docker.containers = ["0123456789ab"]
+        return await real(cmd)
+
+    monkeypatch.setattr(docker, "_run", keep_container)
+    assert not await worker._cleanup_slot_daemon_containers(ignore_errors=False)
