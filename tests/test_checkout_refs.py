@@ -62,4 +62,5 @@ async def test_each_kind_of_ref_is_checked_out_on_a_local_branch(
     assert checked_out == commits[commit]
     assert _git(workspace, "rev-parse", "HEAD") == commits[commit]
     # act needs a branch to work out GITHUB_REF.
-    assert _git(workspace, "symbolic-ref", "--short", "HEAD") == branch
+    # Not --short: that gives "heads/v1" when there's also a tag named v1.
+    assert _git(workspace, "symbolic-ref", "HEAD") == f"refs/heads/{branch}"
