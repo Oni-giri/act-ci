@@ -39,6 +39,8 @@ docker compose up -d --build
 
 Then open `http://localhost:8755`.
 
+> **Warning:** Act-CI needs a Docker daemon that nothing else uses. Before and after each run, it **deletes every container** on that daemon, plus unused networks and volumes. The Compose files include a private one. If you run Act-CI another way, never set `ACT_CI_DOCKER_HOST` or `ACT_CI_DOCKER_HOSTS` to your own Docker or Podman. Act-CI ignores `DOCKER_HOST`.
+
 Optional environment variables for standalone Linux / classic Docker deployments (unset on Umbrel, where Umbrel's own proxy handles authentication and isolates the app):
 
 | Variable | Default (Compose / Python) | Purpose |
@@ -267,6 +269,8 @@ pytest -m "not docker" -v
 ```
 
 ### Level 2 (Real isolated Docker-in-Docker daemon + `act` v0.2.98)
+
+> **Warning:** These tests delete every container on this Docker daemon, plus unused networks and volumes. Use a temporary one that nothing else needs.
 
 ```bash
 ACT_CI_TEST_DOCKER_HOST=tcp://127.0.0.1:23750 pytest -m "docker" -v
