@@ -11,7 +11,12 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from act_ci import __version__
 from act_ci.api_routes import api_router
-from act_ci.config import Settings, load_settings, validate_published_host_auth
+from act_ci.config import (
+    Settings,
+    load_settings,
+    validate_published_host_auth,
+    validate_scheduler_settings,
+)
 from act_ci.db import Database
 from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError
@@ -24,6 +29,7 @@ from act_ci.ui_routes import AdminLoginRedirect, ui_router
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or load_settings()
     validate_published_host_auth(cfg)
+    validate_scheduler_settings(cfg)
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
 
     db = Database(cfg.db_path)
@@ -46,6 +52,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         on_run_enqueued=worker.notify_enqueued,
         on_run_cancel_requested=worker.notify_cancel,
         on_run_cancelled_immediately=worker.schedule_callback,
+        get_healthy_slots=worker.healthy_slot_ids,
+        get_live_available_ram_mb=worker.get_live_available_ram_mb,
     )
 
     @asynccontextmanager

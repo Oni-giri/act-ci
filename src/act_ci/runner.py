@@ -1,4 +1,4 @@
-"""Single-slot nektos/act execution engine against an isolated Docker-in-Docker sidecar."""
+"""Multi-slot nektos/act execution engine against isolated Docker-in-Docker sidecars."""
 
 from __future__ import annotations
 
@@ -14,13 +14,19 @@ import shutil
 import signal
 import socket
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
+from act_ci.cgroup_ctl import (
+    MEASUREMENT_SOURCE_CGROUP_V2,
+    CgroupCtlClient,
+    CgroupCtlError,
+    read_host_available_ram_mb,
+)
 from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
 from act_ci.metrics import (
@@ -53,12 +59,32 @@ class Slot:
     cache_dir: Path
     workspace_root: Path
     temp_root: Path
+    cgroup_ctl_dir: Path | None = None
+    slot_index: int = 0
 
     def ensure_dirs(self) -> None:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         (self.cache_dir / "actions").mkdir(parents=True, exist_ok=True)
         self.workspace_root.mkdir(parents=True, exist_ok=True)
         self.temp_root.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def cgroup_ctl(self) -> CgroupCtlClient | None:
+        if self.cgroup_ctl_dir is None:
+            return None
+        return CgroupCtlClient(self.cgroup_ctl_dir)
+
+
+@dataclass
+class SlotState:
+    slot: Slot
+    active_run_id: str | None = None
+    cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    task: asyncio.Task[None] | None = None
+    healthy: bool = True
+    unhealthy_reason: str | None = None
+    stuck_run_id: str | None = None
+    pruning: bool = False
 
 
 def parse_act_json_line(line: str) -> dict[str, Any] | None:
@@ -149,7 +175,7 @@ def _escape_secret_file_value(val: str) -> str:
 
 
 class RunnerWorker:
-    """Manages one dedicated DinD slot, FIFO run queue, cancellation, and scheduled pruning."""
+    """Manages one or more dedicated DinD slots, resource-aware scheduling, cancellation, and pruning."""
 
     def __init__(
         self,
@@ -160,68 +186,176 @@ class RunnerWorker:
         self.db = db
         self.secret_box = secret_box
         self.settings = settings
-        self.slot = Slot(
-            slot_id="slot-0",
-            docker_host=settings.docker_host,
-            cache_dir=settings.slot_cache_dir,
-            workspace_root=settings.slot_workspace_root,
-            temp_root=settings.slot_temp_root,
-        )
+        hosts = settings.effective_docker_hosts()
+        ctl_dirs = settings.effective_cgroup_ctl_dirs()
+        self.slots: list[SlotState] = []
+        for idx, host in enumerate(hosts):
+            cache_dir, ws_root, tmp_root = settings.slot_dirs(idx)
+            slot = Slot(
+                slot_id=f"slot-{idx}",
+                docker_host=host,
+                cache_dir=cache_dir,
+                workspace_root=ws_root,
+                temp_root=tmp_root,
+                cgroup_ctl_dir=ctl_dirs[idx] if idx < len(ctl_dirs) else None,
+                slot_index=idx,
+            )
+            self.slots.append(SlotState(slot=slot))
+        self._slots_by_id: dict[str, SlotState] = {
+            st.slot.slot_id: st for st in self.slots
+        }
         self._wake_event = asyncio.Event()
         self._stop_event = asyncio.Event()
-        self._active_run_id: str | None = None
-        self._cancel_active_event = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
         self._prune_task: asyncio.Task[None] | None = None
         self._callback_tasks: set[asyncio.Task[None]] = set()
+        self._inflight_callback_runs: set[str] = set()
+        self._callback_semaphore = asyncio.Semaphore(5)
+
+    @property
+    def slot(self) -> Slot:
+        return self.slots[0].slot
+
+    def healthy_slot_ids(self) -> list[str]:
+        return [st.slot.slot_id for st in self.slots if st.healthy]
+
+    def available_healthy_slot_ids(self) -> list[str]:
+        return [
+            st.slot.slot_id
+            for st in self.slots
+            if st.healthy and st.task is None and st.active_run_id is None and not st.pruning
+        ]
+
+    def get_live_available_ram_mb(self) -> int | None:
+        if not self.settings.budgets_enabled or not self.settings.check_live_host_ram:
+            return None
+        avail = read_host_available_ram_mb()
+        if avail is None:
+            return None
+        return max(0, avail - self.settings.live_ram_headroom_mb)
 
     def notify_enqueued(self) -> None:
         self._wake_event.set()
 
     def notify_cancel(self, run_id: str) -> None:
-        if self._active_run_id == run_id:
-            self._cancel_active_event.set()
+        for st in self.slots:
+            if st.active_run_id == run_id:
+                st.cancel_event.set()
         self._wake_event.set()
 
     def schedule_callback(
         self, callback_url: str | None, run_id: str, status: str
     ) -> None:
-        """Schedule asynchronous callback delivery for a run cancelled outside the worker loop."""
-        if not callback_url:
+        """Schedule asynchronous callback delivery without blocking a runner slot."""
+        if not callback_url or run_id in self._inflight_callback_runs:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             self._wake_event.set()
             return
+        self._inflight_callback_runs.add(run_id)
+
+        async def _bounded_deliver() -> None:
+            try:
+                async with self._callback_semaphore:
+                    await self._deliver_callback(callback_url, run_id, status)
+            finally:
+                self._inflight_callback_runs.discard(run_id)
+
         task = loop.create_task(
-            self._deliver_callback(callback_url, run_id, status),
+            _bounded_deliver(),
             name=f"act-ci-callback-{run_id}",
         )
         self._callback_tasks.add(task)
         task.add_done_callback(self._callback_tasks.discard)
 
     async def deliver_pending_callbacks(self) -> None:
-        """Deliver callbacks for finished runs whose callback was not yet sent."""
+        """Schedule callbacks for finished runs whose callback has not yet been claimed."""
         pending = self.db.list_runs_needing_callback(limit=50)
         for item in pending:
-            await self._deliver_callback(
+            self.schedule_callback(
                 item.get("callback_url"), item["id"], item["status"]
             )
 
+    async def _cleanup_and_reset_slot(
+        self, slot_state: SlotState, *, strict: bool = False
+    ) -> bool:
+        """Clean containers and reset cgroup limits for one slot. Returns True if healthy."""
+        slot = slot_state.slot
+        containers_ok = await self._cleanup_slot_daemon_containers(
+            slot=slot, ignore_errors=not strict
+        )
+        ctl_ok = True
+        ctl = slot.cgroup_ctl
+        if ctl is not None:
+            if self.settings.budgets_enabled:
+                try:
+                    await ctl.reset()
+                except CgroupCtlError as exc:
+                    logger.warning("Cgroup reset failed on %s: %s", slot.slot_id, exc)
+                    ctl_ok = False
+            elif ctl.fifo_path.exists():
+                # Best-effort reset so disabling budgets after a budgeted restart does
+                # not leave stale memory.max / cpu.max limits behind in the sidecar.
+                try:
+                    await ctl.reset()
+                except CgroupCtlError as exc:
+                    logger.debug(
+                        "Best-effort cgroup reset skipped on %s (budgets disabled): %s",
+                        slot.slot_id,
+                        exc,
+                    )
+        return containers_ok and ctl_ok
+
+    async def _recover_unhealthy_slots(self) -> None:
+        for st in self.slots:
+            if st.healthy or st.task is not None or st.active_run_id is not None or st.pruning:
+                continue
+            ok = await self._cleanup_and_reset_slot(st, strict=True)
+            if ok:
+                logger.info("Slot %s recovered and passed cleanup health check", st.slot.slot_id)
+                self.db.release_slot_reservations(st.slot.slot_id)
+                st.healthy = True
+                st.unhealthy_reason = None
+                st.stuck_run_id = None
+
     async def start(self) -> None:
-        self.slot.ensure_dirs()
         recovered = self.db.recover_interrupted_runs()
         if recovered:
             logger.warning("Recovered interrupted runs on startup: %s", recovered)
-        # Best-effort cleanup of any leftover workspace dirs or DinD containers from prior crash
-        self._clear_directory_children(self.slot.workspace_root)
-        self._clear_directory_children(self.slot.temp_root)
-        await self._cleanup_slot_daemon_containers(ignore_errors=True)
+        self.db.release_orphan_reservations([st.slot.slot_id for st in self.slots])
+
+        active_res = self.db.list_active_reservations()
+        reserved_by_slot: dict[str, str] = {}
+        for r in active_res:
+            sid = r.get("slot_id")
+            if sid:
+                reserved_by_slot[str(sid)] = str(r["run_id"])
+
+        for st in self.slots:
+            st.slot.ensure_dirs()
+            self._clear_directory_children(st.slot.workspace_root)
+            self._clear_directory_children(st.slot.temp_root)
+            had_reservation = st.slot.slot_id in reserved_by_slot
+            clean_ok = await self._cleanup_and_reset_slot(st, strict=had_reservation)
+            if clean_ok:
+                self.db.release_slot_reservations(st.slot.slot_id)
+                st.healthy = True
+                st.unhealthy_reason = None
+                st.stuck_run_id = None
+            else:
+                st.healthy = False
+                st.unhealthy_reason = "Startup cleanup failed; holding reservation until slot recovers"
+                st.stuck_run_id = reserved_by_slot.get(st.slot.slot_id)
+                logger.error(
+                    "Slot %s failed startup cleanup; marked unhealthy until recovery",
+                    st.slot.slot_id,
+                )
 
         self._stop_event.clear()
         self._wake_event.set()
-        self._worker_task = asyncio.create_task(self._worker_loop(), name="act-ci-slot-0")
+        self._worker_task = asyncio.create_task(self._worker_loop(), name="act-ci-scheduler")
         if self.settings.prune_interval_seconds > 0:
             self._prune_task = asyncio.create_task(
                 self._prune_loop(), name="act-ci-image-pruner"
@@ -229,51 +363,161 @@ class RunnerWorker:
 
     async def stop(self) -> None:
         self._stop_event.set()
-        self._cancel_active_event.set()
+        for st in self.slots:
+            st.cancel_event.set()
         self._wake_event.set()
-        for task in (self._worker_task, self._prune_task, *list(self._callback_tasks)):
+
+        for task in (self._worker_task, self._prune_task):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+
+        slot_tasks = [st.task for st in self.slots if st.task is not None]
+        if slot_tasks:
+            # Give active slot tasks a brief grace period to notice cancel_event and
+            # perform clean container teardown before force-cancelling.
+            _, pending = await asyncio.wait(slot_tasks, timeout=3.0)
+            for task in pending:
+                task.cancel()
+            for task in slot_tasks:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+
+        for task in list(self._callback_tasks):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+        for st in self.slots:
+            st.task = None
+            st.active_run_id = None
+            st.pruning = False
+            st.cancel_event.clear()
         self._worker_task = None
         self._prune_task = None
         self._callback_tasks.clear()
+        self._inflight_callback_runs.clear()
+
+    async def _execute_on_slot(
+        self, slot_state: SlotState, run_row: dict[str, Any]
+    ) -> None:
+        run_id = run_row["id"]
+        try:
+            await self.execute_claimed_run(
+                run_row, slot_state=slot_state, defer_callback=True
+            )
+        except asyncio.CancelledError:
+            cur_row = self.db.get_run(run_id)
+            if cur_row and cur_row["status"] == "running":
+                self.db.finish_run(
+                    run_id,
+                    status="cancelled",
+                    exit_code=-1,
+                    error_message="Run interrupted by shutdown",
+                )
+                slot_state.healthy = False
+                slot_state.unhealthy_reason = (
+                    f"Shutdown interrupted cleanup for {run_id}; holding reservation until recovery"
+                )
+                slot_state.stuck_run_id = run_id
+            raise
+        except Exception as exc:
+            logger.exception(
+                "Unhandled error in runner for %s on %s: %s",
+                run_id,
+                slot_state.slot.slot_id,
+                exc,
+            )
+            self.db.finish_run(
+                run_id,
+                status="failed",
+                exit_code=-1,
+                error_message="Internal runner error",
+            )
+            clean_ok = await self._cleanup_and_reset_slot(
+                slot_state, strict=self.settings.budgets_enabled
+            )
+            if clean_ok:
+                self.db.release_run_reservation(run_id)
+            else:
+                slot_state.healthy = False
+                slot_state.unhealthy_reason = "Cleanup failed after internal runner error"
+                slot_state.stuck_run_id = run_id
+            self.schedule_callback(run_row.get("callback_url"), run_id, "failed")
+        finally:
+            if slot_state.task is asyncio.current_task():
+                slot_state.active_run_id = None
+                slot_state.cancel_event.clear()
+                slot_state.task = None
+            self._wake_event.set()
 
     async def _worker_loop(self) -> None:
         while not self._stop_event.is_set():
-            await self.deliver_pending_callbacks()
-            run_row = self.db.claim_next_queued_run()
-            if run_row is None:
+            try:
+                await self.deliver_pending_callbacks()
+                await self._recover_unhealthy_slots()
+
+                claimed_any = False
+                while not self._stop_event.is_set():
+                    avail_ids = self.available_healthy_slot_ids()
+                    if not avail_ids:
+                        break
+                    live_ram = self.get_live_available_ram_mb()
+                    run_row = self.db.claim_next_run(
+                        healthy_slots=avail_ids,
+                        ram_budget_mb=self.settings.ram_budget_mb,
+                        cpu_budget=self.settings.cpu_budget,
+                        default_run_ram_mb=self.settings.default_run_ram_mb,
+                        default_run_cpus=self.settings.default_run_cpus,
+                        max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
+                        live_available_ram_mb=live_ram,
+                        allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
+                    )
+                    if run_row is None:
+                        break
+                    slot_id = str(run_row.get("assigned_slot") or "")
+                    slot_state = self._slots_by_id.get(slot_id)
+                    if slot_state is None:
+                        logger.error(
+                            "Scheduler assigned unknown slot %r for run %s; failing run",
+                            slot_id,
+                            run_row["id"],
+                        )
+                        self.db.finish_run(
+                            run_row["id"],
+                            status="failed",
+                            exit_code=-1,
+                            error_message="Internal scheduler error: unknown slot",
+                        )
+                        self.db.release_run_reservation(run_row["id"])
+                        continue
+                    claimed_any = True
+                    slot_state.active_run_id = run_row["id"]
+                    slot_state.cancel_event.clear()
+                    if run_row.get("cancel_requested"):
+                        slot_state.cancel_event.set()
+                    slot_state.task = asyncio.create_task(
+                        self._execute_on_slot(slot_state, run_row),
+                        name=f"act-ci-{slot_id}-{run_row['id']}",
+                    )
+
+                if claimed_any:
+                    continue
+
                 self._wake_event.clear()
-                # Double-check in case an enqueue raced right before clear()
-                if self.db.list_runs(status="queued", limit=1) or self.db.list_runs_needing_callback(limit=1):
+                pending_cbs = self.db.list_runs_needing_callback(limit=50)
+                if any(item["id"] not in self._inflight_callback_runs for item in pending_cbs):
                     continue
                 try:
                     await asyncio.wait_for(self._wake_event.wait(), timeout=2.0)
                 except asyncio.TimeoutError:
                     pass
-                continue
-
-            run_id = run_row["id"]
-            self._active_run_id = run_id
-            self._cancel_active_event.clear()
-            if run_row.get("cancel_requested"):
-                self._cancel_active_event.set()
-
-            try:
-                await self.execute_claimed_run(run_row)
-            except Exception as exc:
-                logger.exception("Unhandled error in runner for %s: %s", run_id, exc)
-                self.db.finish_run(
-                    run_id,
-                    status="failed",
-                    exit_code=-1,
-                    error_message="Internal runner error",
-                )
-            finally:
-                self._active_run_id = None
-                self._cancel_active_event.clear()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Unhandled error in scheduler worker loop; backing off 1s")
+                await asyncio.sleep(1.0)
 
     async def _prune_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -281,38 +525,55 @@ class RunnerWorker:
                 await asyncio.sleep(self.settings.prune_interval_seconds)
             except asyncio.CancelledError:
                 break
-            if self._active_run_id is None:
-                await self.prune_old_images()
+            for st in self.slots:
+                if (
+                    st.active_run_id is None
+                    and st.task is None
+                    and st.healthy
+                    and not st.pruning
+                ):
+                    st.pruning = True
+                    try:
+                        await self.prune_old_images(slot=st.slot)
+                    finally:
+                        st.pruning = False
+                        self._wake_event.set()
 
-    async def prune_old_images(self) -> tuple[int, str]:
-        """Prune old unused images and build cache on the slot's Docker daemon.
+    async def prune_old_images(self, slot: Slot | None = None) -> tuple[int, str]:
+        """Prune old unused images and build cache on one slot's Docker daemon.
 
         Workflows that run ``docker build`` inside the slot leave BuildKit cache
         behind; ``image prune`` does not touch it, so it is pruned separately with
         the same age filter.
         """
+        target_slot = slot or self.slot
         docker = self.settings.docker_binary
         if not shutil.which(docker):
             return 0, "docker binary not installed; skipping prune"
         age_filter = f"until={self.settings.prune_until}"
         image_rc, image_out = await self._run_short_cmd(
-            [docker, "-H", self.slot.docker_host, "image", "prune", "-af", "--filter", age_filter],
+            [docker, "-H", target_slot.docker_host, "image", "prune", "-af", "--filter", age_filter],
             timeout=120.0,
         )
         builder_rc, builder_out = await self._run_short_cmd(
-            [docker, "-H", self.slot.docker_host, "builder", "prune", "-af", "--filter", age_filter],
+            [docker, "-H", target_slot.docker_host, "builder", "prune", "-af", "--filter", age_filter],
             timeout=120.0,
         )
         rc = image_rc or builder_rc
         return rc, f"{image_out}{builder_out}"
 
     def _create_stats_sampler(
-        self, run_id: str, queue_seconds: float | None
+        self,
+        run_id: str,
+        queue_seconds: float | None,
+        slot: Slot | None = None,
     ) -> DockerStatsSampler:
+        target_slot = slot or self.slot
+
         def _persist_sample(m: SampledRunMetrics) -> None:
             self.db.upsert_run_resources(
                 run_id,
-                slot_id=self.slot.slot_id,
+                slot_id=target_slot.slot_id,
                 queue_seconds=queue_seconds,
                 peak_ram_bytes=m.peak_ram_bytes,
                 peak_cpu_percent=m.peak_cpu_percent,
@@ -323,19 +584,52 @@ class RunnerWorker:
             )
 
         return DockerStatsSampler(
-            self.slot.docker_host,
+            target_slot.docker_host,
             interval_seconds=self.settings.metrics_sample_interval_seconds,
             on_sample=_persist_sample,
         )
 
-    async def execute_claimed_run(self, run_row: dict[str, Any]) -> None:
+    async def execute_claimed_run(
+        self,
+        run_row: dict[str, Any],
+        slot_state: SlotState | None = None,
+        *,
+        defer_callback: bool = False,
+    ) -> None:
         run_id = run_row["id"]
+        if slot_state is None:
+            assigned_id = str(run_row.get("assigned_slot") or "slot-0")
+            if assigned_id not in self._slots_by_id:
+                raise RuntimeError(f"Unknown assigned slot: {assigned_id!r}")
+            slot_state = self._slots_by_id[assigned_id]
+        slot = slot_state.slot
+
         queue_seconds = compute_duration_seconds(
             run_row.get("created_at"), run_row.get("started_at")
         )
+        existing_rr = self.db.get_run_resources(run_id) or {}
+        req_ram_mb = (
+            int(run_row["requested_ram_mb"])
+            if run_row.get("requested_ram_mb") is not None
+            else (
+                int(existing_rr["requested_ram_mb"])
+                if existing_rr.get("requested_ram_mb") is not None
+                else self.settings.default_run_ram_mb
+            )
+        )
+        req_cpus = (
+            float(run_row["requested_cpus"])
+            if run_row.get("requested_cpus") is not None
+            else (
+                float(existing_rr["requested_cpus"])
+                if existing_rr.get("requested_cpus") is not None
+                else self.settings.default_run_cpus
+            )
+        )
+
         self.db.upsert_run_resources(
             run_id,
-            slot_id=self.slot.slot_id,
+            slot_id=slot.slot_id,
             queue_seconds=queue_seconds,
             measurement_source=MEASUREMENT_SOURCE_SAMPLED,
         )
@@ -357,12 +651,16 @@ class RunnerWorker:
             )
             self.db.upsert_run_resources(
                 run_id,
-                slot_id=self.slot.slot_id,
+                slot_id=slot.slot_id,
                 queue_seconds=queue_seconds,
                 run_seconds=run_seconds,
                 measurement_source=MEASUREMENT_SOURCE_SAMPLED,
             )
-            await self._deliver_callback(run_row.get("callback_url"), run_id, "failed")
+            self.db.release_run_reservation(run_id)
+            if defer_callback:
+                self.schedule_callback(run_row.get("callback_url"), run_id, "failed")
+            else:
+                await self._deliver_callback(run_row.get("callback_url"), run_id, "failed")
             return
 
         credential = self.secret_box.decrypt_str(repo_row.get("encrypted_credential") or "")
@@ -379,26 +677,32 @@ class RunnerWorker:
         secrets_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
         masker = SecretMasker([credential, *secrets_dict.values()])
 
-        workspace_dir = self.slot.workspace_root / f"ws-{run_id}"
-        run_tmp_dir = self.slot.temp_root / f"tmp-{run_id}"
+        workspace_dir = slot.workspace_root / f"ws-{run_id}"
+        run_tmp_dir = slot.temp_root / f"tmp-{run_id}"
         timeout_seconds = max(1, int(repo_row.get("timeout_seconds") or 1800))
         deadline = asyncio.get_running_loop().time() + timeout_seconds
 
         final_status = "failed"
         final_exit_code: int | None = 1
         final_error: str | None = None
+        cgroup_peak_ram: int | None = None
+        cgroup_cpu_seconds: float | None = None
+        cgroup_oom_killed = False
+        used_cgroup_v2 = False
+        cleanup_ok = True
+        ctl = slot.cgroup_ctl if self.settings.budgets_enabled else None
 
         try:
-            self.slot.ensure_dirs()
+            slot.ensure_dirs()
             if workspace_dir.exists():
-                shutil.rmtree(workspace_dir, ignore_errors=True)
+                self._rmtree_force(workspace_dir)
             if run_tmp_dir.exists():
-                shutil.rmtree(run_tmp_dir, ignore_errors=True)
+                self._rmtree_force(run_tmp_dir)
             workspace_dir.mkdir(parents=True, mode=0o700)
             run_tmp_dir.mkdir(parents=True, mode=0o700)
 
             # Ensure clean daemon before starting
-            await self._cleanup_slot_daemon_containers(ignore_errors=True)
+            await self._cleanup_slot_daemon_containers(slot=slot, ignore_errors=True)
 
             # Step 1: Clone & checkout exact commit
             self._append_system_step(
@@ -418,6 +722,7 @@ class RunnerWorker:
                 run_tmp_dir=run_tmp_dir,
                 masker=masker,
                 deadline=deadline,
+                slot_state=slot_state,
             )
             self.db.set_run_commit_sha(run_id, commit_sha)
             self._append_system_step(
@@ -429,7 +734,7 @@ class RunnerWorker:
                 text=f"Checked out commit {commit_sha}\n",
             )
 
-            if self._is_cancelled(run_id):
+            if self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()
 
             # Step 2: Apply overlay and/or replacement workflow
@@ -439,12 +744,17 @@ class RunnerWorker:
                 run_tmp_dir=run_tmp_dir,
             )
 
+            # Configure whole-run cgroup v2 limits inside the sidecar if enabled
+            if ctl is not None:
+                await ctl.reset()
+                await ctl.configure(ram_mb=req_ram_mb, cpus=req_cpus)
+
             # Step 3: Run nektos/act against the slot's Docker daemon while sampling sidecar stats
             sampler_stop = asyncio.Event()
             sampler_task: asyncio.Task[SampledRunMetrics] | None = None
             sampler: DockerStatsSampler | None = None
             if self.settings.metrics_sample_interval_seconds > 0:
-                sampler = self._create_stats_sampler(run_id, queue_seconds)
+                sampler = self._create_stats_sampler(run_id, queue_seconds, slot=slot)
                 sampler_task = asyncio.create_task(
                     sampler.run_until_stopped(sampler_stop),
                     name=f"act-ci-metrics-{run_id}",
@@ -460,6 +770,7 @@ class RunnerWorker:
                     workflow_arg=workflow_arg,
                     masker=masker,
                     deadline=deadline,
+                    slot_state=slot_state,
                 )
             finally:
                 sampler_stop.set()
@@ -471,14 +782,43 @@ class RunnerWorker:
                         with contextlib.suppress(asyncio.CancelledError):
                             await sampler_task
                     except asyncio.CancelledError:
-                        pass
+                        sampler_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await sampler_task
+                        raise
                 if sampler is not None:
                     sampled_metrics = sampler.metrics
+                if ctl is not None:
+                    try:
+                        cg_stats = await ctl.stats()
+                        cgroup_peak_ram = cg_stats.memory_peak_bytes
+                        cgroup_cpu_seconds = cg_stats.cpu_seconds
+                        cgroup_oom_killed = cg_stats.oom_killed
+                        used_cgroup_v2 = True
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed reading cgroup stats for %s on %s: %s",
+                            run_id,
+                            slot.slot_id,
+                            exc,
+                        )
 
-            if self._is_cancelled(run_id):
+            if self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()
 
-            if act_rc == 0:
+            if cgroup_oom_killed:
+                final_status = "failed"
+                final_exit_code = 137
+                final_error = f"Out of memory (exceeded {req_ram_mb} MB limit)"
+                self._append_system_step(
+                    run_id,
+                    step_id="lifecycle",
+                    step_name="Out of memory",
+                    status="failed",
+                    exit_code=137,
+                    text=f"Run terminated by cgroup v2 OOM killer after exceeding {req_ram_mb} MB RAM limit.\n",
+                )
+            elif act_rc == 0:
                 final_status = "passed"
                 final_exit_code = 0
             else:
@@ -542,10 +882,12 @@ class RunnerWorker:
                 text=masker.mask(f"Runner error: {exc}\n"),
             )
         finally:
-            # Always clean temporary credentials/secrets, workspace, and slot containers!
-            shutil.rmtree(run_tmp_dir, ignore_errors=True)
-            shutil.rmtree(workspace_dir, ignore_errors=True)
-            await self._cleanup_slot_daemon_containers(ignore_errors=True)
+            # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
+            self._rmtree_force(run_tmp_dir)
+            self._rmtree_force(workspace_dir)
+            cleanup_ok = await self._cleanup_and_reset_slot(
+                slot_state, strict=self.settings.budgets_enabled
+            )
 
         finished_row = self.db.finish_run(
             run_id,
@@ -562,23 +904,58 @@ class RunnerWorker:
         )
         self.db.upsert_run_resources(
             run_id,
-            slot_id=self.slot.slot_id,
+            slot_id=slot.slot_id,
             queue_seconds=queue_seconds,
             run_seconds=run_seconds,
-            peak_ram_bytes=sampled_metrics.peak_ram_bytes,
+            peak_ram_bytes=(
+                cgroup_peak_ram if used_cgroup_v2 else sampled_metrics.peak_ram_bytes
+            ),
             peak_cpu_percent=sampled_metrics.peak_cpu_percent,
-            cpu_seconds=sampled_metrics.cpu_seconds,
+            cpu_seconds=(
+                cgroup_cpu_seconds if used_cgroup_v2 else sampled_metrics.cpu_seconds
+            ),
             sample_count=sampled_metrics.sample_count,
-            measurement_source=sampled_metrics.measurement_source,
-            oom_killed=sampled_metrics.oom_killed,
-        )
-        await self._deliver_callback(
-            run_row.get("callback_url"), run_id, final_status
+            measurement_source=(
+                MEASUREMENT_SOURCE_CGROUP_V2
+                if used_cgroup_v2
+                else sampled_metrics.measurement_source
+            ),
+            oom_killed=cgroup_oom_killed or sampled_metrics.oom_killed,
         )
 
-    def _is_cancelled(self, run_id: str) -> bool:
-        if self._cancel_active_event.is_set():
+        # Hold the slot and reservation until cleanup succeeds; if cleanup failed, keep
+        # the reservation active and take the slot out of rotation until it recovers.
+        if cleanup_ok:
+            self.db.release_run_reservation(run_id)
+        else:
+            slot_state.healthy = False
+            slot_state.unhealthy_reason = (
+                f"Cleanup failed after {run_id}; holding reservation until slot recovers"
+            )
+            slot_state.stuck_run_id = run_id
+            logger.error(
+                "Cleanup failed for %s on %s; keeping reservation active and marking slot unhealthy",
+                run_id,
+                slot.slot_id,
+            )
+
+        if defer_callback:
+            self.schedule_callback(
+                run_row.get("callback_url"), run_id, final_status
+            )
+        else:
+            await self._deliver_callback(
+                run_row.get("callback_url"), run_id, final_status
+            )
+
+    def _is_cancelled(
+        self, run_id: str, slot_state: SlotState | None = None
+    ) -> bool:
+        if slot_state is not None and slot_state.cancel_event.is_set():
             return True
+        for st in self.slots:
+            if st.active_run_id == run_id and st.cancel_event.is_set():
+                return True
         fresh = self.db.get_run(run_id)
         return bool(fresh and fresh.get("cancel_requested"))
 
@@ -617,6 +994,7 @@ class RunnerWorker:
         run_tmp_dir: Path,
         masker: SecretMasker,
         deadline: float,
+        slot_state: SlotState | None = None,
     ) -> str:
         git_env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -652,7 +1030,9 @@ class RunnerWorker:
 
         git = self.settings.git_binary
 
-        await self._exec_git([git, "init", "--quiet"], workspace_dir, git_env, masker, deadline, run_id)
+        await self._exec_git(
+            [git, "init", "--quiet"], workspace_dir, git_env, masker, deadline, run_id, slot_state
+        )
         await self._exec_git(
             [git, "remote", "add", "origin", git_url],
             workspace_dir,
@@ -660,6 +1040,7 @@ class RunnerWorker:
             masker,
             deadline,
             run_id,
+            slot_state,
         )
 
         if requested_ref == "HEAD":
@@ -670,6 +1051,7 @@ class RunnerWorker:
                 masker,
                 deadline,
                 run_id,
+                slot_state,
             )
             await self._exec_git(
                 [git, "checkout", "--detach", "FETCH_HEAD"],
@@ -678,6 +1060,7 @@ class RunnerWorker:
                 masker,
                 deadline,
                 run_id,
+                slot_state,
             )
         else:
             # For local directory paths (e.g. fixture repos), full fetch ensures non-tip
@@ -692,6 +1075,7 @@ class RunnerWorker:
                     git_env,
                     deadline,
                     run_id,
+                    slot_state,
                 )
             if rc == 0:
                 await self._exec_git(
@@ -701,6 +1085,7 @@ class RunnerWorker:
                     masker,
                     deadline,
                     run_id,
+                    slot_state,
                 )
             else:
                 await self._exec_git(
@@ -710,6 +1095,7 @@ class RunnerWorker:
                     masker,
                     deadline,
                     run_id,
+                    slot_state,
                 )
                 # Try requested_ref directly (commit SHA or tag) or origin/<branch>
                 rc_co, out_co = await self._exec_git_allow_fail(
@@ -718,6 +1104,7 @@ class RunnerWorker:
                     git_env,
                     deadline,
                     run_id,
+                    slot_state,
                 )
                 if rc_co != 0:
                     rc_br, out_br = await self._exec_git_allow_fail(
@@ -726,6 +1113,7 @@ class RunnerWorker:
                         git_env,
                         deadline,
                         run_id,
+                        slot_state,
                     )
                     if rc_br != 0:
                         # Last resort: direct fetch of exact SHA with allowanysha1
@@ -735,6 +1123,7 @@ class RunnerWorker:
                             git_env,
                             deadline,
                             run_id,
+                            slot_state,
                         )
                         if rc_sha == 0:
                             await self._exec_git(
@@ -744,6 +1133,7 @@ class RunnerWorker:
                                 masker,
                                 deadline,
                                 run_id,
+                                slot_state,
                             )
                         else:
                             raise _CloneFailed(
@@ -760,6 +1150,7 @@ class RunnerWorker:
             masker,
             deadline,
             run_id,
+            slot_state,
         )
         commit_sha = sha_out.strip()
         # Attach a local branch so nektos/act can always resolve GITHUB_REF (even when
@@ -777,6 +1168,7 @@ class RunnerWorker:
             masker,
             deadline,
             run_id,
+            slot_state,
         )
         # Wipe credentials from run_tmp_dir immediately after git clone completes!
         for p in run_tmp_dir.iterdir():
@@ -791,11 +1183,12 @@ class RunnerWorker:
         env: dict[str, str],
         deadline: float,
         run_id: str,
+        slot_state: SlotState | None = None,
     ) -> tuple[int, str]:
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
             raise _RunTimedOut()
-        if self._is_cancelled(run_id):
+        if self._is_cancelled(run_id, slot_state):
             raise _RunCancelled()
 
         proc = await asyncio.create_subprocess_exec(
@@ -806,14 +1199,38 @@ class RunnerWorker:
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
         )
+        comm_task = asyncio.create_task(proc.communicate())
         try:
-            stdout_bytes, _ = await asyncio.wait_for(
-                proc.communicate(), timeout=remaining
-            )
+            while not comm_task.done():
+                if self._is_cancelled(run_id, slot_state):
+                    await self._terminate_process_group(proc)
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(comm_task, timeout=1.0)
+                    raise _RunCancelled()
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    await self._terminate_process_group(proc)
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(comm_task, timeout=1.0)
+                    raise _RunTimedOut()
+                slice_s = min(0.25, remaining)
+                done, _ = await asyncio.wait({comm_task}, timeout=slice_s)
+                if done:
+                    break
+            stdout_bytes, _ = await comm_task
             return int(proc.returncode or 0), stdout_bytes.decode("utf-8", errors="replace")
-        except asyncio.TimeoutError:
+        except asyncio.CancelledError:
             await self._terminate_process_group(proc)
-            raise _RunTimedOut()
+            if not comm_task.done():
+                comm_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await comm_task
+            raise
+        finally:
+            if not comm_task.done():
+                comm_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await comm_task
 
     async def _exec_git(
         self,
@@ -823,8 +1240,11 @@ class RunnerWorker:
         masker: SecretMasker,
         deadline: float,
         run_id: str,
+        slot_state: SlotState | None = None,
     ) -> str:
-        rc, out = await self._exec_git_allow_fail(cmd, cwd, env, deadline, run_id)
+        rc, out = await self._exec_git_allow_fail(
+            cmd, cwd, env, deadline, run_id, slot_state
+        )
         if rc != 0:
             raise _CloneFailed(rc, masker.mask(out.strip() or f"git exited with {rc}"))
         return out
@@ -929,9 +1349,12 @@ class RunnerWorker:
         allow_dind: bool = False,
         artifact_dir: Path | None = None,
         artifact_addr: str | None = None,
+        artifact_port: int | None = None,
+        slot: Slot | None = None,
     ) -> list[str]:
         """Build nektos/act v0.2.98 invocation using verified flags only (copy mode, JSON output)."""
-        daemon_sock = self.slot.docker_host if allow_dind else "-"
+        target_slot = slot or self.slot
+        daemon_sock = target_slot.docker_host if allow_dind else "-"
         cmd: list[str] = [self.settings.act_binary]
         if event_name:
             cmd.append(event_name)
@@ -946,7 +1369,7 @@ class RunnerWorker:
                 str(max(1, self.settings.concurrent_jobs)),
                 "--no-cache-server",
                 "--action-cache-path",
-                str(self.slot.cache_dir / "actions"),
+                str(target_slot.cache_dir / "actions"),
                 "--container-daemon-socket",
                 daemon_sock,
                 "--secret-file",
@@ -964,6 +1387,8 @@ class RunnerWorker:
             cmd.extend(["--artifact-server-path", str(artifact_dir)])
             if artifact_addr:
                 cmd.extend(["--artifact-server-addr", artifact_addr])
+            port = artifact_port if artifact_port is not None else (34567 + target_slot.slot_index)
+            cmd.extend(["--artifact-server-port", str(port)])
         for label in ACT_PLATFORM_LABELS:
             cmd.extend(["-P", f"{label}={default_image}"])
         if workflow_arg:
@@ -982,7 +1407,10 @@ class RunnerWorker:
         workflow_arg: str | None,
         masker: SecretMasker,
         deadline: float,
+        slot_state: SlotState | None = None,
     ) -> int:
+        target_state = slot_state or self.slots[0]
+        target_slot = target_state.slot
         secret_file = run_tmp_dir / "act.secrets"
         lines = [
             f"{k}={_escape_secret_file_value(v)}"
@@ -1016,6 +1444,7 @@ class RunnerWorker:
             allow_dind=allow_dind,
             artifact_dir=artifact_dir,
             artifact_addr=artifact_addr,
+            slot=target_slot,
         )
 
         act_home = run_tmp_dir / "act-home"
@@ -1023,9 +1452,9 @@ class RunnerWorker:
         env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": str(act_home),
-            "XDG_CACHE_HOME": str(self.slot.cache_dir),
+            "XDG_CACHE_HOME": str(target_slot.cache_dir),
             "XDG_CONFIG_HOME": str(act_home / ".config"),
-            "DOCKER_HOST": self.slot.docker_host,
+            "DOCKER_HOST": target_slot.docker_host,
             "LC_ALL": "C.UTF-8",
         }
         if not allow_dind:
@@ -1181,7 +1610,7 @@ class RunnerWorker:
 
         try:
             while proc.returncode is None:
-                if self._is_cancelled(run_id):
+                if self._is_cancelled(run_id, target_state):
                     cancelled = True
                     break
                 remaining = deadline - asyncio.get_running_loop().time()
@@ -1196,7 +1625,12 @@ class RunnerWorker:
 
             if cancelled or timed_out:
                 await self._terminate_process_group(proc)
-                await self._cleanup_slot_daemon_containers(ignore_errors=True)
+                if target_slot.cgroup_ctl is not None and self.settings.budgets_enabled:
+                    with contextlib.suppress(CgroupCtlError):
+                        await target_slot.cgroup_ctl.kill()
+                await self._cleanup_slot_daemon_containers(
+                    slot=target_slot, ignore_errors=True
+                )
         finally:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(reader_task, timeout=3.0)
@@ -1240,34 +1674,52 @@ class RunnerWorker:
         with contextlib.suppress(Exception):
             await asyncio.wait_for(proc.wait(), timeout=2.0)
 
-    async def _cleanup_slot_daemon_containers(self, *, ignore_errors: bool = True) -> None:
-        """Stop & remove ALL containers, custom networks, and anonymous volumes on the dedicated slot daemon."""
+    async def _cleanup_slot_daemon_containers(
+        self,
+        slot: Slot | None = None,
+        *,
+        ignore_errors: bool = True,
+    ) -> bool:
+        """Stop & remove ALL containers, custom networks, and anonymous volumes on one slot daemon."""
+        target_slot = slot or self.slot
         docker = self.settings.docker_binary
         if not shutil.which(docker):
-            return
+            return True
         rc, out = await self._run_short_cmd(
-            [docker, "-H", self.slot.docker_host, "ps", "-aq"],
+            [docker, "-H", target_slot.docker_host, "ps", "-aq"],
             timeout=15.0,
         )
-        if rc == 0 and out.strip():
+        if rc != 0:
+            return ignore_errors
+        if out.strip():
             container_ids = [cid.strip() for cid in out.splitlines() if cid.strip()]
             if container_ids:
-                await self._run_short_cmd(
-                    [docker, "-H", self.slot.docker_host, "rm", "-f", "-v", *container_ids],
+                rm_rc, _ = await self._run_short_cmd(
+                    [docker, "-H", target_slot.docker_host, "rm", "-f", "-v", *container_ids],
                     timeout=30.0,
                 )
+                if rm_rc != 0 and not ignore_errors:
+                    return False
+                verify_rc, verify_out = await self._run_short_cmd(
+                    [docker, "-H", target_slot.docker_host, "ps", "-aq"],
+                    timeout=15.0,
+                )
+                if (verify_rc != 0 or verify_out.strip()) and not ignore_errors:
+                    return False
         await self._run_short_cmd(
-            [docker, "-H", self.slot.docker_host, "network", "prune", "-f"],
+            [docker, "-H", target_slot.docker_host, "network", "prune", "-f"],
             timeout=15.0,
         )
         await self._run_short_cmd(
-            [docker, "-H", self.slot.docker_host, "volume", "prune", "-f"],
+            [docker, "-H", target_slot.docker_host, "volume", "prune", "-f"],
             timeout=15.0,
         )
+        return True
 
     async def _run_short_cmd(
         self, cmd: list[str], *, timeout: float = 15.0
     ) -> tuple[int, str]:
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -1276,23 +1728,51 @@ class RunnerWorker:
             )
             stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             return int(proc.returncode or 0), stdout_bytes.decode("utf-8", errors="replace")
+        except asyncio.CancelledError:
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+            raise
+        except asyncio.TimeoutError:
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+            return 1, f"Command timed out after {timeout:.1f}s"
         except Exception as exc:
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
             return 1, str(exc)
 
     @staticmethod
-    def _clear_directory_children(root: Path) -> None:
+    def _rmtree_force(path: Path) -> None:
+        if not path.exists() and not path.is_symlink():
+            return
+        if path.is_symlink() or not path.is_dir():
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            return
+        for dirpath, _, filenames in os.walk(path):
+            with contextlib.suppress(OSError):
+                os.chmod(dirpath, stat.S_IRWXU)
+            for fn in filenames:
+                with contextlib.suppress(OSError):
+                    os.chmod(os.path.join(dirpath, fn), stat.S_IRWXU)
+        shutil.rmtree(path, ignore_errors=True)
+
+    @classmethod
+    def _clear_directory_children(cls, root: Path) -> None:
         if not root.exists():
             return
         for child in root.iterdir():
             if child.is_dir() and not child.is_symlink():
-                # Ensure read-only git packfiles can be deleted
-                for dirpath, _, filenames in os.walk(child):
-                    with contextlib.suppress(OSError):
-                        os.chmod(dirpath, stat.S_IRWXU)
-                    for fn in filenames:
-                        with contextlib.suppress(OSError):
-                            os.chmod(os.path.join(dirpath, fn), stat.S_IRWXU)
-                shutil.rmtree(child, ignore_errors=True)
+                cls._rmtree_force(child)
             else:
                 child.unlink(missing_ok=True)
 
@@ -1325,6 +1805,11 @@ class RunnerWorker:
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 resp = await client.post(callback_url, json=payload)
                 self.db.set_callback_status(run_id, f"http_{resp.status_code}")
+        except asyncio.CancelledError:
+            # Release claim so a restarted worker can retry delivery instead of leaving 'sending' stuck.
+            with contextlib.suppress(Exception):
+                self.db.set_callback_status(run_id, None)
+            raise
         except Exception as exc:
             logger.warning("Callback delivery failed for %s: %s", run_id, exc)
             self.db.set_callback_status(run_id, "delivery_failed")

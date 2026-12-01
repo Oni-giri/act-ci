@@ -207,8 +207,8 @@ def test_runner_records_timing_and_sampled_metrics_in_api_and_ui(
 
     orig_factory = worker._create_stats_sampler
 
-    def mock_create_sampler(run_id: str, queue_seconds: float | None):
-        s = orig_factory(run_id, queue_seconds)
+    def mock_create_sampler(run_id: str, queue_seconds: float | None, slot=None):
+        s = orig_factory(run_id, queue_seconds, slot=slot)
         s._client_factory = lambda: httpx.AsyncClient(
             transport=httpx.MockTransport(fake_handler),
             base_url="http://docker",

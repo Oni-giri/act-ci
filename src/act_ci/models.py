@@ -75,6 +75,19 @@ class TriggerRunRequest(BaseModel):
             "already performed."
         ),
     )
+    ram_mb: int | None = Field(
+        default=None,
+        ge=64,
+        le=1048576,
+        description="Optional RAM limit in MiB for this run (up to the server's run RAM budget).",
+    )
+    cpus: float | None = Field(
+        default=None,
+        gt=0,
+        le=256,
+        allow_inf_nan=False,
+        description="Optional CPU core limit for this run (up to the server's CPU budget).",
+    )
 
 
 class RegisterRepoRequest(BaseModel):
@@ -109,21 +122,27 @@ class RepoPublicView(BaseModel):
     default_image: str
     timeout_seconds: int
     allow_dind: bool = False
+    default_ram_mb: int | None = None
+    default_cpus: float | None = Field(default=None, allow_inf_nan=False)
     created_at: str
     updated_at: str
 
 
 class RunResourceMetricsView(BaseModel):
     slot_id: str | None = None
-    queue_seconds: float | None = None
-    run_seconds: float | None = None
+    queue_seconds: float | None = Field(default=None, allow_inf_nan=False)
+    run_seconds: float | None = Field(default=None, allow_inf_nan=False)
     peak_ram_bytes: int | None = None
-    peak_cpu_percent: float | None = None
-    cpu_seconds: float | None = None
+    peak_cpu_percent: float | None = Field(default=None, allow_inf_nan=False)
+    cpu_seconds: float | None = Field(default=None, allow_inf_nan=False)
     sample_count: int = 0
     measurement_source: str = "sampled_docker_stats"
     sampled: bool = True
     oom_killed: bool = False
+    requested_ram_mb: int | None = None
+    requested_cpus: float | None = Field(default=None, allow_inf_nan=False)
+    ram_limit_source: str | None = None
+    cpu_limit_source: str | None = None
 
 
 class RunPublicView(BaseModel):
@@ -140,6 +159,7 @@ class RunPublicView(BaseModel):
     status: str
     exit_code: int | None
     error_message: str | None = None
+    wait_reason: str | None = None
     created_at: str
     started_at: str | None
     finished_at: str | None

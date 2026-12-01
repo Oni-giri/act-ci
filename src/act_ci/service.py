@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import posixpath
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import urlparse
+
+_UNSET: Any = object()
 
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci.db import (
@@ -169,6 +172,8 @@ class CiService:
         on_run_enqueued: Callable[[], None] | None = None,
         on_run_cancel_requested: Callable[[str], None] | None = None,
         on_run_cancelled_immediately: Callable[[str | None, str, str], None] | None = None,
+        get_healthy_slots: Callable[[], list[str]] | None = None,
+        get_live_available_ram_mb: Callable[[], int | None] | None = None,
     ) -> None:
         self.db = db
         self.secret_box = secret_box
@@ -176,6 +181,8 @@ class CiService:
         self.on_run_enqueued = on_run_enqueued
         self.on_run_cancel_requested = on_run_cancel_requested
         self.on_run_cancelled_immediately = on_run_cancelled_immediately
+        self.get_healthy_slots = get_healthy_slots
+        self.get_live_available_ram_mb = get_live_available_ram_mb
 
     # ---- Authentication & Audit ----
 
@@ -367,6 +374,51 @@ class CiService:
             "git_url must be an https://, ssh://, or git@ repository URL"
         )
 
+    @staticmethod
+    def _validate_optional_resource_limits(
+        ram_mb: Any, cpus: Any
+    ) -> tuple[int | None, float | None]:
+        clean_ram: int | None = None
+        if ram_mb is not None:
+            if isinstance(ram_mb, (bool, float)):
+                raise ValidationApiError("ram_mb must be an integer between 64 and 1048576")
+            try:
+                clean_ram = int(ram_mb)
+            except (ValueError, TypeError, OverflowError) as exc:
+                raise ValidationApiError(
+                    "ram_mb must be an integer between 64 and 1048576"
+                ) from exc
+            if clean_ram < 64 or clean_ram > 1048576:
+                raise ValidationApiError("ram_mb must be between 64 and 1048576")
+        clean_cpus: float | None = None
+        if cpus is not None:
+            if isinstance(cpus, bool):
+                raise ValidationApiError("cpus must be a finite number between 0 (exclusive) and 256")
+            try:
+                clean_cpus = float(cpus)
+            except (ValueError, TypeError) as exc:
+                raise ValidationApiError(
+                    "cpus must be a finite number between 0 (exclusive) and 256"
+                ) from exc
+            if not math.isfinite(clean_cpus) or clean_cpus <= 0 or clean_cpus > 256:
+                raise ValidationApiError("cpus must be a finite number between 0 (exclusive) and 256")
+        return clean_ram, clean_cpus
+
+    def _validate_against_server_budget(
+        self, ram_mb: int | None, cpus: float | None
+    ) -> None:
+        if not self.settings.budgets_enabled:
+            return
+        assert self.settings.ram_budget_mb is not None and self.settings.cpu_budget is not None
+        if ram_mb is not None and ram_mb > self.settings.ram_budget_mb:
+            raise ValidationApiError(
+                f"Requested RAM ({ram_mb} MB) exceeds server run budget ({self.settings.ram_budget_mb} MB)"
+            )
+        if cpus is not None and cpus > self.settings.cpu_budget + 1e-9:
+            raise ValidationApiError(
+                f"Requested CPUs ({cpus:g}) exceeds server CPU budget ({self.settings.cpu_budget:g})"
+            )
+
     def create_repo_admin(
         self,
         *,
@@ -377,6 +429,8 @@ class CiService:
         default_image: str = DEFAULT_RUNNER_IMAGE,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         allow_dind: bool = False,
+        default_ram_mb: int | None = None,
+        default_cpus: float | None = None,
         secrets_dict: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         clean_name = name.strip()
@@ -392,6 +446,10 @@ class CiService:
         clean_image = default_image.strip() or self.settings.default_runner_image
         if timeout_seconds < 1 or timeout_seconds > 86400:
             raise ValidationApiError("timeout_seconds must be between 1 and 86400")
+        clean_ram, clean_cpus = self._validate_optional_resource_limits(
+            default_ram_mb, default_cpus
+        )
+        self._validate_against_server_budget(clean_ram, clean_cpus)
 
         enc_cred = ""
         if credential_type in ("token", "deploy_key"):
@@ -417,6 +475,8 @@ class CiService:
             encrypted_secrets=enc_secrets,
             secret_keys_json=secret_keys_json,
             allow_dind=effective_dind,
+            default_ram_mb=clean_ram,
+            default_cpus=clean_cpus,
         )
 
     def update_repo_admin(
@@ -431,6 +491,9 @@ class CiService:
         default_image: str = DEFAULT_RUNNER_IMAGE,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         allow_dind: bool | None = None,
+        default_ram_mb: Any = _UNSET,
+        default_cpus: Any = _UNSET,
+        keep_existing_resource_limits: bool = True,
         secrets_updates: dict[str, str] | None = None,
         replace_secrets: bool = False,
         remove_secret_keys: list[str] | None = None,
@@ -454,6 +517,17 @@ class CiService:
         clean_image = default_image.strip() or self.settings.default_runner_image
         if timeout_seconds < 1 or timeout_seconds > 86400:
             raise ValidationApiError("timeout_seconds must be between 1 and 86400")
+
+        if default_ram_mb is _UNSET:
+            eff_ram = existing.get("default_ram_mb") if keep_existing_resource_limits else None
+        else:
+            eff_ram = default_ram_mb
+        if default_cpus is _UNSET:
+            eff_cpus = existing.get("default_cpus") if keep_existing_resource_limits else None
+        else:
+            eff_cpus = default_cpus
+        clean_ram, clean_cpus = self._validate_optional_resource_limits(eff_ram, eff_cpus)
+        self._validate_against_server_budget(clean_ram, clean_cpus)
 
         if credential_type in ("none", "global"):
             enc_cred = ""
@@ -496,10 +570,39 @@ class CiService:
             encrypted_secrets=enc_secrets,
             secret_keys_json=secret_keys_json,
             allow_dind=effective_dind,
+            default_ram_mb=clean_ram,
+            default_cpus=clean_cpus,
         )
         if not updated:
             raise NotFoundError(f"Repository id={repo_id} not found")
         return updated
+
+    def set_workflow_resource_limit_admin(
+        self,
+        repo_id: int,
+        workflow_path: str,
+        *,
+        ram_mb: int | None = None,
+        cpus: float | None = None,
+    ) -> dict[str, Any]:
+        if not self.db.get_repo_by_id(repo_id):
+            raise NotFoundError(f"Repository id={repo_id} not found")
+        norm_wf = validate_relative_workspace_path(workflow_path)
+        clean_ram, clean_cpus = self._validate_optional_resource_limits(ram_mb, cpus)
+        if clean_ram is None and clean_cpus is None:
+            raise ValidationApiError(
+                "At least one of ram_mb or cpus must be provided for a workflow resource limit"
+            )
+        self._validate_against_server_budget(clean_ram, clean_cpus)
+        return self.db.set_workflow_resource_limit(
+            repo_id, norm_wf, ram_mb=clean_ram, cpus=clean_cpus
+        )
+
+    def delete_workflow_resource_limit_admin(
+        self, repo_id: int, workflow_path: str
+    ) -> bool:
+        norm_wf = validate_relative_workspace_path(workflow_path)
+        return self.db.delete_workflow_resource_limit(repo_id, norm_wf)
 
     def delete_repo_admin(self, repo_id: int) -> bool:
         return self.db.delete_repo(repo_id)
@@ -565,6 +668,8 @@ class CiService:
             default_image=row["default_image"],
             timeout_seconds=row["timeout_seconds"],
             allow_dind=bool(self.settings.allow_dind_jobs and row.get("allow_dind")),
+            default_ram_mb=row.get("default_ram_mb"),
+            default_cpus=row.get("default_cpus"),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -708,6 +813,75 @@ class CiService:
         self._audit(principal, "repos.list", "ok")
         return [self._serialize_repo_public(r) for r in rows]
 
+    def _resolve_run_limits(
+        self,
+        *,
+        repo_row: dict[str, Any],
+        workflow_path: str | None,
+        req_ram_mb: int | None,
+        req_cpus: float | None,
+    ) -> tuple[int | None, str | None, float | None, str | None]:
+        """Resolve (ram_mb, ram_source, cpus, cpu_source) with precedence request -> workflow -> repo -> default."""
+        clean_req_ram, clean_req_cpus = self._validate_optional_resource_limits(
+            req_ram_mb, req_cpus
+        )
+        wf_row = (
+            self.db.get_workflow_resource_limit(repo_row["id"], workflow_path)
+            if workflow_path
+            else None
+        )
+
+        ram_mb: int | None = None
+        ram_src: str | None = None
+        if clean_req_ram is not None:
+            ram_mb, ram_src = clean_req_ram, "request"
+        elif wf_row and wf_row.get("ram_mb") is not None:
+            ram_mb, ram_src = int(wf_row["ram_mb"]), "workflow"
+        elif repo_row.get("default_ram_mb") is not None:
+            ram_mb, ram_src = int(repo_row["default_ram_mb"]), "repo"
+        elif self.settings.budgets_enabled:
+            ram_mb, ram_src = int(self.settings.default_run_ram_mb), "default"
+
+        cpus: float | None = None
+        cpu_src: str | None = None
+        if clean_req_cpus is not None:
+            cpus, cpu_src = clean_req_cpus, "request"
+        elif wf_row and wf_row.get("cpus") is not None:
+            cpus, cpu_src = float(wf_row["cpus"]), "workflow"
+        elif repo_row.get("default_cpus") is not None:
+            cpus, cpu_src = float(repo_row["default_cpus"]), "repo"
+        elif self.settings.budgets_enabled:
+            cpus, cpu_src = float(self.settings.default_run_cpus), "default"
+
+        self._validate_against_server_budget(ram_mb, cpus)
+
+        return ram_mb, ram_src, cpus, cpu_src
+
+    def _queued_wait_reasons(self, principal: Principal | None = None) -> dict[str, str]:
+        if self.get_healthy_slots is not None:
+            healthy_slots = self.get_healthy_slots()
+        else:
+            healthy_slots = [
+                f"slot-{i}" for i in range(len(self.settings.effective_docker_hosts()))
+            ]
+        live_ram = (
+            self.get_live_available_ram_mb()
+            if self.get_live_available_ram_mb is not None
+            else None
+        )
+        redact_private = principal is not None and principal.role not in ("admin", "operator")
+        return self.db.explain_queued_runs(
+            healthy_slots=healthy_slots,
+            ram_budget_mb=self.settings.ram_budget_mb,
+            cpu_budget=self.settings.cpu_budget,
+            default_run_ram_mb=self.settings.default_run_ram_mb,
+            default_run_cpus=self.settings.default_run_cpus,
+            max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
+            live_available_ram_mb=live_ram,
+            allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
+            redact_private_blockers=redact_private,
+        )
+
     def trigger_run(
         self,
         principal: Principal,
@@ -796,6 +970,14 @@ class CiService:
                 run_group = grp
             if req.cancel_outdated and not run_group:
                 raise ValidationApiError("cancel_outdated requires a non-empty group")
+            resolved_ram_mb, ram_limit_source, resolved_cpus, cpu_limit_source = (
+                self._resolve_run_limits(
+                    repo_row=repo_row,
+                    workflow_path=None if replacement_wf else workflow_path,
+                    req_ram_mb=req.ram_mb,
+                    req_cpus=req.cpus,
+                )
+            )
         except ValidationApiError as exc:
             self._audit(
                 principal,
@@ -817,6 +999,9 @@ class CiService:
             else ""
         )
 
+        effective_allow_dind = bool(
+            self.settings.allow_dind_jobs and repo_row.get("allow_dind")
+        )
         run_row, replaced_runs = self.db.create_run_and_cancel_outdated(
             repo_id=repo_row["id"],
             repo_name=repo_row["name"],
@@ -831,6 +1016,11 @@ class CiService:
             triggered_by=principal.token_name,
             run_group=run_group,
             cancel_outdated=bool(req.cancel_outdated),
+            requested_ram_mb=resolved_ram_mb,
+            requested_cpus=resolved_cpus,
+            ram_limit_source=ram_limit_source,
+            cpu_limit_source=cpu_limit_source,
+            allow_dind=effective_allow_dind,
         )
 
         self._audit(
@@ -864,7 +1054,15 @@ class CiService:
             self.on_run_enqueued()
 
         masker = self.build_masker_for_repo(repo_row)
-        return self._serialize_run(run_row, principal, masker)
+        resources_row = self.db.get_run_resources(run_row["id"])
+        wait_reasons = self._queued_wait_reasons(principal)
+        return self._serialize_run(
+            run_row,
+            principal,
+            masker,
+            resources_row,
+            wait_reason=wait_reasons.get(run_row["id"]),
+        )
 
     def _serialize_run(
         self,
@@ -872,9 +1070,11 @@ class CiService:
         principal: Principal,
         masker: SecretMasker,
         resources_row: dict[str, Any] | None = None,
+        wait_reason: str | None = None,
     ) -> RunPublicView:
         is_private = bool(row["is_private"])
         can_inspect_private = principal.role in ("admin", "operator")
+        redact_private = is_private and not can_inspect_private
 
         overlay_files: list[str] | None = None
         has_overlay: bool | None = bool(row["has_overlay"])
@@ -886,16 +1086,23 @@ class CiService:
             masker.mask(row["run_group"]) if row.get("run_group") else None
         )
         replaced_by_shown: str | None = row.get("replaced_by_run_id")
+        wait_reason_shown: str | None = (
+            masker.mask(wait_reason)
+            if (wait_reason and row["status"] == "queued")
+            else None
+        )
 
-        if is_private and not can_inspect_private:
-            # Viewers get status & basic run coordinates ONLY; no private overlay/error details
+        if redact_private:
+            # Viewers get status & basic run coordinates ONLY; no private overlay/error/resource details
             has_overlay = None
             has_replacement_wf = None
             overlay_files = None
             error_msg = None
             workflow_shown = None
             triggered_by_shown = None
+            group_shown = None
             replaced_by_shown = None
+            wait_reason_shown = None
         elif can_inspect_private and row["encrypted_payload"]:
             try:
                 payload = json.loads(self.secret_box.decrypt_str(row["encrypted_payload"]))
@@ -914,7 +1121,7 @@ class CiService:
         duration_secs = compute_duration_seconds(row["started_at"], row["finished_at"])
 
         resources_view: RunResourceMetricsView | None = None
-        if resources_row is not None:
+        if resources_row is not None and not redact_private:
             source = str(resources_row.get("measurement_source") or "sampled_docker_stats")
             resources_view = RunResourceMetricsView(
                 slot_id=resources_row.get("slot_id"),
@@ -931,6 +1138,10 @@ class CiService:
                 measurement_source=source,
                 sampled=source.startswith("sampled"),
                 oom_killed=bool(resources_row.get("oom_killed")),
+                requested_ram_mb=resources_row.get("requested_ram_mb"),
+                requested_cpus=resources_row.get("requested_cpus"),
+                ram_limit_source=resources_row.get("ram_limit_source"),
+                cpu_limit_source=resources_row.get("cpu_limit_source"),
             )
 
         return RunPublicView(
@@ -947,6 +1158,7 @@ class CiService:
             status=row["status"],
             exit_code=row["exit_code"],
             error_message=error_msg,
+            wait_reason=wait_reason_shown,
             created_at=row["created_at"],
             started_at=row["started_at"],
             finished_at=row["finished_at"],
@@ -989,10 +1201,21 @@ class CiService:
             limit=limit,
         )
         resources_map = self.db.get_run_resources_map([r["id"] for r in rows])
+        wait_reasons = (
+            self._queued_wait_reasons(principal)
+            if any(r["status"] == "queued" for r in rows)
+            else {}
+        )
         masker = self.build_global_masker()
         self._audit(principal, "runs.list", "ok", repo_name=clean_repo)
         return [
-            self._serialize_run(r, principal, masker, resources_map.get(r["id"]))
+            self._serialize_run(
+                r,
+                principal,
+                masker,
+                resources_map.get(r["id"]),
+                wait_reason=wait_reasons.get(r["id"]),
+            )
             for r in rows
         ]
 
@@ -1011,6 +1234,11 @@ class CiService:
         repo_row = self.db.get_repo_by_id(row["repo_id"])
         masker = self.build_masker_for_repo(repo_row)
         resources_row = self.db.get_run_resources(row["id"])
+        wait_reason = (
+            self._queued_wait_reasons(principal).get(row["id"])
+            if row["status"] == "queued"
+            else None
+        )
         self._audit(
             principal,
             "runs.get",
@@ -1018,7 +1246,9 @@ class CiService:
             repo_name=row["repo_name"],
             run_id=row["id"],
         )
-        return self._serialize_run(row, principal, masker, resources_row)
+        return self._serialize_run(
+            row, principal, masker, resources_row, wait_reason=wait_reason
+        )
 
     def get_run_logs(self, principal: Principal, run_id: str) -> RunLogsResponse:
         self._require_role(

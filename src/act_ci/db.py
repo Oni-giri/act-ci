@@ -8,7 +8,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 VALID_ROLES = ("operator", "viewer")
 VALID_CREDENTIAL_TYPES = ("global", "none", "token", "deploy_key")
@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS repos (
     default_image TEXT NOT NULL,
     timeout_seconds INTEGER NOT NULL DEFAULT 1800 CHECK (timeout_seconds >= 1),
     allow_dind INTEGER NOT NULL DEFAULT 0 CHECK (allow_dind IN (0, 1)),
+    default_ram_mb INTEGER,
+    default_cpus REAL,
     encrypted_secrets TEXT NOT NULL DEFAULT '',
     secret_keys_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
@@ -128,6 +130,15 @@ CREATE TABLE IF NOT EXISTS run_log_sizes (
     log_bytes INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS workflow_resource_limits (
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    workflow_path TEXT NOT NULL,
+    ram_mb INTEGER,
+    cpus REAL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo_id, workflow_path)
+);
+
 CREATE TABLE IF NOT EXISTS run_resources (
     run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
     slot_id TEXT,
@@ -139,6 +150,12 @@ CREATE TABLE IF NOT EXISTS run_resources (
     sample_count INTEGER NOT NULL DEFAULT 0,
     measurement_source TEXT NOT NULL DEFAULT 'sampled_docker_stats',
     oom_killed INTEGER NOT NULL DEFAULT 0 CHECK (oom_killed IN (0, 1)),
+    requested_ram_mb INTEGER,
+    requested_cpus REAL,
+    ram_limit_source TEXT,
+    cpu_limit_source TEXT,
+    reservation_active INTEGER NOT NULL DEFAULT 0 CHECK (reservation_active IN (0, 1)),
+    allow_dind INTEGER NOT NULL DEFAULT 0 CHECK (allow_dind IN (0, 1)),
     updated_at TEXT NOT NULL
 );
 
@@ -428,6 +445,83 @@ class Database:
                     except Exception:
                         conn.execute("ROLLBACK;")
                         raise
+
+                # Migration 7: resource-aware scheduler columns & workflow_resource_limits
+                cur7 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 7"
+                ).fetchone()
+                if not cur7:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        repo_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(repos)").fetchall()
+                        }
+                        if "default_ram_mb" not in repo_cols:
+                            conn.execute("ALTER TABLE repos ADD COLUMN default_ram_mb INTEGER")
+                        if "default_cpus" not in repo_cols:
+                            conn.execute("ALTER TABLE repos ADD COLUMN default_cpus REAL")
+
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS workflow_resource_limits (
+                                repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+                                workflow_path TEXT NOT NULL,
+                                ram_mb INTEGER,
+                                cpus REAL,
+                                updated_at TEXT NOT NULL,
+                                PRIMARY KEY (repo_id, workflow_path)
+                            )
+                            """
+                        )
+
+                        rr_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(run_resources)").fetchall()
+                        }
+                        if "requested_ram_mb" not in rr_cols:
+                            conn.execute(
+                                "ALTER TABLE run_resources ADD COLUMN requested_ram_mb INTEGER"
+                            )
+                        if "requested_cpus" not in rr_cols:
+                            conn.execute(
+                                "ALTER TABLE run_resources ADD COLUMN requested_cpus REAL"
+                            )
+                        if "ram_limit_source" not in rr_cols:
+                            conn.execute(
+                                "ALTER TABLE run_resources ADD COLUMN ram_limit_source TEXT"
+                            )
+                        if "cpu_limit_source" not in rr_cols:
+                            conn.execute(
+                                "ALTER TABLE run_resources ADD COLUMN cpu_limit_source TEXT"
+                            )
+                        if "reservation_active" not in rr_cols:
+                            conn.execute(
+                                "ALTER TABLE run_resources ADD COLUMN reservation_active "
+                                "INTEGER NOT NULL DEFAULT 0 CHECK (reservation_active IN (0, 1))"
+                            )
+                        if "allow_dind" not in rr_cols:
+                            conn.execute(
+                                "ALTER TABLE run_resources ADD COLUMN allow_dind "
+                                "INTEGER NOT NULL DEFAULT 0 CHECK (allow_dind IN (0, 1))"
+                            )
+                        conn.execute(
+                            "CREATE INDEX IF NOT EXISTS idx_run_resources_reservation "
+                            "ON run_resources(reservation_active, slot_id)"
+                        )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+                else:
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_run_resources_reservation "
+                        "ON run_resources(reservation_active, slot_id)"
+                    )
             finally:
                 conn.close()
 
@@ -604,6 +698,8 @@ class Database:
         encrypted_secrets: str,
         secret_keys_json: str,
         allow_dind: bool = False,
+        default_ram_mb: int | None = None,
+        default_cpus: float | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
@@ -611,9 +707,11 @@ class Database:
                 """
                 INSERT INTO repos (
                     name, git_url, credential_type, encrypted_credential,
-                    default_image, timeout_seconds, allow_dind, encrypted_secrets, secret_keys_json,
+                    default_image, timeout_seconds, allow_dind,
+                    default_ram_mb, default_cpus,
+                    encrypted_secrets, secret_keys_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     name,
@@ -623,6 +721,8 @@ class Database:
                     default_image,
                     timeout_seconds,
                     1 if allow_dind else 0,
+                    default_ram_mb,
+                    default_cpus,
                     encrypted_secrets,
                     secret_keys_json,
                     now,
@@ -647,6 +747,8 @@ class Database:
         encrypted_secrets: str,
         secret_keys_json: str,
         allow_dind: bool = False,
+        default_ram_mb: int | None = None,
+        default_cpus: float | None = None,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
@@ -660,6 +762,8 @@ class Database:
                     default_image = ?,
                     timeout_seconds = ?,
                     allow_dind = ?,
+                    default_ram_mb = ?,
+                    default_cpus = ?,
                     encrypted_secrets = ?,
                     secret_keys_json = ?,
                     updated_at = ?
@@ -673,6 +777,8 @@ class Database:
                     default_image,
                     timeout_seconds,
                     1 if allow_dind else 0,
+                    default_ram_mb,
+                    default_cpus,
                     encrypted_secrets,
                     secret_keys_json,
                     now,
@@ -688,6 +794,61 @@ class Database:
             )
             row = conn.execute("SELECT * FROM repos WHERE id = ?", (repo_id,)).fetchone()
             return dict(row)
+
+    # ---- Workflow Resource Limits ----
+
+    def set_workflow_resource_limit(
+        self,
+        repo_id: int,
+        workflow_path: str,
+        *,
+        ram_mb: int | None = None,
+        cpus: float | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self.connection(write=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO workflow_resource_limits (repo_id, workflow_path, ram_mb, cpus, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(repo_id, workflow_path) DO UPDATE SET
+                    ram_mb = excluded.ram_mb,
+                    cpus = excluded.cpus,
+                    updated_at = excluded.updated_at
+                """,
+                (repo_id, workflow_path, ram_mb, cpus, now),
+            )
+            row = conn.execute(
+                "SELECT * FROM workflow_resource_limits WHERE repo_id = ? AND workflow_path = ?",
+                (repo_id, workflow_path),
+            ).fetchone()
+            return dict(row)
+
+    def get_workflow_resource_limit(
+        self, repo_id: int, workflow_path: str
+    ) -> dict[str, Any] | None:
+        with self.connection(write=False) as conn:
+            row = conn.execute(
+                "SELECT * FROM workflow_resource_limits WHERE repo_id = ? AND workflow_path = ?",
+                (repo_id, workflow_path),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_workflow_resource_limits(self, repo_id: int) -> list[dict[str, Any]]:
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                "SELECT * FROM workflow_resource_limits WHERE repo_id = ? ORDER BY workflow_path ASC",
+                (repo_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_workflow_resource_limit(self, repo_id: int, workflow_path: str) -> bool:
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "DELETE FROM workflow_resource_limits WHERE repo_id = ? AND workflow_path = ?",
+                (repo_id, workflow_path),
+            )
+            return cur.rowcount > 0
 
     def delete_repo(self, repo_id: int) -> bool:
         with self.connection(write=True) as conn:
@@ -760,6 +921,11 @@ class Database:
         triggered_by: str,
         run_group: str | None = None,
         cancel_outdated: bool = False,
+        requested_ram_mb: int | None = None,
+        requested_cpus: float | None = None,
+        ram_limit_source: str | None = None,
+        cpu_limit_source: str | None = None,
+        allow_dind: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Queue a new run and optionally cancel older runs in the same (repo, group) atomically."""
         run_id = f"run_{uuid.uuid4().hex[:16]}"
@@ -791,6 +957,31 @@ class Database:
                     now,
                 ),
             )
+            if (
+                requested_ram_mb is not None
+                or requested_cpus is not None
+                or ram_limit_source is not None
+                or cpu_limit_source is not None
+                or allow_dind
+            ):
+                conn.execute(
+                    """
+                    INSERT INTO run_resources (
+                        run_id, requested_ram_mb, requested_cpus,
+                        ram_limit_source, cpu_limit_source,
+                        reservation_active, allow_dind, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+                    """,
+                    (
+                        run_id,
+                        requested_ram_mb,
+                        requested_cpus,
+                        ram_limit_source,
+                        cpu_limit_source,
+                        1 if allow_dind else 0,
+                        now,
+                    ),
+                )
             if cancel_outdated and run_group:
                 older = conn.execute(
                     """
@@ -872,40 +1063,446 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    @staticmethod
+    def _normalize_utc_dt(dt: datetime | None) -> datetime:
+        if dt is None:
+            return datetime.now(timezone.utc)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
+    @staticmethod
+    def _parse_iso_dt(ts: str | None) -> datetime | None:
+        if not ts:
+            return None
+        try:
+            parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                return parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+        except ValueError:
+            return None
+
     def claim_next_queued_run(self) -> dict[str, Any] | None:
+        """Legacy single-slot FIFO claim (limits off)."""
+        return self.claim_next_run(
+            healthy_slots=("slot-0",),
+            ram_budget_mb=None,
+            cpu_budget=None,
+            default_run_ram_mb=4096,
+            default_run_cpus=2.0,
+            max_skip_wait_seconds=900,
+        )
+
+    def claim_next_run(
+        self,
+        *,
+        healthy_slots: Sequence[str],
+        ram_budget_mb: int | None,
+        cpu_budget: float | None,
+        default_run_ram_mb: int,
+        default_run_cpus: float,
+        max_skip_wait_seconds: int,
+        live_available_ram_mb: int | None = None,
+        allow_dind_jobs_enabled: bool = False,
+        now_dt: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically pick the next runnable queued run and reserve its slot & budget."""
+        now_obj = self._normalize_utc_dt(now_dt)
+        now = now_obj.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        budgets_enabled = ram_budget_mb is not None and cpu_budget is not None
+        healthy_list = list(healthy_slots)
+        if not healthy_list:
+            return None
+
+        with self.connection(write=True) as conn:
+            active_rows = conn.execute(
+                """
+                SELECT run_id, slot_id, requested_ram_mb, requested_cpus, allow_dind
+                FROM run_resources
+                WHERE reservation_active = 1
+                """
+            ).fetchall()
+
+            busy_slots = {str(r["slot_id"]) for r in active_rows if r["slot_id"]}
+            free_slots = [s for s in healthy_list if s not in busy_slots]
+            if not free_slots:
+                return None
+
+            # A Docker-enabled run holds the entire server until its cleanup finishes.
+            if any(bool(r["allow_dind"]) for r in active_rows):
+                return None
+
+            used_ram = sum(
+                int(r["requested_ram_mb"])
+                if r["requested_ram_mb"] is not None
+                else int(default_run_ram_mb)
+                for r in active_rows
+            )
+            used_cpu = sum(
+                float(r["requested_cpus"])
+                if r["requested_cpus"] is not None
+                else float(default_run_cpus)
+                for r in active_rows
+            )
+            free_ram = (int(ram_budget_mb) - used_ram) if budgets_enabled else None
+            free_cpu = (float(cpu_budget) - used_cpu) if budgets_enabled else None
+
+            queued_rows = conn.execute(
+                """
+                SELECT r.*,
+                       rr.requested_ram_mb AS rr_ram_mb,
+                       rr.requested_cpus AS rr_cpus,
+                       rr.ram_limit_source AS rr_ram_source,
+                       rr.cpu_limit_source AS rr_cpu_source,
+                       rr.allow_dind AS rr_allow_dind,
+                       rp.allow_dind AS repo_allow_dind
+                FROM runs r
+                LEFT JOIN run_resources rr ON rr.run_id = r.id
+                LEFT JOIN repos rp ON rp.id = r.repo_id
+                WHERE r.status = 'queued'
+                ORDER BY r.created_at ASC, r.rowid ASC
+                """
+            ).fetchall()
+
+            for row in queued_rows:
+                run_id = row["id"]
+                if row["cancel_requested"]:
+                    conn.execute(
+                        """
+                        UPDATE runs
+                        SET status = 'cancelled',
+                            started_at = COALESCE(started_at, ?),
+                            finished_at = COALESCE(finished_at, ?)
+                        WHERE id = ? AND status = 'queued'
+                        """,
+                        (now, now, run_id),
+                    )
+                    continue
+
+                req_ram = (
+                    int(row["rr_ram_mb"])
+                    if row["rr_ram_mb"] is not None
+                    else int(default_run_ram_mb)
+                )
+                req_cpu = (
+                    float(row["rr_cpus"])
+                    if row["rr_cpus"] is not None
+                    else float(default_run_cpus)
+                )
+                ram_src = row["rr_ram_source"] or "default"
+                cpu_src = row["rr_cpu_source"] or "default"
+                run_is_dind = (
+                    bool(row["rr_allow_dind"]) or bool(row["repo_allow_dind"])
+                ) and allow_dind_jobs_enabled
+
+                fits_dind = (not run_is_dind) or (len(active_rows) == 0)
+                fits_budget = True
+                exceeds_total_budget = False
+                if budgets_enabled:
+                    assert (
+                        free_ram is not None
+                        and free_cpu is not None
+                        and ram_budget_mb is not None
+                        and cpu_budget is not None
+                    )
+                    exceeds_total_budget = (
+                        req_ram > int(ram_budget_mb)
+                        or req_cpu > float(cpu_budget) + 1e-9
+                    )
+                    fits_budget = (req_ram <= free_ram) and (req_cpu <= free_cpu + 1e-9)
+                fits_live_ram = True
+                if budgets_enabled and live_available_ram_mb is not None:
+                    fits_live_ram = req_ram <= live_available_ram_mb
+
+                if fits_dind and fits_budget and fits_live_ram:
+                    chosen_slot = free_slots[0]
+                    cur = conn.execute(
+                        """
+                        UPDATE runs
+                        SET status = 'running', started_at = ?
+                        WHERE id = ? AND status = 'queued'
+                        """,
+                        (now, run_id),
+                    )
+                    if cur.rowcount != 1:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO run_resources (
+                            run_id, slot_id, requested_ram_mb, requested_cpus,
+                            ram_limit_source, cpu_limit_source,
+                            reservation_active, allow_dind, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                        ON CONFLICT(run_id) DO UPDATE SET
+                            slot_id = excluded.slot_id,
+                            requested_ram_mb = COALESCE(run_resources.requested_ram_mb, excluded.requested_ram_mb),
+                            requested_cpus = COALESCE(run_resources.requested_cpus, excluded.requested_cpus),
+                            ram_limit_source = COALESCE(run_resources.ram_limit_source, excluded.ram_limit_source),
+                            cpu_limit_source = COALESCE(run_resources.cpu_limit_source, excluded.cpu_limit_source),
+                            reservation_active = 1,
+                            allow_dind = excluded.allow_dind,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            run_id,
+                            chosen_slot,
+                            req_ram if budgets_enabled else row["rr_ram_mb"],
+                            req_cpu if budgets_enabled else row["rr_cpus"],
+                            ram_src if budgets_enabled else row["rr_ram_source"],
+                            cpu_src if budgets_enabled else row["rr_cpu_source"],
+                            1 if run_is_dind else 0,
+                            now,
+                        ),
+                    )
+                    updated = conn.execute(
+                        "SELECT * FROM runs WHERE id = ?", (run_id,)
+                    ).fetchone()
+                    if updated:
+                        result = dict(updated)
+                        result["assigned_slot"] = chosen_slot
+                        result["requested_ram_mb"] = req_ram if budgets_enabled else row["rr_ram_mb"]
+                        result["requested_cpus"] = req_cpu if budgets_enabled else row["rr_cpus"]
+                        result["allow_dind"] = 1 if run_is_dind else 0
+                        return result
+                    return None
+
+                if not budgets_enabled:
+                    # Legacy single-slot FIFO never skips ahead of the oldest queued run.
+                    return None
+
+                # Only trigger anti-starvation drain when active runs exist to drain AND
+                # the blocked run can actually fit once the server is idle.
+                if len(active_rows) > 0 and not exceeds_total_budget:
+                    created_dt = self._parse_iso_dt(row["created_at"])
+                    waited = (
+                        (now_obj - created_dt).total_seconds()
+                        if created_dt is not None
+                        else 0.0
+                    )
+                    if waited >= max_skip_wait_seconds:
+                        # Save space for the oldest blocked run so newer small runs cannot starve it.
+                        return None
+
+            return None
+
+    def release_run_reservation(self, run_id: str) -> None:
+        """Release a run's slot & resource reservation after cleanup succeeds."""
         now = utc_now_iso()
         with self.connection(write=True) as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM runs
-                WHERE status = 'queued'
-                ORDER BY created_at ASC, rowid ASC
-                LIMIT 1
-                """
-            ).fetchone()
-            if not row:
-                return None
-            run_id = row["id"]
-            if row["cancel_requested"]:
-                conn.execute(
-                    """
-                    UPDATE runs
-                    SET status = 'cancelled', started_at = COALESCE(started_at, ?), finished_at = ?
-                    WHERE id = ?
-                    """,
-                    (now, now, run_id),
-                )
-                return None
             conn.execute(
                 """
-                UPDATE runs
-                SET status = 'running', started_at = ?
-                WHERE id = ? AND status = 'queued'
+                UPDATE run_resources
+                SET reservation_active = 0, updated_at = ?
+                WHERE run_id = ? AND reservation_active = 1
                 """,
                 (now, run_id),
             )
-            updated = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-            return dict(updated) if updated else None
+
+    def release_slot_reservations(self, slot_id: str) -> int:
+        """Release all active reservations bound to a slot after clean recovery/startup."""
+        now = utc_now_iso()
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                """
+                UPDATE run_resources
+                SET reservation_active = 0, updated_at = ?
+                WHERE slot_id = ? AND reservation_active = 1
+                """,
+                (now, slot_id),
+            )
+            return cur.rowcount
+
+    def release_orphan_reservations(self, configured_slots: Sequence[str]) -> int:
+        """Clear reservations for slots no longer configured (e.g., after scaling down)."""
+        now = utc_now_iso()
+        slots = list(configured_slots)
+        with self.connection(write=True) as conn:
+            if not slots:
+                cur = conn.execute(
+                    "UPDATE run_resources SET reservation_active = 0, updated_at = ? WHERE reservation_active = 1",
+                    (now,),
+                )
+                return cur.rowcount
+            placeholders = ", ".join("?" for _ in slots)
+            cur = conn.execute(
+                f"""
+                UPDATE run_resources
+                SET reservation_active = 0, updated_at = ?
+                WHERE reservation_active = 1
+                  AND (slot_id IS NULL OR slot_id NOT IN ({placeholders}))
+                """,
+                [now, *slots],
+            )
+            return cur.rowcount
+
+    def list_active_reservations(self) -> list[dict[str, Any]]:
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                "SELECT * FROM run_resources WHERE reservation_active = 1 ORDER BY updated_at ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def explain_queued_runs(
+        self,
+        *,
+        healthy_slots: Sequence[str],
+        ram_budget_mb: int | None,
+        cpu_budget: float | None,
+        default_run_ram_mb: int,
+        default_run_cpus: float,
+        max_skip_wait_seconds: int,
+        live_available_ram_mb: int | None = None,
+        allow_dind_jobs_enabled: bool = False,
+        now_dt: datetime | None = None,
+        redact_private_blockers: bool = False,
+    ) -> dict[str, str]:
+        """Compute human-readable waiting reasons for all currently queued runs."""
+        now_obj = self._normalize_utc_dt(now_dt)
+        budgets_enabled = ram_budget_mb is not None and cpu_budget is not None
+        healthy_list = list(healthy_slots)
+
+        with self.connection(write=False) as conn:
+            active_rows = conn.execute(
+                """
+                SELECT rr.run_id, rr.slot_id, rr.requested_ram_mb, rr.requested_cpus,
+                       rr.allow_dind, COALESCE(r.is_private, 0) AS is_private
+                FROM run_resources rr
+                LEFT JOIN runs r ON r.id = rr.run_id
+                WHERE rr.reservation_active = 1
+                """
+            ).fetchall()
+            queued_rows = conn.execute(
+                """
+                SELECT r.id, r.created_at, r.is_private,
+                       rr.requested_ram_mb AS rr_ram_mb,
+                       rr.requested_cpus AS rr_cpus,
+                       rr.allow_dind AS rr_allow_dind,
+                       rp.allow_dind AS repo_allow_dind
+                FROM runs r
+                LEFT JOIN run_resources rr ON rr.run_id = r.id
+                LEFT JOIN repos rp ON rp.id = r.repo_id
+                WHERE r.status = 'queued' AND r.cancel_requested = 0
+                ORDER BY r.created_at ASC, r.rowid ASC
+                """
+            ).fetchall()
+
+        if not queued_rows:
+            return {}
+
+        busy_slots = {str(r["slot_id"]) for r in active_rows if r["slot_id"]}
+        free_slots = [s for s in healthy_list if s not in busy_slots]
+        dind_holder_row = next((r for r in active_rows if bool(r["allow_dind"])), None)
+        used_ram = sum(
+            int(r["requested_ram_mb"])
+            if r["requested_ram_mb"] is not None
+            else int(default_run_ram_mb)
+            for r in active_rows
+        )
+        used_cpu = sum(
+            float(r["requested_cpus"])
+            if r["requested_cpus"] is not None
+            else float(default_run_cpus)
+            for r in active_rows
+        )
+        free_ram = max(0, int(ram_budget_mb) - used_ram) if budgets_enabled else None
+        free_cpu = max(0.0, float(cpu_budget) - used_cpu) if budgets_enabled else None
+
+        reasons: dict[str, str] = {}
+        saving_for_run_id: str | None = None
+        saving_for_private = False
+        fifo_blocked = False
+
+        for row in queued_rows:
+            run_id = str(row["id"])
+            if not free_slots:
+                reasons[run_id] = "No free slot"
+                continue
+            if dind_holder_row is not None:
+                if redact_private_blockers and bool(dind_holder_row["is_private"]):
+                    reasons[run_id] = "Waiting for an active Docker-enabled run to finish"
+                else:
+                    reasons[run_id] = (
+                        f"Waiting for Docker-enabled {dind_holder_row['run_id']} to finish"
+                    )
+                continue
+            if saving_for_run_id is not None:
+                if redact_private_blockers and saving_for_private:
+                    reasons[run_id] = "Space is being saved for an older queued run"
+                else:
+                    reasons[run_id] = f"Space is being saved for {saving_for_run_id}"
+                continue
+            if not budgets_enabled and fifo_blocked:
+                reasons[run_id] = "Waiting for earlier queued runs"
+                continue
+
+            req_ram = (
+                int(row["rr_ram_mb"])
+                if row["rr_ram_mb"] is not None
+                else int(default_run_ram_mb)
+            )
+            req_cpu = (
+                float(row["rr_cpus"])
+                if row["rr_cpus"] is not None
+                else float(default_run_cpus)
+            )
+            run_is_dind = (
+                bool(row["rr_allow_dind"]) or bool(row["repo_allow_dind"])
+            ) and allow_dind_jobs_enabled
+
+            blocked_reason: str | None = None
+            exceeds_total_budget = False
+            if run_is_dind and len(active_rows) > 0:
+                blocked_reason = (
+                    "Waiting for active runs to finish (Docker-enabled run needs the whole server)"
+                )
+            elif budgets_enabled:
+                assert (
+                    free_ram is not None
+                    and free_cpu is not None
+                    and ram_budget_mb is not None
+                    and cpu_budget is not None
+                )
+                exceeds_total_budget = (
+                    req_ram > int(ram_budget_mb)
+                    or req_cpu > float(cpu_budget) + 1e-9
+                )
+                if req_ram > int(ram_budget_mb):
+                    blocked_reason = (
+                        f"Needs {req_ram} MB RAM (exceeds {int(ram_budget_mb)} MB server budget)"
+                    )
+                elif req_cpu > float(cpu_budget) + 1e-9:
+                    blocked_reason = (
+                        f"Needs {req_cpu:g} CPUs (exceeds {float(cpu_budget):g} CPU server budget)"
+                    )
+                elif req_ram > free_ram:
+                    blocked_reason = f"Needs {req_ram} MB RAM; {free_ram} MB available"
+                elif req_cpu > free_cpu + 1e-9:
+                    shown_free_cpu = round(free_cpu, 2)
+                    blocked_reason = f"Needs {req_cpu:g} CPUs; {shown_free_cpu:g} CPUs available"
+                elif live_available_ram_mb is not None and req_ram > live_available_ram_mb:
+                    blocked_reason = (
+                        f"Waiting for host RAM (needs {req_ram} MB; {live_available_ram_mb} MB free)"
+                    )
+
+            if blocked_reason is not None:
+                reasons[run_id] = blocked_reason
+                if not budgets_enabled:
+                    fifo_blocked = True
+                elif len(active_rows) > 0 and not exceeds_total_budget:
+                    created_dt = self._parse_iso_dt(row["created_at"])
+                    waited = (
+                        (now_obj - created_dt).total_seconds()
+                        if created_dt is not None
+                        else 0.0
+                    )
+                    if waited >= max_skip_wait_seconds:
+                        saving_for_run_id = run_id
+                        saving_for_private = bool(row["is_private"])
+            else:
+                reasons[run_id] = "Ready to start"
+
+        return reasons
 
     def recover_interrupted_runs(self) -> list[str]:
         """Mark runs left in 'running' state from an unclean shutdown as failed."""
@@ -1031,7 +1628,7 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def set_callback_status(self, run_id: str, callback_status: str) -> None:
+    def set_callback_status(self, run_id: str, callback_status: str | None) -> None:
         with self.connection(write=True) as conn:
             conn.execute(
                 "UPDATE runs SET callback_status = ? WHERE id = ?",
@@ -1053,6 +1650,11 @@ class Database:
         sample_count: int = 0,
         measurement_source: str = "sampled_docker_stats",
         oom_killed: bool = False,
+        requested_ram_mb: int | None = None,
+        requested_cpus: float | None = None,
+        ram_limit_source: str | None = None,
+        cpu_limit_source: str | None = None,
+        allow_dind: bool | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
@@ -1061,8 +1663,10 @@ class Database:
                 INSERT INTO run_resources (
                     run_id, slot_id, queue_seconds, run_seconds,
                     peak_ram_bytes, peak_cpu_percent, cpu_seconds,
-                    sample_count, measurement_source, oom_killed, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    sample_count, measurement_source, oom_killed,
+                    requested_ram_mb, requested_cpus, ram_limit_source, cpu_limit_source,
+                    allow_dind, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO UPDATE SET
                     slot_id = COALESCE(excluded.slot_id, run_resources.slot_id),
                     queue_seconds = COALESCE(excluded.queue_seconds, run_resources.queue_seconds),
@@ -1074,10 +1678,23 @@ class Database:
                         WHEN excluded.sample_count > run_resources.sample_count THEN excluded.sample_count
                         ELSE run_resources.sample_count
                     END,
-                    measurement_source = excluded.measurement_source,
+                    measurement_source = CASE
+                        WHEN run_resources.measurement_source = 'cgroup_v2'
+                             AND excluded.measurement_source != 'cgroup_v2'
+                        THEN run_resources.measurement_source
+                        ELSE excluded.measurement_source
+                    END,
                     oom_killed = CASE
                         WHEN excluded.oom_killed = 1 THEN 1
                         ELSE run_resources.oom_killed
+                    END,
+                    requested_ram_mb = COALESCE(excluded.requested_ram_mb, run_resources.requested_ram_mb),
+                    requested_cpus = COALESCE(excluded.requested_cpus, run_resources.requested_cpus),
+                    ram_limit_source = COALESCE(excluded.ram_limit_source, run_resources.ram_limit_source),
+                    cpu_limit_source = COALESCE(excluded.cpu_limit_source, run_resources.cpu_limit_source),
+                    allow_dind = CASE
+                        WHEN ? IS NOT NULL THEN excluded.allow_dind
+                        ELSE run_resources.allow_dind
                     END,
                     updated_at = excluded.updated_at
                 """,
@@ -1092,7 +1709,13 @@ class Database:
                     max(0, int(sample_count)),
                     measurement_source,
                     1 if oom_killed else 0,
+                    requested_ram_mb,
+                    requested_cpus,
+                    ram_limit_source,
+                    cpu_limit_source,
+                    1 if allow_dind else 0,
                     now,
+                    allow_dind,
                 ),
             )
             row = conn.execute(

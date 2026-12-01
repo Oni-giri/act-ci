@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_RUNNER_IMAGE = "catthehacker/ubuntu:act-22.04"
 DEFAULT_TIMEOUT_SECONDS = 1800
+DEFAULT_RUN_RAM_MB = 4096
+DEFAULT_RUN_CPUS = 2.0
+DEFAULT_MAX_SKIP_WAIT_SECONDS = 900
+DEFAULT_LIVE_RAM_HEADROOM_MB = 256
 
 
 def is_loopback_publish_host(host: str | None) -> bool:
@@ -41,6 +46,64 @@ def validate_published_host_auth(settings: "Settings") -> None:
         )
 
 
+def validate_scheduler_settings(settings: "Settings") -> None:
+    """Validate multi-slot and resource-budget configuration at startup."""
+    hosts = settings.effective_docker_hosts()
+    if not hosts:
+        raise RuntimeError("At least one Docker sidecar host must be configured.")
+
+    has_ram = settings.ram_budget_mb is not None
+    has_cpu = settings.cpu_budget is not None
+    if has_ram != has_cpu:
+        raise RuntimeError(
+            "Both ACT_CI_RAM_BUDGET_MB and ACT_CI_CPU_BUDGET must be set together "
+            "(or both left unset on a single-slot server)."
+        )
+    if len(hosts) > 1 and not (has_ram and has_cpu):
+        raise RuntimeError(
+            f"Refusing to start with {len(hosts)} slots (ACT_CI_DOCKER_HOSTS) without both "
+            "ACT_CI_RAM_BUDGET_MB and ACT_CI_CPU_BUDGET configured. "
+            "Concurrent runs require explicit RAM and CPU budgets."
+        )
+    if has_ram and settings.ram_budget_mb is not None and settings.ram_budget_mb < 64:
+        raise RuntimeError("ACT_CI_RAM_BUDGET_MB must be at least 64 MB.")
+    if has_cpu and settings.cpu_budget is not None and (
+        not math.isfinite(settings.cpu_budget) or settings.cpu_budget <= 0
+    ):
+        raise RuntimeError("ACT_CI_CPU_BUDGET must be a finite number greater than 0.")
+    if settings.default_run_ram_mb < 64:
+        raise RuntimeError("ACT_CI_DEFAULT_RUN_RAM_MB must be at least 64 MB.")
+    if not math.isfinite(settings.default_run_cpus) or settings.default_run_cpus <= 0:
+        raise RuntimeError("ACT_CI_DEFAULT_RUN_CPUS must be a finite number greater than 0.")
+    if (
+        has_ram
+        and settings.ram_budget_mb is not None
+        and settings.default_run_ram_mb > settings.ram_budget_mb
+    ):
+        raise RuntimeError(
+            f"ACT_CI_DEFAULT_RUN_RAM_MB ({settings.default_run_ram_mb} MB) cannot exceed "
+            f"ACT_CI_RAM_BUDGET_MB ({settings.ram_budget_mb} MB)."
+        )
+    if (
+        has_cpu
+        and settings.cpu_budget is not None
+        and settings.default_run_cpus > settings.cpu_budget + 1e-9
+    ):
+        raise RuntimeError(
+            f"ACT_CI_DEFAULT_RUN_CPUS ({settings.default_run_cpus:g}) cannot exceed "
+            f"ACT_CI_CPU_BUDGET ({settings.cpu_budget:g})."
+        )
+    if settings.max_skip_wait_seconds < 0:
+        raise RuntimeError("ACT_CI_MAX_SKIP_WAIT_SECONDS cannot be negative.")
+    if settings.live_ram_headroom_mb < 0:
+        raise RuntimeError("ACT_CI_LIVE_RAM_HEADROOM_MB cannot be negative.")
+    if settings.cgroup_ctl_dirs and len(settings.cgroup_ctl_dirs) != len(hosts):
+        raise RuntimeError(
+            f"ACT_CI_CGROUP_CTL_DIRS has {len(settings.cgroup_ctl_dirs)} entries, "
+            f"expected {len(hosts)} to match ACT_CI_DOCKER_HOSTS."
+        )
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path
@@ -63,6 +126,34 @@ class Settings:
     default_runner_image: str = DEFAULT_RUNNER_IMAGE
     metrics_sample_interval_seconds: float = 2.0
     published_host: str | None = None
+    docker_hosts: tuple[str, ...] = ()
+    cgroup_ctl_dirs: tuple[Path | None, ...] = ()
+    ram_budget_mb: int | None = None
+    cpu_budget: float | None = None
+    default_run_ram_mb: int = DEFAULT_RUN_RAM_MB
+    default_run_cpus: float = DEFAULT_RUN_CPUS
+    max_skip_wait_seconds: int = DEFAULT_MAX_SKIP_WAIT_SECONDS
+    live_ram_headroom_mb: int = DEFAULT_LIVE_RAM_HEADROOM_MB
+    check_live_host_ram: bool = True
+
+    def effective_docker_hosts(self) -> tuple[str, ...]:
+        if self.docker_hosts:
+            return self.docker_hosts
+        return (self.docker_host,)
+
+    def effective_cgroup_ctl_dirs(self) -> tuple[Path | None, ...]:
+        hosts = self.effective_docker_hosts()
+        if self.cgroup_ctl_dirs:
+            return self.cgroup_ctl_dirs
+        return tuple(None for _ in hosts)
+
+    @property
+    def budgets_enabled(self) -> bool:
+        return self.ram_budget_mb is not None and self.cpu_budget is not None
+
+    def slot_dirs(self, slot_index: int) -> tuple[Path, Path, Path]:
+        base = self.data_dir / "slots" / f"slot-{slot_index}"
+        return (base / "act-cache", base / "workspaces", base / "tmp")
 
     @property
     def db_path(self) -> Path:
@@ -70,15 +161,15 @@ class Settings:
 
     @property
     def slot_cache_dir(self) -> Path:
-        return self.data_dir / "slots" / "slot-0" / "act-cache"
+        return self.slot_dirs(0)[0]
 
     @property
     def slot_workspace_root(self) -> Path:
-        return self.data_dir / "slots" / "slot-0" / "workspaces"
+        return self.slot_dirs(0)[1]
 
     @property
     def slot_temp_root(self) -> Path:
-        return self.data_dir / "slots" / "slot-0" / "tmp"
+        return self.slot_dirs(0)[2]
 
 
 def load_settings() -> Settings:
@@ -89,6 +180,46 @@ def load_settings() -> Settings:
         "ACT_CI_DOCKER_HOST",
         os.environ.get("DOCKER_HOST", "unix:///var/run/dind/docker.sock"),
     )
+    raw_docker_hosts = os.environ.get("ACT_CI_DOCKER_HOSTS", "").strip()
+    if raw_docker_hosts:
+        docker_hosts = tuple(h.strip() for h in raw_docker_hosts.split(",") if h.strip())
+        if docker_hosts:
+            docker_host = docker_hosts[0]
+    else:
+        docker_hosts = (docker_host,)
+
+    raw_ctl_dirs = os.environ.get("ACT_CI_CGROUP_CTL_DIRS", "").strip()
+    if raw_ctl_dirs:
+        ctl_parts = [
+            Path(p.strip()) if p.strip() else None for p in raw_ctl_dirs.split(",")
+        ]
+        # Tolerate a single accidental trailing comma after matching all docker_hosts,
+        # while preserving intentional empty slots like "/var/run/actci-ctl-0," for 2 hosts.
+        if len(ctl_parts) == len(docker_hosts) + 1 and ctl_parts[-1] is None:
+            ctl_parts.pop()
+        cgroup_ctl_dirs: tuple[Path | None, ...] = tuple(ctl_parts)
+    else:
+        cgroup_ctl_dirs = ()
+
+    raw_ram_budget = os.environ.get("ACT_CI_RAM_BUDGET_MB", "").strip()
+    ram_budget_mb = int(raw_ram_budget) if raw_ram_budget else None
+    raw_cpu_budget = os.environ.get("ACT_CI_CPU_BUDGET", "").strip()
+    cpu_budget = float(raw_cpu_budget) if raw_cpu_budget else None
+    default_run_ram_mb = int(
+        os.environ.get("ACT_CI_DEFAULT_RUN_RAM_MB", str(DEFAULT_RUN_RAM_MB))
+    )
+    default_run_cpus = float(
+        os.environ.get("ACT_CI_DEFAULT_RUN_CPUS", str(DEFAULT_RUN_CPUS))
+    )
+    max_skip_wait_seconds = int(
+        os.environ.get("ACT_CI_MAX_SKIP_WAIT_SECONDS", str(DEFAULT_MAX_SKIP_WAIT_SECONDS))
+    )
+    live_ram_headroom_mb = int(
+        os.environ.get("ACT_CI_LIVE_RAM_HEADROOM_MB", str(DEFAULT_LIVE_RAM_HEADROOM_MB))
+    )
+    check_live_host_ram = os.environ.get(
+        "ACT_CI_CHECK_LIVE_HOST_RAM", "1"
+    ).lower() in ("1", "true", "yes")
     act_binary = os.environ.get("ACT_CI_ACT_BINARY", "act")
     git_binary = os.environ.get("ACT_CI_GIT_BINARY", "git")
     docker_binary = os.environ.get("ACT_CI_DOCKER_BINARY", "docker")
@@ -153,4 +284,13 @@ def load_settings() -> Settings:
         default_runner_image=default_runner_image,
         metrics_sample_interval_seconds=metrics_sample_interval_seconds,
         published_host=published_host,
+        docker_hosts=docker_hosts,
+        cgroup_ctl_dirs=cgroup_ctl_dirs,
+        ram_budget_mb=ram_budget_mb,
+        cpu_budget=cpu_budget,
+        default_run_ram_mb=default_run_ram_mb,
+        default_run_cpus=default_run_cpus,
+        max_skip_wait_seconds=max_skip_wait_seconds,
+        live_ram_headroom_mb=live_ram_headroom_mb,
+        check_live_host_ram=check_live_host_ram,
     )
