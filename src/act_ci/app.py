@@ -18,6 +18,7 @@ from act_ci.config import (
     validate_scheduler_settings,
 )
 from act_ci.db import Database
+from act_ci.log_reads import LogReadPool
 from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError
 from act_ci.runner import RunnerWorker
@@ -82,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.login_limiter = login_limiter
     app.state.worker = worker
     app.state.service = service
+    app.state.log_reads = LogReadPool()
 
     @app.exception_handler(AdminLoginRedirect)
     async def handle_admin_login_redirect(

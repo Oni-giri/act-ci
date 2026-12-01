@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from act_ci import __version__
+from act_ci.log_reads import LogReadPool, encode_json, iter_json
 from act_ci.models import (
     ApiError,
     Principal,
@@ -407,7 +408,7 @@ def _handle_single_rpc(
 
         try:
             payload = _dispatch_tool_call(svc, principal, tool_name, arguments)
-            serialized = json.dumps(payload, indent=2)
+            serialized = "".join(iter_json(payload, indent=2, ensure_ascii=True))
             return _jsonrpc_result(
                 req_id,
                 {
@@ -439,9 +440,37 @@ def _handle_single_rpc(
     return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
 
 
+def _reads_logs(msg: Any) -> bool:
+    if not isinstance(msg, dict) or msg.get("method") != "tools/call":
+        return False
+    params = msg.get("params")
+    return isinstance(params, dict) and params.get("name") == "get_run_log"
+
+
+def _encoded_rpc_response(
+    svc: CiService, principal: Principal, msg: Any
+) -> bytes | None:
+    resp = _handle_single_rpc(svc, principal, msg)
+    return None if resp is None else encode_json(resp)
+
+
+async def _handle_rpc(
+    svc: CiService, principal: Principal, log_reads: LogReadPool, msg: Any
+) -> bytes | None:
+    """Handle one message and return its encoded response.
+
+    Only log reads use a worker thread. Other tools stay on the event loop, because starting
+    and cancelling runs sets the scheduler's asyncio events, which aren't thread-safe.
+    """
+    if _reads_logs(msg):
+        return await log_reads.run(_encoded_rpc_response, svc, principal, msg)
+    return _encoded_rpc_response(svc, principal, msg)
+
+
 @mcp_router.post("/mcp")
 async def mcp_post_endpoint(request: Request) -> Response:
     svc: CiService = request.app.state.service
+    log_reads: LogReadPool = request.app.state.log_reads
 
     # Peek action label for unauthenticated audit visibility if JSON is readable
     raw_body = await request.body()
@@ -481,18 +510,20 @@ async def mcp_post_endpoint(request: Request) -> Response:
                 content=_jsonrpc_error(None, -32600, "Empty JSON-RPC batch"),
             )
         responses = []
-        for item in parsed_body:
-            resp = _handle_single_rpc(svc, principal, item)
+        for item in parsed_body:  # one at a time, so results and side effects stay in order
+            resp = await _handle_rpc(svc, principal, log_reads, item)
             if resp is not None:
                 responses.append(resp)
         if not responses:
             return Response(status_code=202)
-        return JSONResponse(content=responses)
+        return Response(
+            content=b"[" + b",".join(responses) + b"]", media_type="application/json"
+        )
 
-    resp = _handle_single_rpc(svc, principal, parsed_body)
+    resp = await _handle_rpc(svc, principal, log_reads, parsed_body)
     if resp is None:
         return Response(status_code=202)
-    return JSONResponse(content=resp)
+    return Response(content=resp, media_type="application/json")
 
 
 @mcp_router.get("/mcp")

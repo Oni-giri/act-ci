@@ -154,7 +154,7 @@
               <span class="om-step-t">{{ step.status|replace('_', ' ')|capitalize }}</span>
             </summary>
             <div style="padding:6px 0 8px 24px">
-              <pre class="om-log-pre">{{ step.log or '(no output)' }}</pre>
+              <pre class="om-log-pre">{% for piece in (step.log or '(no output)')|text_pieces %}{{ piece }}{% endfor %}</pre>
             </div>
           </details>
           {% endfor %}
@@ -212,7 +212,7 @@
         <h2 class="om-card-t">Combined plain-text log</h2>
       </div>
       <div class="om-card-b">
-        <pre id="raw-log-pre" class="om-log-pre">{{ logs.raw_log or '(no output)' }}</pre>
+        <pre id="raw-log-pre" class="om-log-pre">{% for piece in (logs.raw_log or '(no output)')|text_pieces %}{{ piece }}{% endfor %}</pre>
       </div>
     </section>
   </div>
