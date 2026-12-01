@@ -23,7 +23,15 @@ Act-CI runs `.github/workflows` locally against an isolated Docker-in-Docker sid
    - Only `/api/*` and `/mcp` are exempted from Umbrel's cookie proxy (`PROXY_AUTH_WHITELIST`), where Act-CI enforces named bearer-token authentication and role-based access control.
    - All mutable data lives under `${APP_DATA_DIR}/data`, and encryption/CSRF secrets are deterministically derived per install in `exports.sh` via `derive_entropy`. No `.env` editing or SSH is needed.
 
-### Standalone with Docker Compose
+### Standalone with Docker Compose (VPS / Home Server)
+
+To run the published multi-arch image without building locally (recommended for a VPS or home server), use [`docker-compose.vps.yml`](docker-compose.vps.yml) and follow the [VPS deployment, Tailscale/HTTPS, backup, update, and rollback guide](docs/vps.md):
+
+```bash
+docker compose -p act-ci -f docker-compose.vps.yml up -d
+```
+
+To build from a local checkout instead:
 
 ```bash
 docker compose up -d --build
@@ -35,7 +43,8 @@ Optional environment variables for standalone Linux / classic Docker deployments
 
 | Variable | Default (Compose / Python) | Purpose |
 | --- | --- | --- |
-| `ACT_CI_ADMIN_PASSWORD` | unset (disabled) | When set, requires password sign-in (`/login`) on all browser UI routes while keeping `/api/*` and `/mcp` on bearer tokens and `/healthz` open for local health checks. Leave unset behind Umbrel's `app_proxy`. |
+| `ACT_CI_ADMIN_PASSWORD` | unset (disabled) | When set, requires password sign-in (`/login`) on all browser UI routes while keeping `/api/*` and `/mcp` on bearer tokens and `/healthz` open for local health checks. Required when `ACT_CI_LISTEN_HOST` / `ACT_CI_PUBLISHED_HOST` is not loopback. Leave unset behind Umbrel's `app_proxy`. |
+| `ACT_CI_PUBLISHED_HOST` | `ACT_CI_LISTEN_HOST` (`127.0.0.1`) in Compose / unset on Umbrel | Host address published by Compose. If set to a non-loopback address without `ACT_CI_ADMIN_PASSWORD`, Act-CI refuses to start. |
 | `ACT_CI_ALLOW_DIND_JOBS` | `1` in Compose / `0` when unset | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). Disabled (`0`) when omitted on Umbrel. |
 | `ACT_CI_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
 | `ACT_CI_CONCURRENT_JOBS` | `1` | Maximum concurrent jobs `act` runs within a workflow run. |

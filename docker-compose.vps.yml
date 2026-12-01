@@ -1,0 +1,68 @@
+# Standalone VPS / home server Compose stack using the published multi-arch image.
+# Uses the same volume names as docker-compose.yml and pins both images by digest.
+# See docs/vps.md for Tailscale Serve / HTTPS, backups, updates, and rollback.
+
+services:
+  docker:
+    image: docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997
+    privileged: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+      TINI_SUBREAPER: "true"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid /var/run/dind/docker.sock
+        mkdir -p /var/run/dind /home/runner/work/_temp
+        chmod 0755 /var/run/dind
+        chmod 1777 /home/runner/work/_temp
+        dockerd-entrypoint.sh dockerd \
+          --host=unix:///var/run/dind/docker.sock \
+          --storage-driver=overlay2 &
+        dind_pid=$$!
+        trap 'kill -TERM "$$dind_pid" 2>/dev/null || true' TERM INT
+        for _ in $$(seq 1 60); do
+          if [ -S /var/run/dind/docker.sock ]; then
+            chmod 0666 /var/run/dind/docker.sock
+            break
+          fi
+          sleep 0.5
+        done
+        wait "$$dind_pid"
+    volumes:
+      - dind-storage:/var/lib/docker
+      - dind-run:/var/run/dind
+
+  web:
+    image: ${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.1.7@sha256:9268239b8be2d8d1e798e2d6deb34e5b907c89974e1c55f537a18dc3bc7ce608}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    depends_on:
+      - docker
+    ports:
+      - "${ACT_CI_LISTEN_HOST:-127.0.0.1}:${ACT_CI_LISTEN_PORT:-8755}:8080"
+    environment:
+      ACT_CI_DATA_DIR: /data
+      ACT_CI_HOST: 0.0.0.0
+      ACT_CI_PORT: "8080"
+      ACT_CI_PUBLISHED_HOST: "${ACT_CI_LISTEN_HOST:-127.0.0.1}"
+      ACT_CI_DOCKER_HOST: unix:///var/run/dind/docker.sock
+      ACT_CI_ALLOW_LOCAL_REPOS: "${ACT_CI_ALLOW_LOCAL_REPOS:-0}"
+      ACT_CI_ALLOW_DIND_JOBS: "${ACT_CI_ALLOW_DIND_JOBS:-1}"
+      ACT_CI_ADMIN_PASSWORD: "${ACT_CI_ADMIN_PASSWORD:-}"
+      ACT_CI_MASTER_KEY: "${ACT_CI_MASTER_KEY:-}"
+      ACT_CI_CSRF_SECRET: "${ACT_CI_CSRF_SECRET:-}"
+      ACT_CI_DEFAULT_RUNNER_IMAGE: "${ACT_CI_DEFAULT_RUNNER_IMAGE:-}"
+      ACT_CI_CONCURRENT_JOBS: "${ACT_CI_CONCURRENT_JOBS:-1}"
+    volumes:
+      - app-data:/data
+      - dind-run:/var/run/dind
+
+volumes:
+  app-data:
+  dind-storage:
+  dind-run:

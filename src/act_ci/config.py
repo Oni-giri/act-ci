@@ -2,12 +2,43 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_RUNNER_IMAGE = "catthehacker/ubuntu:act-22.04"
 DEFAULT_TIMEOUT_SECONDS = 1800
+
+
+def is_loopback_publish_host(host: str | None) -> bool:
+    """Return True if a Compose-published host address is unset or strictly loopback."""
+    if host is None:
+        return True
+    cleaned = host.strip().lower()
+    if not cleaned:
+        return True
+    if cleaned == "localhost":
+        return True
+    unwrapped = cleaned[1:-1] if cleaned.startswith("[") and cleaned.endswith("]") else cleaned
+    try:
+        ip_obj = ipaddress.ip_address(unwrapped)
+    except ValueError:
+        return False
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return ip_obj.is_loopback
+
+
+def validate_published_host_auth(settings: "Settings") -> None:
+    """Refuse to start without admin password when Compose publishes on a non-loopback host."""
+    if not is_loopback_publish_host(settings.published_host) and not settings.admin_password_env:
+        raise RuntimeError(
+            f"Refusing to start: ACT_CI_PUBLISHED_HOST={settings.published_host!r} exposes the "
+            "Admin Web UI beyond loopback without ACT_CI_ADMIN_PASSWORD set. "
+            "Set ACT_CI_ADMIN_PASSWORD to protect browser UI routes, or bind "
+            "ACT_CI_LISTEN_HOST=127.0.0.1 behind a reverse proxy / Tailscale Serve."
+        )
 
 
 @dataclass(frozen=True)
@@ -31,6 +62,7 @@ class Settings:
     admin_password_env: str | None = None
     default_runner_image: str = DEFAULT_RUNNER_IMAGE
     metrics_sample_interval_seconds: float = 2.0
+    published_host: str | None = None
 
     @property
     def db_path(self) -> Path:
@@ -98,6 +130,8 @@ def load_settings() -> Settings:
     metrics_sample_interval_seconds = max(
         0.0, float(os.environ.get("ACT_CI_METRICS_SAMPLE_INTERVAL_SECONDS", "2.0"))
     )
+    raw_published_host = os.environ.get("ACT_CI_PUBLISHED_HOST", "").strip()
+    published_host = raw_published_host if raw_published_host else None
     return Settings(
         data_dir=data_dir,
         host=host,
@@ -118,4 +152,5 @@ def load_settings() -> Settings:
         admin_password_env=admin_password_env,
         default_runner_image=default_runner_image,
         metrics_sample_interval_seconds=metrics_sample_interval_seconds,
+        published_host=published_host,
     )
