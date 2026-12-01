@@ -41,11 +41,23 @@ Then open `http://localhost:8755`.
 
 > **Warning:** Act-CI needs a Docker daemon that nothing else uses. Before and after each run, it **deletes every container** on that daemon, plus unused networks and volumes. The Compose files include a private one. If you run Act-CI another way, never set `ACT_CI_DOCKER_HOST` or `ACT_CI_DOCKER_HOSTS` to your own Docker or Podman. Act-CI ignores `DOCKER_HOST`.
 
+### Who can open the admin pages
+
+Anyone who can use the admin pages controls Act-CI, including every repository's secrets. Workflow jobs must never be able to open them, so Act-CI has two protections:
+
+- **Separate networks:** in the included Compose files, jobs are on different networks from the web app. If you use your own Compose file, do the same: put each Docker sidecar on its own network, and keep `web` off it. Act-CI uses the sidecar's Docker through the shared socket file.
+- **Checks in the app:** without `ACT_CI_ADMIN_PASSWORD`, the admin pages only open if you connect directly from the same computer, using a local address such as `http://localhost:8755`. An SSH tunnel that ends on that computer works too. Other computers, other containers, other host names and requests that show they came through a proxy are refused. The only exception is a proxy listed in `ACT_CI_LOGIN_PROXIES`.
+
+**If you use Tailscale Serve, Caddy, nginx or any other reverse proxy, set `ACT_CI_ADMIN_PASSWORD`.** Jobs may be able to reach a proxy on the same server, and some proxies don't show that they passed on a request. On Umbrel, keep **Require Umbrel login** on for Act-CI.
+
+The API and MCP always need a bearer token.
+
 Optional environment variables for standalone Linux / classic Docker deployments (unset on Umbrel, where Umbrel's own proxy handles authentication and isolates the app):
 
 | Variable | Default (Compose / Python) | Purpose |
 | --- | --- | --- |
-| `ACT_CI_ADMIN_PASSWORD` | unset (disabled) | When set, requires password sign-in (`/login`) on all browser UI routes while keeping `/api/*` and `/mcp` on bearer tokens and `/healthz` open for local health checks. Required when `ACT_CI_LISTEN_HOST` / `ACT_CI_PUBLISHED_HOST` is not loopback. Leave unset behind Umbrel's `app_proxy`. |
+| `ACT_CI_ADMIN_PASSWORD` | unset | **Recommended.** Requires a password to open the admin pages. `/api/*` and `/mcp` still use bearer tokens, and `/healthz` stays open. Without a password, see [Who can open the admin pages](#who-can-open-the-admin-pages). |
+| `ACT_CI_LOGIN_PROXIES` | unset | Only used without a password. Proxies that **check logins themselves**, as a comma-separated list of IP addresses, networks such as `10.0.0.0/24`, or `gateway` for the container's default gateway. **Every request from these addresses can open the admin pages**, so never include an address that jobs can use. If the proxy runs on this computer, make sure jobs can't reach Act-CI through another one there. |
 | `ACT_CI_PUBLISHED_HOST` | `ACT_CI_LISTEN_HOST` (`127.0.0.1`) in Compose / unset on Umbrel | Host address published by Compose. If set to a non-loopback address without `ACT_CI_ADMIN_PASSWORD`, Act-CI refuses to start. |
 | `ACT_CI_ALLOW_DIND_JOBS` | `1` in Compose / `0` when unset | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). Disabled (`0`) when omitted on Umbrel. |
 | `ACT_CI_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |

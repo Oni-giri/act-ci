@@ -8,6 +8,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from act_ci.admin_access import parse_login_proxies
+
 DEFAULT_RUNNER_IMAGE = "catthehacker/ubuntu:act-22.04"
 DEFAULT_TIMEOUT_SECONDS = 1800
 DEFAULT_RUN_RAM_MB = 4096
@@ -135,6 +137,7 @@ class Settings:
     max_skip_wait_seconds: int = DEFAULT_MAX_SKIP_WAIT_SECONDS
     live_ram_headroom_mb: int = DEFAULT_LIVE_RAM_HEADROOM_MB
     check_live_host_ram: bool = True
+    login_proxies: tuple[str, ...] = ()
 
     def effective_docker_hosts(self) -> tuple[str, ...]:
         if self.docker_hosts:
@@ -292,4 +295,5 @@ def load_settings() -> Settings:
         max_skip_wait_seconds=max_skip_wait_seconds,
         live_ram_headroom_mb=live_ram_headroom_mb,
         check_live_host_ram=check_live_host_ram,
+        login_proxies=parse_login_proxies(os.environ.get("ACT_CI_LOGIN_PROXIES", "")),
     )

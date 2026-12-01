@@ -12,6 +12,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
+from act_ci.admin_access import (
+    REFUSED_MESSAGE,
+    AdminAccess,
+    is_this_computer,
+    parse_ip,
+    peer_address,
+)
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci.db import VALID_RUN_STATUSES
 from act_ci.log_reads import encode_pieces, json_response, text_pieces
@@ -80,13 +87,21 @@ def _is_https_request(request: Request) -> bool:
 
 
 def _client_ip_for_login(request: Request) -> str:
-    peer = request.client.host if request.client and request.client.host else "unknown"
-    if peer in ("127.0.0.1", "::1"):
-        xff = request.headers.get("x-forwarded-for", "")
-        first = xff.split(",", 1)[0].strip()
-        if first:
-            return first
-    return peer
+    """The address to limit failed logins by.
+
+    Only a proxy on this computer, or a login proxy, can say who the client is. Use the last
+    address, because that's the one the proxy added: the client can make up any before it.
+    """
+    peer = peer_address(request)
+    if peer is None:
+        return "unknown"
+    access: AdminAccess = request.app.state.admin_access
+    if is_this_computer(peer) or access.is_login_proxy(peer):
+        forwarded = ",".join(request.headers.getlist("x-forwarded-for"))
+        client = parse_ip(forwarded.rpartition(",")[2].strip())
+        if client is not None:
+            return str(client)
+    return str(peer)
 
 
 def _require_admin_ui(request: Request) -> None:
@@ -116,11 +131,15 @@ def _require_admin_ui(request: Request) -> None:
     admin_session: AdminSessionSigner | None = getattr(
         request.app.state, "admin_session", None
     )
-    if admin_session is None:
-        return
-
     path = request.url.path
-    if path in ("/healthz", "/login", "/logout") or path.startswith("/ui-assets/"):
+    if path == "/healthz" or path.startswith("/ui-assets/"):
+        return
+    if admin_session is None:
+        access: AdminAccess = request.app.state.admin_access
+        if not access.allowed_without_password(request):
+            raise ForbiddenError(REFUSED_MESSAGE)
+        return
+    if path in ("/login", "/logout"):
         return
 
     cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)

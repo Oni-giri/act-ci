@@ -26,6 +26,41 @@ import urllib.request
 BASE_URL = os.environ.get("ACT_CI_SMOKE_URL", "http://127.0.0.1:8755")
 COMPOSE_PROJECT = os.environ.get("ACT_CI_SMOKE_PROJECT", "actci-smoke")
 _COOKIE_JAR = http.cookiejar.CookieJar()
+
+# Runs in a real job. It tries to open the admin pages, pretending to be on the same computer.
+ADMIN_PROBE_JS = """
+const http = require("http");
+const spoofed = {
+  "X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1", "X-Forwarded-Host": "localhost",
+};
+function probe(target, path, extra) {
+  const [host, port] = target.split(":");
+  const headers = { Host: "localhost:8755", ...extra };
+  return new Promise((done) => {
+    const request = http.get({ host, port, path, headers, timeout: 4000 }, (reply) => {
+      let body = "";
+      reply.on("data", (data) => (body += data));
+      reply.on("end", () => done([reply.statusCode, body]));
+    });
+    request.on("timeout", () => request.destroy(new Error("timeout")));
+    request.on("error", (error) => done([error.code || error.message, ""]));
+  });
+}
+(async () => {
+  let opened = false;
+  for (const target of process.argv.slice(2)) {
+    for (const path of ["/tokens", "/repos"]) {
+      for (const extra of [{}, spoofed]) {
+        const [status, body] = await probe(target, path, extra);
+        console.log(`ADMIN_PROBE ${target} ${path} ${status}`);
+        if (status === 200 || body.includes("csrf_token")) opened = true;
+      }
+    }
+  }
+  console.log(opened ? "ADMIN_PROBE_OPENED" : "ADMIN_PROBE_BLOCKED");
+  process.exit(opened ? 1 : 0);
+})();
+"""
 _UI_OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(_COOKIE_JAR))
 
 
@@ -64,6 +99,47 @@ def _wait_ready(timeout_s: float = 60.0) -> None:
             pass
         time.sleep(1.0)
     raise RuntimeError("Act-CI web container did not become healthy in time")
+
+
+def _exec(service: str, command: str, *, stdin: str | None = None) -> str:
+    result = subprocess.run(
+        ["docker", "compose", "-p", COMPOSE_PROJECT, "exec", "-T", service, "sh", "-ec", command],
+        check=True,
+        input=stdin,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def _add_admin_probe() -> None:
+    """Make the job try every address it could use to reach the admin pages."""
+    web_addresses = _exec("web", "hostname -i").split()
+    gateways = [
+        _exec(service, "ip route 2>/dev/null | awk '/^default/ {print $3}'")
+        for service in ("docker",)
+    ]
+    gateways.append(
+        _exec(
+            "web",
+            "python3 -c 'from act_ci.admin_access import default_gateways as g;"
+            ' print(*g())\'',
+        )
+    )
+    targets = [f"{address}:8080" for address in web_addresses]
+    for gateway in filter(None, " ".join(gateways).split()):
+        targets += [f"{gateway}:8755", f"{gateway}:8080"]
+    assert web_addresses and len(targets) > len(web_addresses), targets
+    print("==> The job will try to open the admin pages at:", " ".join(targets))
+    repo = "/data/fixtures/smoke-repo"
+    _exec("web", f"cat > {repo}/probe.js", stdin=ADMIN_PROBE_JS)
+    steps = (
+        "      - uses: actions/checkout@v4\n"
+        "      - name: Try to open the admin pages\n"
+        f"        run: node probe.js {' '.join(targets)}\n"
+    )
+    _exec("web", f"cat >> {repo}/.github/workflows/ci.yml", stdin=steps)
+    _exec("web", f"cd {repo} && git add . && git commit -q -m 'add admin probe'")
 
 
 def main() -> None:
@@ -136,6 +212,8 @@ def main() -> None:
             check=True,
         )
 
+        _add_admin_probe()
+
         # 1. Create an operator token through the Web UI
         code, tok_html, _ = _http("GET", "/tokens")
         assert code == 200
@@ -204,6 +282,14 @@ def main() -> None:
                 final_ui_status = st
                 break
             time.sleep(1.0)
+        job_log = "\n".join(step["log"] for job in live_data["jobs"] for step in job["steps"])
+        for line in job_log.splitlines():
+            if "ADMIN_PROBE" in line:
+                print("   ", line.strip())
+        if final_ui_status != "passed":
+            print("==> Run error:", live_data["run"].get("error_message"))
+            print(job_log)
+        assert "ADMIN_PROBE_BLOCKED" in job_log, "The job's admin page check didn't pass"
         assert final_ui_status == "passed", f"Expected passed, got {final_ui_status}"
 
         code, detail_html, _ = _http("GET", f"/runs/{run_id}")

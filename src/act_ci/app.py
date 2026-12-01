@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from act_ci import __version__
+from act_ci.admin_access import AdminAccess
 from act_ci.api_routes import api_router
 from act_ci.config import (
     Settings,
@@ -80,6 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.secret_box = secret_box
     app.state.csrf = csrf_signer
     app.state.admin_session = admin_session
+    app.state.admin_access = AdminAccess(cfg.login_proxies)
     app.state.login_limiter = login_limiter
     app.state.worker = worker
     app.state.service = service

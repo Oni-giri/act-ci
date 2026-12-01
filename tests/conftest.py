@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from act_ci import admin_access
 from act_ci.app import create_app
 from act_ci.config import Settings
 
@@ -52,6 +54,23 @@ def keep_tests_away_from_the_users_containers(
     if request.node.get_closest_marker("docker") is None:
         path = os.environ.get("PATH", os.defpath)
         monkeypatch.setenv("PATH", f"{blocked_container_clis}{os.pathsep}{path}")
+
+
+@pytest.fixture(autouse=True)
+def connect_from_this_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make TestClient connect like someone on this computer, unless a test says otherwise.
+
+    Without a password, the admin pages refuse any other connection. TestClient's own address
+    isn't a real IP address, and its host name is "testserver".
+    """
+    original = TestClient.__init__
+
+    def init(self: TestClient, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("client", ("127.0.0.1", 50000))
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(TestClient, "__init__", init)
+    monkeypatch.setattr(admin_access, "LOCAL_HOST_NAMES", frozenset({"localhost", "testserver"}))
 
 
 def init_local_git_fixture(repo_dir: Path, files: dict[str, str] | None = None) -> str:

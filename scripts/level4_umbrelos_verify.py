@@ -27,6 +27,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from level3_smoke_test import ADMIN_PROBE_JS  # noqa: E402
+
 CONTAINER = "umbrelos-test"
 APP_ID = "yakitori-act-ci"
 APP_PORT = 8755
@@ -200,6 +203,26 @@ def wait_app_ready(timeout_s: float = 120.0) -> str:
             return last_out
         time.sleep(2.0)
     raise RuntimeError(f"App {APP_ID} did not reach ready state; last state={last_out}")
+
+
+def admin_probe_targets() -> list[str]:
+    """Addresses a job could use to reach the admin pages, including Umbrel's own app port."""
+
+    def inspect(service: str, value: str) -> list[str]:
+        template = "{{range .NetworkSettings.Networks}}{{" + value + "}} {{end}}"
+        name = f"{APP_ID}_{service}_1"
+        result = run_cmd(
+            ["docker", "exec", CONTAINER, "docker", "inspect", "-f", template, name]
+        )
+        return result.stdout.split()
+
+    web_addresses = inspect("web", ".IPAddress")
+    gateways = inspect("web", ".Gateway") + inspect("docker", ".Gateway")
+    assert web_addresses and gateways, (web_addresses, gateways)
+    targets = [f"{address}:8080" for address in web_addresses]
+    for gateway in dict.fromkeys(gateways):
+        targets += [f"{gateway}:{APP_PORT}", f"{gateway}:8080"]
+    return targets
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -463,6 +486,8 @@ def main(argv: list[str] | None = None) -> None:
     created_run_id: str | None = None
     if dind_probe.returncode == 0:
         print("  Nested DinD inside containerized umbrelOS is OPERATIONAL! Running full workflow on fixture repo...")
+        probe_targets = admin_probe_targets()
+        print("  The job will try to open the admin pages at:", " ".join(probe_targets))
         trig_code, _, trig_body = http_req(
             "POST",
             f"http://127.0.0.1:{APP_PORT}/api/v1/runs",
@@ -471,6 +496,7 @@ def main(argv: list[str] | None = None) -> None:
                 {
                     "repo": "act-ci-self",
                     "ref": "main",
+                    "overlay": {"admin-probe.js": ADMIN_PROBE_JS},
                     "replacement_workflow": (
                         "name: UmbrelE2E\n"
                         "on: [push]\n"
@@ -480,6 +506,9 @@ def main(argv: list[str] | None = None) -> None:
                         "    steps:\n"
                         "      - name: Verify execution inside Umbrel app\n"
                         "        run: echo 'UMBREL_FULL_RUN_PASSED_OK'\n"
+                        "      - uses: actions/checkout@v4\n"
+                        "      - name: Try to open the admin pages\n"
+                        f"        run: node admin-probe.js {' '.join(probe_targets)}\n"
                     ),
                 }
             ).encode("utf-8"),
@@ -506,8 +535,13 @@ def main(argv: list[str] | None = None) -> None:
         assert lg_code == 200
         raw_log = json.loads(lg_body)["raw_log"]
         print(f"  Final status inside Umbrel: {final_status}")
+        for line in raw_log.splitlines():
+            if "ADMIN_PROBE" in line:
+                print("   ", line.strip())
+        assert "ADMIN_PROBE_OPENED" not in raw_log, "A job could open the admin pages on Umbrel"
         if final_status == "passed":
             assert "UMBREL_FULL_RUN_PASSED_OK" in raw_log
+            assert "ADMIN_PROBE_BLOCKED" in raw_log, "The job's admin page check didn't run"
             print("  Checklist 4 PASSED: Full workflow run executed and passed inside containerized umbrelOS!")
         else:
             print(f"  NOTE: Workflow inside nested containerized umbrelOS ended '{final_status}':\n{raw_log}")
