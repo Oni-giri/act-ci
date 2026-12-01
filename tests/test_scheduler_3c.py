@@ -562,12 +562,16 @@ def test_failed_cleanup_holds_reservation_until_slot_recovers_and_restart_cleans
 
     cleanup_should_succeed = False
 
-    async def fake_cleanup_and_reset(slot_state, *, strict=False):
+    async def fake_cleanup_and_reset(slot_state):
         return cleanup_should_succeed
+
+    async def fake_cleanup_before_run(slot=None, *, ignore_errors=True):
+        return True
 
     monkeypatch.setattr(worker, "_clone_and_checkout", fake_clone)
     monkeypatch.setattr(worker, "_invoke_act", fake_act)
     monkeypatch.setattr(worker, "_cleanup_and_reset_slot", fake_cleanup_and_reset)
+    monkeypatch.setattr(worker, "_cleanup_slot_daemon_containers", fake_cleanup_before_run)
 
     asyncio.run(worker.execute_claimed_run(claimed))
 
