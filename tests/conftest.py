@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,47 @@ from fastapi.testclient import TestClient
 
 from act_ci.app import create_app
 from act_ci.config import Settings
+
+
+# Settings that could point a test at the user's own Docker or Podman.
+CONTAINER_ENV_VARS = (
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "CONTAINER_HOST",
+    "CONTAINER_CONNECTION",
+    "ACT_CI_DOCKER_HOST",
+    "ACT_CI_DOCKER_HOSTS",
+    "ACT_CI_DOCKER_BINARY",
+    "ACT_CI_CGROUP_CTL_DIRS",
+)
+
+
+@pytest.fixture(scope="session")
+def blocked_container_clis(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A folder with fake ``docker`` and ``podman`` commands that always fail."""
+    folder = tmp_path_factory.mktemp("blocked-container-clis")
+    for name in ("docker", "podman"):
+        script = folder / name
+        script.write_text(f"#!/bin/sh\necho 'Tests cannot use the real {name}' >&2\nexit 1\n")
+        script.chmod(0o755)
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def keep_tests_away_from_the_users_containers(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    blocked_container_clis: Path,
+) -> None:
+    """Act-CI deletes every container on its Docker, so tests must never use the user's.
+
+    Tests marked ``docker`` use the real command, but only with ACT_CI_TEST_DOCKER_HOST.
+    """
+    for name in CONTAINER_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    if request.node.get_closest_marker("docker") is None:
+        path = os.environ.get("PATH", os.defpath)
+        monkeypatch.setenv("PATH", f"{blocked_container_clis}{os.pathsep}{path}")
 
 
 def init_local_git_fixture(repo_dir: Path, files: dict[str, str] | None = None) -> str:

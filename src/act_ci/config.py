@@ -176,10 +176,9 @@ def load_settings() -> Settings:
     data_dir = Path(os.environ.get("ACT_CI_DATA_DIR", "./data")).resolve()
     host = os.environ.get("ACT_CI_HOST", "0.0.0.0")
     port = int(os.environ.get("ACT_CI_PORT", "8080"))
-    docker_host = os.environ.get(
-        "ACT_CI_DOCKER_HOST",
-        os.environ.get("DOCKER_HOST", "unix:///var/run/dind/docker.sock"),
-    )
+    # Never use DOCKER_HOST: it's often the user's own Docker or Podman, and Act-CI deletes
+    # every container on the Docker it uses, plus unused networks and volumes.
+    docker_host = os.environ.get("ACT_CI_DOCKER_HOST", "unix:///var/run/dind/docker.sock")
     raw_docker_hosts = os.environ.get("ACT_CI_DOCKER_HOSTS", "").strip()
     if raw_docker_hosts:
         docker_hosts = tuple(h.strip() for h in raw_docker_hosts.split(",") if h.strip())
