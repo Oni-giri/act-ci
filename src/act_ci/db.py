@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS runs (
     exit_code INTEGER,
     error_message TEXT,
     triggered_by TEXT NOT NULL,
+    run_group TEXT,
+    replaced_by_run_id TEXT,
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT
@@ -344,6 +346,41 @@ class Database:
                     except Exception:
                         conn.execute("ROLLBACK;")
                         raise
+
+                # Migration 5: add run_group and replaced_by_run_id for opt-in outdated run cancellation
+                cur5 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 5"
+                ).fetchone()
+                if not cur5:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        run_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(runs)").fetchall()
+                        }
+                        if "run_group" not in run_cols:
+                            conn.execute("ALTER TABLE runs ADD COLUMN run_group TEXT")
+                        if "replaced_by_run_id" not in run_cols:
+                            conn.execute(
+                                "ALTER TABLE runs ADD COLUMN replaced_by_run_id TEXT"
+                            )
+                        conn.execute(
+                            "CREATE INDEX IF NOT EXISTS idx_runs_repo_group_status "
+                            "ON runs(repo_id, run_group, status)"
+                        )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+                else:
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_runs_repo_group_status "
+                        "ON runs(repo_id, run_group, status)"
+                    )
             finally:
                 conn.close()
 
@@ -641,17 +678,54 @@ class Database:
         encrypted_payload: str,
         callback_url: str | None,
         triggered_by: str,
+        run_group: str | None = None,
     ) -> dict[str, Any]:
+        run_row, _ = self.create_run_and_cancel_outdated(
+            repo_id=repo_id,
+            repo_name=repo_name,
+            requested_ref=requested_ref,
+            workflow_path=workflow_path,
+            event_name=event_name,
+            is_private=is_private,
+            has_overlay=has_overlay,
+            has_replacement_workflow=has_replacement_workflow,
+            encrypted_payload=encrypted_payload,
+            callback_url=callback_url,
+            triggered_by=triggered_by,
+            run_group=run_group,
+            cancel_outdated=False,
+        )
+        return run_row
+
+    def create_run_and_cancel_outdated(
+        self,
+        *,
+        repo_id: int,
+        repo_name: str,
+        requested_ref: str,
+        workflow_path: str | None,
+        event_name: str | None,
+        is_private: bool,
+        has_overlay: bool,
+        has_replacement_workflow: bool,
+        encrypted_payload: str,
+        callback_url: str | None,
+        triggered_by: str,
+        run_group: str | None = None,
+        cancel_outdated: bool = False,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Queue a new run and optionally cancel older runs in the same (repo, group) atomically."""
         run_id = f"run_{uuid.uuid4().hex[:16]}"
         now = utc_now_iso()
+        replaced_rows: list[dict[str, Any]] = []
         with self.connection(write=True) as conn:
             conn.execute(
                 """
                 INSERT INTO runs (
                     id, repo_id, repo_name, requested_ref, workflow_path, event_name,
                     is_private, has_overlay, has_replacement_workflow, encrypted_payload,
-                    callback_url, status, triggered_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+                    callback_url, status, triggered_by, run_group, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -666,11 +740,56 @@ class Database:
                     encrypted_payload,
                     callback_url,
                     triggered_by,
+                    run_group,
                     now,
                 ),
             )
+            if cancel_outdated and run_group:
+                older = conn.execute(
+                    """
+                    SELECT id, status FROM runs
+                    WHERE repo_id = ?
+                      AND run_group = ?
+                      AND id != ?
+                      AND status IN ('queued', 'running')
+                    ORDER BY created_at ASC, rowid ASC
+                    """,
+                    (repo_id, run_group, run_id),
+                ).fetchall()
+                replacement_msg = f"Replaced by {run_id}"
+                for old in older:
+                    old_id = old["id"]
+                    if old["status"] == "queued":
+                        conn.execute(
+                            """
+                            UPDATE runs
+                            SET status = 'cancelled',
+                                cancel_requested = 1,
+                                replaced_by_run_id = ?,
+                                error_message = ?,
+                                finished_at = ?
+                            WHERE id = ? AND status = 'queued'
+                            """,
+                            (run_id, replacement_msg, now, old_id),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE runs
+                            SET cancel_requested = 1,
+                                replaced_by_run_id = ?,
+                                error_message = ?
+                            WHERE id = ? AND status = 'running'
+                            """,
+                            (run_id, replacement_msg, old_id),
+                        )
+                    updated_old = conn.execute(
+                        "SELECT * FROM runs WHERE id = ?", (old_id,)
+                    ).fetchone()
+                    if updated_old:
+                        replaced_rows.append(dict(updated_old))
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-            return dict(row)
+            return dict(row), replaced_rows
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self.connection(write=False) as conn:
@@ -834,6 +953,36 @@ class Database:
             )
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return dict(row) if row else None
+
+    def claim_callback_delivery(self, run_id: str) -> bool:
+        """Atomically claim callback delivery so each run's callback is sent at most once."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                """
+                UPDATE runs
+                SET callback_status = 'sending'
+                WHERE id = ? AND callback_url IS NOT NULL AND callback_status IS NULL
+                """,
+                (run_id,),
+            )
+            return cur.rowcount == 1
+
+    def list_runs_needing_callback(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Return finished runs with a callback_url whose callback has not yet been claimed."""
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, callback_url, status
+                FROM runs
+                WHERE status IN ('passed', 'failed', 'cancelled', 'timed_out')
+                  AND callback_url IS NOT NULL
+                  AND callback_status IS NULL
+                ORDER BY finished_at ASC, rowid ASC
+                LIMIT ?
+                """,
+                (max(1, min(limit, 500)),),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def set_callback_status(self, run_id: str, callback_status: str) -> None:
         with self.connection(write=True) as conn:

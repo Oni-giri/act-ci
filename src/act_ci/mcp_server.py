@@ -208,6 +208,19 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                         "type": "string",
                         "description": "Optional HTTP(S) URL to POST {run_id, status} when the run finishes.",
                     },
+                    "group": {
+                        "type": "string",
+                        "description": "Optional per-repository concurrency group name (e.g. 'pr-42').",
+                    },
+                    "cancel_outdated": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": (
+                            "When true (requires group), cancels older queued or running runs in the same "
+                            "repository and group. Not for deployments: cancelling does not undo side effects "
+                            "already performed."
+                        ),
+                    },
                 },
                 "required": ["repo"],
                 "additionalProperties": False,

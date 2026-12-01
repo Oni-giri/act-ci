@@ -41,6 +41,7 @@
 
     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:13px;color:var(--ink-subtle)">
       <span id="run-status-glyph">{{ status_glyph(run.status) }}</span>
+      {% if run.group %}<span class="om-mark om-m-all om-mono">{{ run.group }}</span>{% endif %}
       {% if run.private %}<span class="om-mark om-m-sealed">Private</span>{% endif %}
       {% if run.has_overlay %}<span class="om-mark om-l-feat">overlay</span>{% endif %}
       {% if run.has_replacement_workflow %}<span class="om-mark om-m-adv om-mk-hollow">Replacement workflow</span>{% endif %}
@@ -82,7 +83,13 @@
       <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--text-danger)" stroke-width="1.6" aria-hidden="true" style="flex:none;margin-top:1px"><circle cx="8" cy="8" r="6"/><path d="M8 4.5v4M8 10.8v.4"/></svg>
       <div style="display:flex;flex-direction:column;gap:4px">
         <strong id="run-error-title" style="font-weight:600">{{ run.error_message or '' }}</strong>
-        <span style="color:var(--ink-2)">Inspect the failed step output below, then fix the workflow or re-run the commit.</span>
+        <span id="run-error-subtitle" style="color:var(--ink-2)">
+          {% if run.replaced_by_run_id %}
+            Superseded by newer run <a href="/runs/{{ run.replaced_by_run_id }}" class="om-mono">{{ run.replaced_by_run_id }}</a> in the same group.
+          {% else %}
+            Inspect the failed step output below, then fix the workflow or re-run the commit.
+          {% endif %}
+        </span>
       </div>
     </div>
   </div>
@@ -232,6 +239,18 @@
         <span class="om-prop-k">Event</span>
         <span class="om-mono" style="font-size:12px">{{ run.event or 'push' }}</span>
       </div>
+      {% if run.group %}
+      <div class="om-prop">
+        <span class="om-prop-k">Group</span>
+        <span class="om-mono" style="font-size:12px">{{ run.group }}</span>
+      </div>
+      {% endif %}
+      <div id="rail-replaced-by-row" class="om-prop" {% if not run.replaced_by_run_id %}style="display:none"{% endif %}>
+        <span class="om-prop-k">Replaced by</span>
+        <span id="rail-replaced-by" class="om-mono" style="font-size:12px">
+          {% if run.replaced_by_run_id %}<a href="/runs/{{ run.replaced_by_run_id }}">{{ run.replaced_by_run_id }}</a>{% endif %}
+        </span>
+      </div>
       <div class="om-prop">
         <span class="om-prop-k">Triggered by</span>
         <span class="om-mono" style="font-size:12px">{{ (run.triggered_by or 'admin-ui')|lower }}</span>
@@ -318,6 +337,18 @@
       if (r.error_message) {
         document.getElementById("run-error-wrap").style.display = "block";
         document.getElementById("run-error-title").textContent = r.error_message;
+      }
+      if (r.replaced_by_run_id) {
+        const sub = document.getElementById("run-error-subtitle");
+        if (sub) {
+          sub.innerHTML = 'Superseded by newer run <a href="/runs/' + encodeURIComponent(r.replaced_by_run_id) + '" class="om-mono">' + escapeHtml(r.replaced_by_run_id) + '</a> in the same group.';
+        }
+        const row = document.getElementById("rail-replaced-by-row");
+        const val = document.getElementById("rail-replaced-by");
+        if (row) row.style.display = "";
+        if (val) {
+          val.innerHTML = '<a href="/runs/' + encodeURIComponent(r.replaced_by_run_id) + '">' + escapeHtml(r.replaced_by_run_id) + '</a>';
+        }
       }
 
       let passed = 0, failed = 0, total = 0;
