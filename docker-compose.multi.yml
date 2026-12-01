@@ -100,8 +100,12 @@ x-dind-sidecar: &dind-sidecar
             printf 'ok=1\n' > "$${tmp}"
             ;;
           reset)
+            prev_peak=0
+            prev_oom_kill=0
             if [ -d "$${CG_RUN}" ]; then
               printf '1\n' > "$${CG_RUN}/cgroup.kill" 2>/dev/null || true
+              prev_peak="$$(cat "$${CG_RUN}/memory.peak" 2>/dev/null || echo 0)"
+              prev_oom_kill="$$(read_kv "$${CG_RUN}/memory.events" oom_kill)"
               for _ in 1 2 3 4 5 6 7 8 9 10; do
                 find "$${CG_RUN}" -depth -type d -exec rmdir {} + 2>/dev/null || true
                 [ ! -d "$${CG_RUN}" ] && break
@@ -121,8 +125,7 @@ x-dind-sidecar: &dind-sidecar
               printf 'ok=0\nerror=reset_cpu_max_failed\n' > "$${tmp}"; publish_resp "$${tmp}" "$${out}"; return 0
             fi
             printf 'ok=1\nmemory_peak=%s\noom_kill=%s\n' \
-              "$$(cat "$${CG_RUN}/memory.peak" 2>/dev/null || echo 0)" \
-              "$$(read_kv "$${CG_RUN}/memory.events" oom_kill)" > "$${tmp}"
+              "$${prev_peak}" "$${prev_oom_kill}" > "$${tmp}"
             ;;
           *)
             printf 'ok=0\nerror=unknown_cmd\n' > "$${tmp}"
@@ -145,12 +148,20 @@ x-dind-sidecar: &dind-sidecar
       dind_pid=$$!
       trap 'kill -TERM "$${helper_pid:-}" "$${dind_pid}" 2>/dev/null || true; wait "$${dind_pid}" 2>/dev/null || true; exit 0' TERM INT
       for _ in $$(seq 1 60); do
+        if ! kill -0 "$${dind_pid}" 2>/dev/null; then
+          exit 1
+        fi
         if [ -S /var/run/dind/docker.sock ]; then
           chmod 0666 /var/run/dind/docker.sock
           break
         fi
         sleep 0.5
       done
+      if [ ! -S /var/run/dind/docker.sock ]; then
+        kill -TERM "$${dind_pid}" 2>/dev/null || true
+        wait "$${dind_pid}" 2>/dev/null || true
+        exit 1
+      fi
       ensure_run_cgroup
       helper_loop &
       helper_pid=$$!

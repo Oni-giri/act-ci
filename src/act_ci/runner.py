@@ -408,6 +408,19 @@ class RunnerWorker:
                 run_row, slot_state=slot_state, defer_callback=True
             )
         except asyncio.CancelledError:
+            cur_row = self.db.get_run(run_id)
+            if cur_row and cur_row["status"] == "running":
+                self.db.finish_run(
+                    run_id,
+                    status="cancelled",
+                    exit_code=-1,
+                    error_message="Run interrupted by shutdown",
+                )
+                slot_state.healthy = False
+                slot_state.unhealthy_reason = (
+                    f"Shutdown interrupted cleanup for {run_id}; holding reservation until recovery"
+                )
+                slot_state.stuck_run_id = run_id
             raise
         except Exception as exc:
             logger.exception(
@@ -682,9 +695,9 @@ class RunnerWorker:
         try:
             slot.ensure_dirs()
             if workspace_dir.exists():
-                shutil.rmtree(workspace_dir, ignore_errors=True)
+                self._rmtree_force(workspace_dir)
             if run_tmp_dir.exists():
-                shutil.rmtree(run_tmp_dir, ignore_errors=True)
+                self._rmtree_force(run_tmp_dir)
             workspace_dir.mkdir(parents=True, mode=0o700)
             run_tmp_dir.mkdir(parents=True, mode=0o700)
 
@@ -769,7 +782,10 @@ class RunnerWorker:
                         with contextlib.suppress(asyncio.CancelledError):
                             await sampler_task
                     except asyncio.CancelledError:
-                        pass
+                        sampler_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await sampler_task
+                        raise
                 if sampler is not None:
                     sampled_metrics = sampler.metrics
                 if ctl is not None:
@@ -867,8 +883,8 @@ class RunnerWorker:
             )
         finally:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
-            shutil.rmtree(run_tmp_dir, ignore_errors=True)
-            shutil.rmtree(workspace_dir, ignore_errors=True)
+            self._rmtree_force(run_tmp_dir)
+            self._rmtree_force(workspace_dir)
             cleanup_ok = await self._cleanup_and_reset_slot(
                 slot_state, strict=self.settings.budgets_enabled
             )
@@ -1735,19 +1751,28 @@ class RunnerWorker:
             return 1, str(exc)
 
     @staticmethod
-    def _clear_directory_children(root: Path) -> None:
+    def _rmtree_force(path: Path) -> None:
+        if not path.exists() and not path.is_symlink():
+            return
+        if path.is_symlink() or not path.is_dir():
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            return
+        for dirpath, _, filenames in os.walk(path):
+            with contextlib.suppress(OSError):
+                os.chmod(dirpath, stat.S_IRWXU)
+            for fn in filenames:
+                with contextlib.suppress(OSError):
+                    os.chmod(os.path.join(dirpath, fn), stat.S_IRWXU)
+        shutil.rmtree(path, ignore_errors=True)
+
+    @classmethod
+    def _clear_directory_children(cls, root: Path) -> None:
         if not root.exists():
             return
         for child in root.iterdir():
             if child.is_dir() and not child.is_symlink():
-                # Ensure read-only git packfiles can be deleted
-                for dirpath, _, filenames in os.walk(child):
-                    with contextlib.suppress(OSError):
-                        os.chmod(dirpath, stat.S_IRWXU)
-                    for fn in filenames:
-                        with contextlib.suppress(OSError):
-                            os.chmod(os.path.join(dirpath, fn), stat.S_IRWXU)
-                shutil.rmtree(child, ignore_errors=True)
+                cls._rmtree_force(child)
             else:
                 child.unlink(missing_ok=True)
 
@@ -1780,6 +1805,11 @@ class RunnerWorker:
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 resp = await client.post(callback_url, json=payload)
                 self.db.set_callback_status(run_id, f"http_{resp.status_code}")
+        except asyncio.CancelledError:
+            # Release claim so a restarted worker can retry delivery instead of leaving 'sending' stuck.
+            with contextlib.suppress(Exception):
+                self.db.set_callback_status(run_id, None)
+            raise
         except Exception as exc:
             logger.warning("Callback delivery failed for %s: %s", run_id, exc)
             self.db.set_callback_status(run_id, "delivery_failed")

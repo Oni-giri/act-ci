@@ -380,11 +380,11 @@ class CiService:
     ) -> tuple[int | None, float | None]:
         clean_ram: int | None = None
         if ram_mb is not None:
-            if isinstance(ram_mb, bool):
+            if isinstance(ram_mb, (bool, float)):
                 raise ValidationApiError("ram_mb must be an integer between 64 and 1048576")
             try:
                 clean_ram = int(ram_mb)
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 raise ValidationApiError(
                     "ram_mb must be an integer between 64 and 1048576"
                 ) from exc

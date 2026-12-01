@@ -1676,3 +1676,76 @@ def test_ui_runs_and_run_detail_live_3c_fields(tmp_path: Path) -> None:
     wait_html = client.get(f"/runs/{r_wait.id}").text
     assert "pending slot" in wait_html
     assert "Needs 4096 MB RAM; 2048 MB available" in wait_html
+
+
+def test_review2_polish_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1) Non-integer float ram_mb rejected with ValidationApiError (not silently truncated or OverflowError)
+    app = create_app(_make_settings(tmp_path, ram_budget_mb=6144, cpu_budget=4.0))
+    svc = app.state.service
+    for bad_ram in (128.9, float("inf"), float("nan")):
+        with pytest.raises(ValidationApiError):
+            svc.create_repo_admin(
+                name="bad-ram-float",
+                git_url="https://github.com/example/bad.git",
+                default_ram_mb=bad_ram,  # type: ignore[arg-type]
+            )
+
+    # 2) ACT_CI_CGROUP_CTL_DIRS="/ctl0," for 2 hosts preserves (Path('/ctl0'), None)
+    monkeypatch.setenv("ACT_CI_DOCKER_HOSTS", "unix:///a.sock,unix:///b.sock")
+    monkeypatch.setenv("ACT_CI_CGROUP_CTL_DIRS", "/var/run/actci-ctl-0,")
+    monkeypatch.setenv("ACT_CI_RAM_BUDGET_MB", "6144")
+    monkeypatch.setenv("ACT_CI_CPU_BUDGET", "4")
+    loaded = load_settings()
+    assert loaded.cgroup_ctl_dirs == (Path("/var/run/actci-ctl-0"), None)
+    validate_scheduler_settings(loaded)
+
+    # 3) Cancelled _deliver_callback releases claim back to NULL so retry is possible
+    repo = svc.create_repo_admin(name="r-cb", git_url="https://github.com/example/r-cb.git")
+    run = app.state.db.create_run(
+        repo_id=repo["id"],
+        repo_name="r-cb",
+        requested_ref="main",
+        workflow_path=None,
+        event_name=None,
+        is_private=False,
+        has_overlay=False,
+        has_replacement_workflow=False,
+        encrypted_payload="",
+        callback_url="http://127.0.0.1:9999/hook",
+        triggered_by="admin-ui",
+    )
+    app.state.db.finish_run(run["id"], status="passed", exit_code=0)
+
+    async def _cancel_during_callback() -> None:
+        worker: RunnerWorker = app.state.worker
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+
+        async def slow_getaddrinfo(*args, **kwargs):
+            started.set()
+            await asyncio.sleep(30)
+
+        monkeypatch.setattr(loop, "getaddrinfo", slow_getaddrinfo)
+        task = asyncio.create_task(
+            worker._deliver_callback("http://127.0.0.1:9999/hook", run["id"], "passed")
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        assert app.state.db.get_run(run["id"])["callback_status"] == "sending"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    app2 = create_app(
+        _make_settings(
+            tmp_path / "cb2",
+            ram_budget_mb=6144,
+            cpu_budget=4.0,
+            allow_loopback_callbacks=True,
+        )
+    )
+    app2.state.db = app.state.db
+    app2.state.worker.db = app.state.db
+    app = app2
+    asyncio.run(_cancel_during_callback())
+    assert app.state.db.get_run(run["id"])["callback_status"] is None
+    assert any(item["id"] == run["id"] for item in app.state.db.list_runs_needing_callback())

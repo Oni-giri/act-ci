@@ -1628,7 +1628,7 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def set_callback_status(self, run_id: str, callback_status: str) -> None:
+    def set_callback_status(self, run_id: str, callback_status: str | None) -> None:
         with self.connection(write=True) as conn:
             conn.execute(
                 "UPDATE runs SET callback_status = ? WHERE id = ?",

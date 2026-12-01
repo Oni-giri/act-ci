@@ -190,13 +190,14 @@ def load_settings() -> Settings:
 
     raw_ctl_dirs = os.environ.get("ACT_CI_CGROUP_CTL_DIRS", "").strip()
     if raw_ctl_dirs:
-        trimmed_ctl = raw_ctl_dirs.rstrip(",").strip()
-        if trimmed_ctl:
-            cgroup_ctl_dirs: tuple[Path | None, ...] = tuple(
-                Path(p.strip()) if p.strip() else None for p in trimmed_ctl.split(",")
-            )
-        else:
-            cgroup_ctl_dirs = ()
+        ctl_parts = [
+            Path(p.strip()) if p.strip() else None for p in raw_ctl_dirs.split(",")
+        ]
+        # Tolerate a single accidental trailing comma after matching all docker_hosts,
+        # while preserving intentional empty slots like "/var/run/actci-ctl-0," for 2 hosts.
+        if len(ctl_parts) == len(docker_hosts) + 1 and ctl_parts[-1] is None:
+            ctl_parts.pop()
+        cgroup_ctl_dirs: tuple[Path | None, ...] = tuple(ctl_parts)
     else:
         cgroup_ctl_dirs = ()
 

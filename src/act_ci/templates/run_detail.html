@@ -528,7 +528,8 @@
           jobsHtml += iconHtml;
           jobsHtml += '<span style="font-weight:500;color:var(--ink)">' + escapeHtml(step.step_name) + '</span>';
           jobsHtml += '<span class="om-mark om-m-all">' + escapeHtml((step.stage || "main").toLowerCase()) + '</span>';
-          jobsHtml += '<span class="om-step-t">' + escapeHtml(step.status) + '</span></summary>';
+          const stepStatusLabel = String(step.status || "").replace(/_/g, " ").replace(/^./, function (c) { return c.toUpperCase(); });
+          jobsHtml += '<span class="om-step-t">' + escapeHtml(stepStatusLabel) + '</span></summary>';
           jobsHtml += '<div style="padding:6px 0 8px 24px"><pre class="om-log-pre">' + escapeHtml(step.log || "(no output)") + '</pre></div></details>';
         }
         jobsHtml += '</div></section>';
