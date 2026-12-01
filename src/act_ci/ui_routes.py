@@ -156,25 +156,42 @@ def _effective_request_host(request: Request) -> str:
 
 
 def _verify_same_origin_headers(request: Request) -> None:
-    """Enforce Origin / Referer host match on state-changing requests when present."""
+    """Enforce same-origin headers on state-changing UI requests.
+
+    Safari (even with no extensions) can send ``Origin: null`` on legitimate
+    same-origin form POSTs (e.g. Private Browsing, tracking protection, or
+    post-redirect) while still sending ``Sec-Fetch-Site: same-origin`` and/or a
+    same-host ``Referer``. Allow ``Origin: null`` only when one of those
+    same-origin signals matches; always reject cross-site Fetch Metadata and
+    always enforce the HttpOnly CSRF cookie + HMAC token in ``_require_csrf``.
+    """
     expected_host = _effective_request_host(request)
     if not expected_host:
         return
 
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
+        raise ForbiddenError(
+            f"Cross-origin request rejected (Sec-Fetch-Site: {sec_fetch_site})"
+        )
+
+    referer = request.headers.get("referer")
+    referer_host_matches = False
+    if referer:
+        parsed_ref = urlparse(referer.strip())
+        if not parsed_ref.netloc or parsed_ref.netloc.lower() != expected_host:
+            raise ForbiddenError("Cross-origin request rejected (Referer mismatch)")
+        referer_host_matches = True
+
     origin = request.headers.get("origin")
     if origin:
         if origin.strip().lower() == "null":
+            if sec_fetch_site == "same-origin" or referer_host_matches:
+                return
             raise ForbiddenError("Cross-origin request rejected (null Origin)")
         parsed = urlparse(origin.strip())
         if not parsed.netloc or parsed.netloc.lower() != expected_host:
             raise ForbiddenError("Cross-origin request rejected (Origin mismatch)")
-        return
-
-    referer = request.headers.get("referer")
-    if referer:
-        parsed = urlparse(referer.strip())
-        if not parsed.netloc or parsed.netloc.lower() != expected_host:
-            raise ForbiddenError("Cross-origin request rejected (Referer mismatch)")
 
 
 def _require_csrf(request: Request, csrf_token: str | None) -> None:
@@ -293,6 +310,7 @@ def _render_template(
     ctx.update(_shell_counts_and_repos(svc))
     ctx.update(extra)
     resp = templates.TemplateResponse(request, template_name, ctx, status_code=status_code)
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     if needs_cookie:
         resp.set_cookie(
             key=CSRF_COOKIE_NAME,
@@ -331,6 +349,7 @@ def _render_login_template(
     resp = templates.TemplateResponse(
         request, "login.html", ctx, status_code=status_code
     )
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     if needs_cookie:
         resp.set_cookie(
             key=CSRF_COOKIE_NAME,

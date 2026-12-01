@@ -199,6 +199,48 @@ def test_csrf_session_cookie_binding_ttl_and_origin_enforcement(
         )
         assert good_origin.status_code == 303
 
+        # Unverified Origin: null (no Sec-Fetch-Site: same-origin and no matching Referer) MUST fail
+        bare_null = client_a.post(
+            "/tokens",
+            data={"csrf_token": csrf_a, "name": "bare-null", "role": "operator"},
+            headers={"Origin": "null"},
+        )
+        assert bare_null.status_code == 403
+
+        # Sandboxed cross-site iframe (Origin: null + Sec-Fetch-Site: cross-site) MUST fail
+        cross_site_null = client_a.post(
+            "/tokens",
+            data={"csrf_token": csrf_a, "name": "cross-null", "role": "operator"},
+            headers={"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+        )
+        assert cross_site_null.status_code == 403
+
+        # Safari same-origin form POST (Origin: null + Sec-Fetch-Site: same-origin) succeeds with valid CSRF
+        safari_sfs = client_a.post(
+            "/tokens",
+            data={"csrf_token": csrf_a, "name": "safari-sfs", "role": "operator"},
+            headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"},
+        )
+        assert safari_sfs.status_code == 201
+        assert "safari-sfs" in safari_sfs.text
+
+        # Safari/WebKit same-origin form POST (Origin: null + matching Referer) succeeds with valid CSRF
+        safari_ref = client_a.post(
+            "/tokens",
+            data={"csrf_token": csrf_a, "name": "safari-ref", "role": "operator"},
+            headers={"Origin": "null", "Referer": "http://testserver/tokens"},
+        )
+        assert safari_ref.status_code == 201
+        assert "safari-ref" in safari_ref.text
+
+        # Safari Origin: null with same-origin headers STILL fails if CSRF token is missing/invalid
+        safari_bad_csrf = client_a.post(
+            "/tokens",
+            data={"csrf_token": "forged", "name": "safari-bad", "role": "operator"},
+            headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"},
+        )
+        assert safari_bad_csrf.status_code == 403
+
 
 # ---------------------------------------------------------------------------
 # ISSUE-03: ACT_CI_ALLOW_LOCAL_REPOS defaults to False
