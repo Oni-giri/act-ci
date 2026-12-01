@@ -1158,7 +1158,7 @@ class RunnerWorker:
         branch_name = (
             requested_ref
             if re.match(r"^[A-Za-z0-9._-]+$", requested_ref)
-            and requested_ref != commit_sha
+            and requested_ref not in ("HEAD", commit_sha)  # Git doesn't allow a branch named HEAD
             else "act-ci"
         )
         await self._exec_git(
