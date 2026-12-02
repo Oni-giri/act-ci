@@ -41,6 +41,7 @@ from act_ci.models import (
     ValidationApiError,
     WorkflowLimitView,
 )
+from act_ci.reuse import validate_reuse_hours
 from act_ci.security import (
     SecretBox,
     SecretMasker,
@@ -52,6 +53,9 @@ REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
 SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 GROUP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+# GitHub job IDs: start with a letter or '_', then letters, digits, '-' or '_'. The value is
+# passed to act as an argument, so it must never start with '-'.
+JOB_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")
 # Choices offered by "Clear old logs" in the admin UI, in days.
 LOG_RETENTION_CHOICES_DAYS = (7, 30, 90, 180, 365)
 MAX_LOG_RETENTION_DAYS = 3650
@@ -74,6 +78,22 @@ def compute_duration_seconds(started_at: str | None, finished_at: str | None) ->
     if not end_dt:
         return None
     return max(0.0, round((end_dt - start_dt).total_seconds(), 2))
+
+
+def validate_job_id(job: str | None) -> str | None:
+    """Return a safe job ID for act's -j, None when no job was chosen."""
+    if job is None:
+        return None
+    if not isinstance(job, str):
+        raise ValidationApiError("job must be a string")
+    if not job.strip():
+        return None
+    if job != job.strip() or not JOB_ID_RE.fullmatch(job):
+        raise ValidationApiError(
+            "job must be one job ID: start with a letter or '_', then use only letters, "
+            "digits, '-' or '_' (up to 100 characters)"
+        )
+    return job
 
 
 def validate_relative_workspace_path(rel_path: str, *, allow_git_dir: bool = False) -> str:
@@ -436,6 +456,7 @@ class CiService:
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
         secrets_dict: dict[str, str] | None = None,
+        reuse_max_age_hours: Any = 0,
     ) -> dict[str, Any]:
         clean_name = name.strip()
         if not REPO_NAME_RE.match(clean_name):
@@ -454,6 +475,7 @@ class CiService:
             default_ram_mb, default_cpus
         )
         self._validate_against_server_budget(clean_ram, clean_cpus)
+        clean_reuse_hours = self._validate_reuse_hours(reuse_max_age_hours)
 
         enc_cred = ""
         if credential_type in ("token", "deploy_key"):
@@ -469,7 +491,7 @@ class CiService:
         secret_keys_json = json.dumps(sorted(cleaned_secrets.keys()))
         effective_dind = bool(allow_dind and self.settings.allow_dind_jobs)
 
-        return self.db.create_repo(
+        created = self.db.create_repo(
             name=clean_name,
             git_url=clean_url,
             credential_type=credential_type,
@@ -482,6 +504,10 @@ class CiService:
             default_ram_mb=clean_ram,
             default_cpus=clean_cpus,
         )
+        if clean_reuse_hours:
+            self.db.set_repo_reuse_max_age_hours(created["id"], clean_reuse_hours)
+            created = self.db.get_repo_by_id(created["id"]) or created
+        return created
 
     def update_repo_admin(
         self,
@@ -501,6 +527,7 @@ class CiService:
         secrets_updates: dict[str, str] | None = None,
         replace_secrets: bool = False,
         remove_secret_keys: list[str] | None = None,
+        reuse_max_age_hours: Any = None,
     ) -> dict[str, Any]:
         existing = self.db.get_repo_by_id(repo_id)
         if not existing:
@@ -532,6 +559,11 @@ class CiService:
             eff_cpus = default_cpus
         clean_ram, clean_cpus = self._validate_optional_resource_limits(eff_ram, eff_cpus)
         self._validate_against_server_budget(clean_ram, clean_cpus)
+        clean_reuse_hours = (
+            None
+            if reuse_max_age_hours is None
+            else self._validate_reuse_hours(reuse_max_age_hours)
+        )
 
         if credential_type in ("none", "global"):
             enc_cred = ""
@@ -579,7 +611,17 @@ class CiService:
         )
         if not updated:
             raise NotFoundError(f"Repository id={repo_id} not found")
+        if clean_reuse_hours is not None:
+            self.db.set_repo_reuse_max_age_hours(repo_id, clean_reuse_hours)
+            updated = self.db.get_repo_by_id(repo_id) or updated
         return updated
+
+    @staticmethod
+    def _validate_reuse_hours(value: Any) -> int:
+        try:
+            return validate_reuse_hours(value)
+        except ValueError as exc:
+            raise ValidationApiError(str(exc)) from exc
 
     def set_workflow_resource_limit_admin(
         self,
@@ -773,6 +815,7 @@ class CiService:
             allow_dind=bool(self.settings.allow_dind_jobs and row.get("allow_dind")),
             default_ram_mb=row.get("default_ram_mb"),
             default_cpus=row.get("default_cpus"),
+            reuse_max_age_hours=int(row.get("reuse_max_age_hours") or 0),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -1073,6 +1116,7 @@ class CiService:
                 run_group = grp
             if req.cancel_outdated and not run_group:
                 raise ValidationApiError("cancel_outdated requires a non-empty group")
+            job_filter = validate_job_id(req.job)
             resolved_ram_mb, ram_limit_source, resolved_cpus, cpu_limit_source = (
                 self._resolve_run_limits(
                     repo_row=repo_row,
@@ -1124,6 +1168,8 @@ class CiService:
             ram_limit_source=ram_limit_source,
             cpu_limit_source=cpu_limit_source,
             allow_dind=effective_allow_dind,
+            job_filter=job_filter,
+            skip_reuse=not req.reuse,
         )
 
         self._audit(
@@ -1189,6 +1235,8 @@ class CiService:
             masker.mask(row["run_group"]) if row.get("run_group") else None
         )
         replaced_by_shown: str | None = row.get("replaced_by_run_id")
+        job_shown: str | None = row.get("job_filter")
+        reused_from_shown: str | None = row.get("reused_from_run_id")
         wait_reason_shown: str | None = (
             masker.mask(wait_reason)
             if (wait_reason and row["status"] == "queued")
@@ -1206,6 +1254,8 @@ class CiService:
             group_shown = None
             replaced_by_shown = None
             wait_reason_shown = None
+            job_shown = None
+            reused_from_shown = None
         elif can_inspect_private and row["encrypted_payload"]:
             try:
                 payload = json.loads(self.secret_box.decrypt_str(row["encrypted_payload"]))
@@ -1271,6 +1321,10 @@ class CiService:
             group=group_shown,
             replaced_by_run_id=replaced_by_shown,
             resources=resources_view,
+            job=masker.mask(job_shown) if job_shown else None,
+            partial=bool(row.get("job_filter")),
+            reused=bool(row.get("reused_from_run_id")),
+            reused_from_run_id=reused_from_shown,
         )
 
     def list_runs(
@@ -1440,6 +1494,7 @@ class CiService:
             private=bool(row["is_private"]),
             jobs=jobs_order,
             raw_log="\n".join(raw_chunks),
+            partial=bool(row.get("job_filter")),
         )
 
     def cancel_run(self, principal: Principal, run_id: str) -> RunPublicView:
@@ -1479,6 +1534,82 @@ class CiService:
         )
         return self._serialize_run(
             updated, principal, masker, self.db.get_run_resources(updated["id"])
+        )
+
+    def run_again(self, principal: Principal, run_id: str) -> RunPublicView:
+        """Queue the same run again at the same commit, and never reuse a result for it."""
+        self._require_role(
+            principal, ("admin", "operator"), action="runs.run_again", run_id=run_id
+        )
+        row = self.db.get_run(run_id)
+        if not row:
+            self._audit(principal, "runs.run_again", "not_found", run_id=run_id)
+            raise NotFoundError(f"Run '{run_id}' not found")
+        repo_row = self.db.get_repo_by_id(row["repo_id"])
+        if not repo_row:
+            raise NotFoundError(f"Repository for run '{run_id}' no longer exists")
+        resources_row = self.db.get_run_resources(run_id) or {}
+        req_ram = (
+            resources_row.get("requested_ram_mb")
+            if resources_row.get("ram_limit_source") == "request"
+            else None
+        )
+        req_cpus = (
+            resources_row.get("requested_cpus")
+            if resources_row.get("cpu_limit_source") == "request"
+            else None
+        )
+        try:
+            ram_mb, ram_src, cpus, cpu_src = self._resolve_run_limits(
+                repo_row=repo_row,
+                workflow_path=None if row["has_replacement_workflow"] else row["workflow_path"],
+                req_ram_mb=req_ram,
+                req_cpus=req_cpus,
+            )
+        except ValidationApiError as exc:
+            self._audit(
+                principal,
+                "runs.run_again",
+                f"invalid_request:{exc.detail}",
+                repo_name=repo_row["name"],
+                run_id=run_id,
+            )
+            raise
+        new_row, _ = self.db.create_run_and_cancel_outdated(
+            repo_id=repo_row["id"],
+            repo_name=repo_row["name"],
+            requested_ref=row["commit_sha"] or row["requested_ref"],
+            workflow_path=row["workflow_path"],
+            event_name=row["event_name"],
+            is_private=bool(row["is_private"]),
+            has_overlay=bool(row["has_overlay"]),
+            has_replacement_workflow=bool(row["has_replacement_workflow"]),
+            encrypted_payload=row["encrypted_payload"] or "",
+            callback_url=None,
+            triggered_by=principal.token_name,
+            run_group=row.get("run_group"),
+            requested_ram_mb=ram_mb,
+            requested_cpus=cpus,
+            ram_limit_source=ram_src,
+            cpu_limit_source=cpu_src,
+            allow_dind=bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind")),
+            job_filter=row.get("job_filter"),
+            skip_reuse=True,
+        )
+        self._audit(
+            principal,
+            "runs.run_again",
+            f"ok:from={run_id}",
+            repo_name=repo_row["name"],
+            run_id=new_row["id"],
+        )
+        if self.on_run_enqueued:
+            self.on_run_enqueued()
+        return self._serialize_run(
+            new_row,
+            principal,
+            self.build_masker_for_repo(repo_row),
+            self.db.get_run_resources(new_row["id"]),
         )
 
     def get_run_private_overlay_admin_or_operator(

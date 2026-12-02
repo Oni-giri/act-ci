@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS repos (
     allow_dind INTEGER NOT NULL DEFAULT 0 CHECK (allow_dind IN (0, 1)),
     default_ram_mb INTEGER,
     default_cpus REAL,
+    reuse_max_age_hours INTEGER NOT NULL DEFAULT 0,
     encrypted_secrets TEXT NOT NULL DEFAULT '',
     secret_keys_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
@@ -97,6 +98,10 @@ CREATE TABLE IF NOT EXISTS runs (
     triggered_by TEXT NOT NULL,
     run_group TEXT,
     replaced_by_run_id TEXT,
+    job_filter TEXT,
+    reuse_key TEXT,
+    reused_from_run_id TEXT,
+    skip_reuse INTEGER NOT NULL DEFAULT 0 CHECK (skip_reuse IN (0, 1)),
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT
@@ -549,6 +554,8 @@ class Database:
                         "ON run_resources(reservation_active, slot_id)"
                     )
 
+                self._migrate_run_options(conn, now)
+
                 # Migration 11: settings for the Impact page (estimated GitHub cost avoided)
                 cur11 = conn.execute(
                     "SELECT 1 FROM schema_migrations WHERE version = 11"
@@ -608,6 +615,52 @@ class Database:
                         raise
             finally:
                 conn.close()
+
+    @staticmethod
+    def _migrate_run_options(conn: sqlite3.Connection, now: str) -> None:
+        """Migration 9: run only chosen jobs (ACT-26) and reuse passing results (ACT-8)."""
+        cur9 = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 9"
+        ).fetchone()
+        if cur9:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_runs_reuse ON runs(repo_id, reuse_key)"
+            )
+            return
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            run_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()
+            }
+            if "job_filter" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN job_filter TEXT")
+            if "reuse_key" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN reuse_key TEXT")
+            if "reused_from_run_id" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN reused_from_run_id TEXT")
+            if "skip_reuse" not in run_cols:
+                conn.execute(
+                    "ALTER TABLE runs ADD COLUMN skip_reuse "
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (skip_reuse IN (0, 1))"
+                )
+            repo_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(repos)").fetchall()
+            }
+            if "reuse_max_age_hours" not in repo_cols:
+                conn.execute(
+                    "ALTER TABLE repos ADD COLUMN reuse_max_age_hours INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_runs_reuse ON runs(repo_id, reuse_key)"
+            )
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?)",
+                (now,),
+            )
+            conn.execute("COMMIT;")
+        except Exception:
+            conn.execute("ROLLBACK;")
+            raise
 
     # ---- Global Git Credential ----
 
@@ -1028,6 +1081,8 @@ class Database:
         ram_limit_source: str | None = None,
         cpu_limit_source: str | None = None,
         allow_dind: bool = False,
+        job_filter: str | None = None,
+        skip_reuse: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Queue a new run and optionally cancel older runs in the same (repo, group) atomically."""
         run_id = f"run_{uuid.uuid4().hex[:16]}"
@@ -1039,8 +1094,9 @@ class Database:
                 INSERT INTO runs (
                     id, repo_id, repo_name, requested_ref, workflow_path, event_name,
                     is_private, has_overlay, has_replacement_workflow, encrypted_payload,
-                    callback_url, status, triggered_by, run_group, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
+                    callback_url, status, triggered_by, run_group, job_filter, skip_reuse,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -1056,6 +1112,8 @@ class Database:
                     callback_url,
                     triggered_by,
                     run_group,
+                    job_filter,
+                    1 if skip_reuse else 0,
                     now,
                 ),
             )
@@ -1633,6 +1691,58 @@ class Database:
                 "UPDATE runs SET commit_sha = ? WHERE id = ?",
                 (commit_sha, run_id),
             )
+
+    # ---- Reusing passing results (ACT-8) ----
+
+    def set_repo_reuse_max_age_hours(self, repo_id: int, hours: int) -> None:
+        with self.connection(write=True) as conn:
+            conn.execute(
+                "UPDATE repos SET reuse_max_age_hours = ? WHERE id = ?",
+                (hours, repo_id),
+            )
+
+    def set_run_reuse_key(self, run_id: str, reuse_key: str) -> None:
+        with self.connection(write=True) as conn:
+            conn.execute(
+                "UPDATE runs SET reuse_key = ? WHERE id = ?",
+                (reuse_key, run_id),
+            )
+
+    def set_run_reused_from(self, run_id: str, original_run_id: str) -> None:
+        with self.connection(write=True) as conn:
+            conn.execute(
+                "UPDATE runs SET reused_from_run_id = ? WHERE id = ?",
+                (original_run_id, run_id),
+            )
+
+    def find_reusable_run(
+        self,
+        *,
+        repo_id: int,
+        reuse_key: str,
+        is_private: bool,
+        finished_since: str,
+        exclude_run_id: str,
+    ) -> dict[str, Any] | None:
+        """Newest run that really ran and passed with the same key, privacy and repository."""
+        with self.connection(write=False) as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM runs
+                WHERE repo_id = ?
+                  AND reuse_key = ?
+                  AND status = 'passed'
+                  AND exit_code = 0
+                  AND reused_from_run_id IS NULL
+                  AND is_private = ?
+                  AND finished_at >= ?
+                  AND id != ?
+                ORDER BY finished_at DESC, rowid DESC
+                LIMIT 1
+                """,
+                (repo_id, reuse_key, 1 if is_private else 0, finished_since, exclude_run_id),
+            ).fetchone()
+            return dict(row) if row else None
 
     def request_cancel_run(self, run_id: str) -> tuple[dict[str, Any] | None, bool]:
         """Request cancellation. If queued, transitions immediately to cancelled."""

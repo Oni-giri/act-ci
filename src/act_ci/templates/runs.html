@@ -127,6 +127,8 @@
             </td>
             <td>
               {{ status_glyph(run.status) }}
+              {% if run.partial %}<span class="om-mark om-m-adv om-mk-hollow" title="Only some jobs ran{% if run.job %}: {{ run.job }} and the jobs it needs{% endif %}">Partial{% if run.job %} · <span class="om-mono">{{ run.job }}</span>{% endif %}</span>{% endif %}
+              {% if run.reused %}<span class="om-mark om-l-feat" title="Nothing ran: the result of an identical recent pass was reused">Reused</span>{% endif %}
               {% if run.status == 'queued' and run.wait_reason and run.wait_reason != 'Ready to start' %}
                 <div style="font-size:11.5px;color:var(--ink-subtle);margin-top:2px">{{ run.wait_reason }}</div>
               {% endif %}
@@ -217,6 +219,11 @@
             <label for="trig-wf" class="om-label">Workflow path</label>
             <input id="trig-wf" type="text" name="workflow" class="om-fld om-mono" placeholder=".github/workflows/ci.yml">
             <span class="om-hint">Leave blank to run the repository's default workflows unchanged.</span>
+          </div>
+          <div class="om-field-stack">
+            <label for="trig-job" class="om-label">Only this job (optional)</label>
+            <input id="trig-job" type="text" name="job" class="om-fld om-mono" placeholder="test" maxlength="100" pattern="[A-Za-z_][A-Za-z0-9_\-]*">
+            <span class="om-hint">A job ID from the workflow. Jobs it needs also run. The run is marked partial, so a pass doesn't mean every job passed.</span>
           </div>
           <div class="om-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
             <div style="display:flex;flex-direction:column;gap:2px">

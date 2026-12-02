@@ -89,6 +89,10 @@ class SecretBox:
             self._raw, b"act-ci-admin-session-v1", hashlib.sha256
         ).digest()
 
+    def derive_run_reuse_secret(self) -> bytes:
+        """Key for the hashes that decide whether a passing result can be reused."""
+        return hmac.new(self._raw, b"act-ci-run-reuse-v1", hashlib.sha256).digest()
+
 
 def generate_api_token() -> tuple[str, str, str]:
     """Return (raw_token, token_hash, token_prefix). Raw token is shown only once."""

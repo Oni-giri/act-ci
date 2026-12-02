@@ -228,6 +228,12 @@ def _require_csrf(request: Request, csrf_token: str | None) -> None:
         raise ForbiddenError("Invalid or missing CSRF token")
 
 
+def _is_partial_run(r: Any) -> bool:
+    if isinstance(r, dict):
+        return bool(r.get("job_filter"))
+    return bool(getattr(r, "partial", False))
+
+
 def _filter_attention_runs(runs: list[Any]) -> list[Any]:
     """Return unresolved failures that need human attention.
 
@@ -246,6 +252,9 @@ def _filter_attention_runs(runs: list[Any]) -> list[Any]:
         if st in ("running", "queued"):
             seen_refs.add(key)
         elif st == "passed":
+            if _is_partial_run(r):
+                # Only some jobs ran, so this pass doesn't show a failure was fixed.
+                continue
             passed_repos.add(repo_name)
             seen_refs.add(key)
         elif st in ("failed", "timed_out"):
@@ -633,6 +642,7 @@ async def ui_trigger_run(
     group: str = Form(default=""),
     ram_mb: str = Form(default=""),
     cpus: str = Form(default=""),
+    job: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
@@ -658,6 +668,7 @@ async def ui_trigger_run(
         group=group.strip() or None,
         ram_mb=parsed_ram,
         cpus=parsed_cpus,
+        job=job.strip() or None,
     )
     run = svc.trigger_run(ADMIN_PRINCIPAL, req)
     return RedirectResponse(url=f"/runs/{run.id}", status_code=303)
@@ -754,6 +765,20 @@ async def ui_cancel_run(
     return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 
+@ui_router.post("/runs/{run_id}/run-again")
+async def ui_run_again(
+    run_id: str,
+    request: Request,
+    csrf_token: str = Form(default=""),
+) -> Response:
+    """Run the same commit and settings again, even if a passing result could be reused."""
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    run = svc.run_again(ADMIN_PRINCIPAL, run_id)
+    return RedirectResponse(url=f"/runs/{run.id}", status_code=303)
+
+
 # ---- Repos Page ----
 
 
@@ -781,6 +806,7 @@ async def ui_repos_page(
             "default_image": r["default_image"],
             "timeout_seconds": r["timeout_seconds"],
             "allow_dind": bool(cfg.allow_dind_jobs and r.get("allow_dind")),
+            "reuse_max_age_hours": int(r.get("reuse_max_age_hours") or 0),
             "secret_keys": sec_keys,
             "updated_at": r["updated_at"],
         }
@@ -841,6 +867,7 @@ async def ui_create_repo(
     timeout_seconds: int = Form(default=DEFAULT_TIMEOUT_SECONDS),
     allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
+    reuse_hours: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
@@ -856,6 +883,7 @@ async def ui_create_repo(
             timeout_seconds=timeout_seconds,
             allow_dind=bool(allow_dind),
             secrets_dict=secrets_dict,
+            reuse_max_age_hours=reuse_hours.strip() or 0,
         )
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
     except ApiError as exc:
@@ -880,6 +908,7 @@ async def ui_update_repo(
     allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
     clear_secrets: str | None = Form(default=None),
+    reuse_hours: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
@@ -898,6 +927,7 @@ async def ui_update_repo(
             allow_dind=bool(allow_dind),
             secrets_updates=secrets_updates,
             replace_secrets=bool(clear_secrets),
+            reuse_max_age_hours=reuse_hours.strip() or 0,
         )
         return RedirectResponse(url="/repos?flash=Repository+updated", status_code=303)
     except ApiError as exc:

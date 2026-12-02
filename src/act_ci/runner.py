@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from act_ci import __version__ as ACT_CI_VERSION
 from act_ci.cgroup_ctl import (
     MEASUREMENT_SOURCE_CGROUP_V2,
     CgroupCtlClient,
@@ -41,6 +42,15 @@ from act_ci.image_cleanup import (
     save_last_used,
     update_last_used,
 )
+from act_ci.reuse import (
+    ReuseInputs,
+    compute_reuse_key,
+    deployment_reason,
+    parse_act_version,
+    parse_image_id,
+    read_workflow_texts,
+    reuse_cutoff_iso,
+)
 from act_ci.metrics import (
     MEASUREMENT_SOURCE_SAMPLED,
     DockerStatsSampler,
@@ -50,6 +60,7 @@ from act_ci.service import (
     compute_duration_seconds,
     is_disallowed_callback_ip,
     validate_callback_url,
+    validate_job_id,
     validate_relative_workspace_path,
 )
 from act_ci.security import SecretBox, SecretMasker
@@ -242,6 +253,7 @@ class RunnerWorker:
         self._callback_tasks: set[asyncio.Task[None]] = set()
         self._inflight_callback_runs: set[str] = set()
         self._callback_semaphore = asyncio.Semaphore(5)
+        self._act_version_cache: str | None = None
 
     @property
     def slot(self) -> Slot:
@@ -860,6 +872,21 @@ class RunnerWorker:
                 run_tmp_dir=run_tmp_dir,
             )
 
+            # Reuse a recent identical pass if the repository allows it (raises _ResultReused).
+            reuse_args: dict[str, Any] = dict(
+                run_row=run_row,
+                repo_row=repo_row,
+                slot=slot,
+                commit_sha=commit_sha,
+                secrets_dict=secrets_dict,
+                workflow_arg=workflow_arg,
+                ram_mb=req_ram_mb,
+                cpus=req_cpus,
+            )
+            store_key_after_pass = await self._check_for_reusable_result(
+                workspace_dir=workspace_dir, **reuse_args
+            )
+
             # Configure whole-run cgroup v2 limits inside the sidecar if enabled
             if ctl is not None:
                 await ctl.reset()
@@ -948,6 +975,29 @@ class RunnerWorker:
                 final_exit_code = act_rc
                 final_error = f"act exited with code {act_rc}"
 
+            if final_status == "passed" and store_key_after_pass:
+                # The runner image was pulled during this run, so its ID is known now.
+                late_key, _ = await self._reuse_key_for_run(**reuse_args)
+                if late_key:
+                    self.db.set_run_reuse_key(run_id, late_key)
+
+        except _ResultReused as reused:
+            final_status = "passed"
+            final_exit_code = 0
+            final_error = None
+            self.db.set_run_reused_from(run_id, reused.original_run_id)
+            self._append_system_step(
+                run_id,
+                step_id="reuse",
+                step_name="Reuse a recent passing result",
+                status="passed",
+                exit_code=0,
+                text=(
+                    f"Run {reused.original_run_id} passed at {reused.finished_at} with the same "
+                    "commit, workflow, settings, secrets, runner image and act version, so its "
+                    "result was reused and nothing was run. Use Run again to run it anyway.\n"
+                ),
+            )
         except _RunCancelled:
             final_status = "cancelled"
             final_exit_code = -1
@@ -1475,6 +1525,7 @@ class RunnerWorker:
         artifact_addr: str | None = None,
         artifact_port: int | None = None,
         slot: Slot | None = None,
+        job: str | None = None,
     ) -> list[str]:
         """Build nektos/act v0.2.98 invocation using verified flags only (copy mode, JSON output)."""
         target_slot = slot or self.slot
@@ -1517,6 +1568,10 @@ class RunnerWorker:
             cmd.extend(["-P", f"{label}={default_image}"])
         if workflow_arg:
             cmd.extend(["-W", workflow_arg])
+        # Checked again here: the job ID becomes an act argument.
+        safe_job = validate_job_id(job)
+        if safe_job:
+            cmd.extend(["-j", safe_job])
         return cmd
 
     async def _invoke_act(
@@ -1569,6 +1624,7 @@ class RunnerWorker:
             artifact_dir=artifact_dir,
             artifact_addr=artifact_addr,
             slot=target_slot,
+            job=run_row.get("job_filter"),
         )
 
         act_home = run_tmp_dir / "act-home"
@@ -1919,7 +1975,8 @@ class RunnerWorker:
             return
         if not self.db.claim_callback_delivery(run_id):
             return
-        payload = {"run_id": run_id, "status": status}
+        payload: dict[str, Any] = {"run_id": run_id, "status": status}
+        payload.update(self._callback_result_details(run_id))
         allow_loopback = self.settings.allow_loopback_callbacks
         try:
             validate_callback_url(callback_url, allow_loopback=allow_loopback)
@@ -1949,6 +2006,164 @@ class RunnerWorker:
         except Exception as exc:
             logger.warning("Callback delivery failed for %s: %s", run_id, exc)
             self.db.set_callback_status(run_id, "delivery_failed")
+
+    async def _check_for_reusable_result(
+        self,
+        *,
+        run_row: dict[str, Any],
+        repo_row: dict[str, Any],
+        slot: Slot,
+        commit_sha: str,
+        secrets_dict: dict[str, str],
+        workspace_dir: Path,
+        workflow_arg: str | None,
+        ram_mb: int | None,
+        cpus: float | None,
+    ) -> bool:
+        """Raise _ResultReused if an identical recent run passed and the repository allows reuse.
+
+        Runs after checkout (when the commit is known) and before act starts. Returns True when
+        the key couldn't be made only because the runner image isn't on the slot yet, so it can
+        be stored after a pass.
+        """
+        hours = int(repo_row.get("reuse_max_age_hours") or 0)
+        if hours <= 0:
+            return False
+        run_id = run_row["id"]
+
+        def note(text: str) -> None:
+            self._append_system_step(
+                run_id,
+                step_id="reuse",
+                step_name="Reuse a recent passing result",
+                status="skipped",
+                text=text + "\n",
+            )
+
+        reason = deployment_reason(
+            run_row.get("event_name"), read_workflow_texts(workspace_dir, workflow_arg)
+        )
+        if reason:
+            note(f"Not reused, because {reason}. Deployments always run.")
+            return False
+        key, why_not = await self._reuse_key_for_run(
+            run_row=run_row,
+            repo_row=repo_row,
+            slot=slot,
+            commit_sha=commit_sha,
+            secrets_dict=secrets_dict,
+            workflow_arg=workflow_arg,
+            ram_mb=ram_mb,
+            cpus=cpus,
+        )
+        if key is None:
+            note(f"Not reused, because {why_not}.")
+            return why_not == _IMAGE_NOT_PULLED
+        self.db.set_run_reuse_key(run_id, key)
+        if run_row.get("skip_reuse"):
+            note("Not reused, because this run asked to always run.")
+            return False
+        original = self.db.find_reusable_run(
+            repo_id=repo_row["id"],
+            reuse_key=key,
+            is_private=bool(run_row.get("is_private")),
+            finished_since=reuse_cutoff_iso(hours),
+            exclude_run_id=run_id,
+        )
+        if original is None:
+            note(f"No identical run passed in the last {hours} hours, so this one runs.")
+            return False
+        raise _ResultReused(original["id"], str(original.get("finished_at") or ""))
+
+    async def _reuse_key_for_run(
+        self,
+        *,
+        run_row: dict[str, Any],
+        repo_row: dict[str, Any],
+        slot: Slot,
+        commit_sha: str,
+        secrets_dict: dict[str, str],
+        workflow_arg: str | None,
+        ram_mb: int | None,
+        cpus: float | None,
+    ) -> tuple[str | None, str]:
+        """The keyed hash of everything that affects this run, or (None, why not)."""
+        act_version = await self._act_version()
+        if not act_version:
+            return None, "the act version couldn't be read"
+        default_image = str(repo_row["default_image"])
+        image_id = await self._image_id(slot, default_image)
+        if not image_id:
+            return None, _IMAGE_NOT_PULLED
+        payload: dict[str, Any] = {}
+        if run_row.get("encrypted_payload"):
+            payload = json.loads(self.secret_box.decrypt_str(run_row["encrypted_payload"]))
+        overlay = payload.get("overlay") if isinstance(payload.get("overlay"), dict) else {}
+        inputs = ReuseInputs(
+            act_ci_version=ACT_CI_VERSION,
+            repo_id=int(repo_row["id"]),
+            git_url=str(repo_row["git_url"]),
+            commit_sha=commit_sha,
+            workflow_path=run_row.get("workflow_path"),
+            workflow_arg=workflow_arg,
+            event_name=run_row.get("event_name"),
+            job=run_row.get("job_filter"),
+            overlay={str(k): str(v) for k, v in overlay.items()},
+            replacement_workflow=payload.get("replacement_workflow") or None,
+            secrets=dict(secrets_dict),
+            default_image=default_image,
+            image_id=image_id,
+            platform_labels=ACT_PLATFORM_LABELS,
+            act_version=act_version,
+            ram_mb=ram_mb,
+            cpus=cpus,
+            budgets_enabled=self.settings.budgets_enabled,
+            allow_dind=bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind")),
+            concurrent_jobs=max(1, self.settings.concurrent_jobs),
+            artifact_server=os.environ.get("ACT_CI_ARTIFACT_SERVER", "0").lower()
+            in ("1", "true", "yes"),
+            timeout_seconds=max(1, int(repo_row.get("timeout_seconds") or 1800)),
+            is_private=bool(run_row.get("is_private")),
+        )
+        return compute_reuse_key(self.secret_box.derive_run_reuse_secret(), inputs), ""
+
+    async def _act_version(self) -> str | None:
+        if self._act_version_cache is None:
+            rc, out = await self._run_short_cmd([self.settings.act_binary, "--version"])
+            if rc == 0:
+                self._act_version_cache = parse_act_version(out)
+        return self._act_version_cache
+
+    async def _image_id(self, slot: Slot, image: str) -> str | None:
+        """The runner image's ID (digest) on the slot's Docker, or None if it isn't there."""
+        docker = self.settings.docker_binary
+        if not image or image.startswith("-") or not shutil.which(docker):
+            return None
+        rc, out = await self._run_short_cmd(
+            [docker, "-H", slot.docker_host, "image", "inspect", "--format", "{{.Id}}", image]
+        )
+        return parse_image_id(out) if rc == 0 else None
+
+    def _callback_result_details(self, run_id: str) -> dict[str, Any]:
+        """Extra callback fields, so a partial run is never read as a full pass."""
+        row = self.db.get_run(run_id) or {}
+        details: dict[str, Any] = {}
+        if row.get("job_filter"):
+            details["partial"] = True
+            details["job"] = row["job_filter"]
+        if row.get("reused_from_run_id"):
+            details["reused_from_run_id"] = row["reused_from_run_id"]
+        return details
+
+
+_IMAGE_NOT_PULLED = "the runner image isn't on this slot yet"
+
+
+class _ResultReused(Exception):
+    def __init__(self, original_run_id: str, finished_at: str) -> None:
+        super().__init__(original_run_id)
+        self.original_run_id = original_run_id
+        self.finished_at = finished_at
 
 
 class _RunCancelled(Exception):
