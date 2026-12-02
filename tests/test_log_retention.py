@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from act_ci.db import LOG_CLEARED_PREFIX, Database
+from tests.old_log_storage import LOG_TEXT_COLUMNS, store_logs_like_0_2_1
 
 
 def _iso_days_ago(days: int) -> str:
@@ -110,11 +111,12 @@ def test_clear_old_logs_rejects_out_of_range_days(client: TestClient) -> None:
 
 def _actual_log_bytes(db: Database) -> int:
     with db.connection() as conn:
-        rows = conn.execute("SELECT log_text FROM run_steps").fetchall()
+        run_ids = [r["id"] for r in conn.execute("SELECT id FROM runs").fetchall()]
     return sum(
-        len(r["log_text"].encode("utf-8"))
-        for r in rows
-        if not r["log_text"].startswith(LOG_CLEARED_PREFIX)
+        len(step["log_text"].encode("utf-8"))
+        for run_id in run_ids
+        for step in db.list_run_steps(run_id)
+        if not step["log_text"].startswith(LOG_CLEARED_PREFIX)
     )
 
 
@@ -163,6 +165,7 @@ def test_migration_fills_log_sizes_for_existing_logs(client: TestClient) -> None
     svc.clear_logs_older_than_admin(30)
 
     # Put the database back to how v0.1.6 left it, then open it again.
+    store_logs_like_0_2_1(db)
     with db.connection(write=True) as conn:
         conn.execute("DROP TABLE run_log_sizes")
         conn.execute("DELETE FROM schema_migrations WHERE version = 4")
@@ -208,7 +211,7 @@ def test_runs_page_reads_no_log_text_and_stays_off_the_event_loop(
             on_event_loop.append(False)
 
         def authorize(action: int, table: str | None, column: str | None, *_: object) -> int:
-            if action == sqlite3.SQLITE_READ and (table, column) == ("run_steps", "log_text"):
+            if action == sqlite3.SQLITE_READ and (table, column) in LOG_TEXT_COLUMNS:
                 log_reads.append(f"{table}.{column}")
             return sqlite3.SQLITE_OK
 
