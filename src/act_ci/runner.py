@@ -24,6 +24,7 @@ import httpx
 
 from act_ci import __version__ as ACT_CI_VERSION
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
+from act_ci import github_store
 from act_ci.cgroup_ctl import (
     MEASUREMENT_SOURCE_CGROUP_V2,
     CgroupCtlClient,
@@ -32,6 +33,8 @@ from act_ci.cgroup_ctl import (
 )
 from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
+from act_ci.github import parse_github_repo
+from act_ci.github_integration import build_pr_event, github_secret_values
 from act_ci.image_cleanup import (
     IMAGE_INSPECT_FORMAT,
     Image,
@@ -67,6 +70,7 @@ from act_ci.service import (
     validate_relative_workspace_path,
 )
 from act_ci.security import SecretBox, SecretMasker
+from act_ci.untrusted import UntrustedCodeRefused, prepare_untrusted_workspace
 
 logger = logging.getLogger("act_ci.runner")
 
@@ -856,7 +860,16 @@ class RunnerWorker:
             credential = global_value
             credential_type = global_type if (global_value and global_type != "none") else "none"
         secrets_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
-        masker = SecretMasker([credential, *secrets_dict.values()])
+        masker = SecretMasker(
+            [credential, *secrets_dict.values(), *github_secret_values(self.db, self.secret_box)]
+        )
+        # Pull request runs started by the GitHub integration. Fork PR code is untrusted: it
+        # gets no secrets, no saved clone credential and no Docker access.
+        pr_commit = github_store.pr_commit_for_run(self.db, run_id)
+        untrusted = bool(pr_commit and pr_commit["is_fork"])
+        if untrusted:
+            credential, credential_type, secrets_dict = "", "none", {}
+            repo_row = {**repo_row, "allow_dind": 0}
         default_branch_only = default_branch_only_keys(repo_row) & secrets_dict.keys()
         changed = bool(run_row.get("has_overlay") or run_row.get("has_replacement_workflow"))
 
@@ -931,13 +944,29 @@ class RunnerWorker:
                 read_remote_refs=bool(default_branch_only) and not changed,
             )
             self.db.set_run_commit_sha(run_id, commit_sha)
+            event_path: Path | None = None
+            act_cwd: Path | None = None
+            if pr_commit is not None:
+                event_path, act_cwd = self._prepare_pr_checkout(
+                    pr_commit=pr_commit,
+                    repo_row=repo_row,
+                    commit_sha=commit_sha,
+                    untrusted=untrusted,
+                    workspace_dir=workspace_dir,
+                    run_tmp_dir=run_tmp_dir,
+                )
             self._append_system_step(
                 run_id,
                 step_id="checkout",
                 step_name="Clone repository",
                 status="passed",
                 exit_code=0,
-                text=f"Checked out commit {commit_sha}\n",
+                text=f"Checked out commit {commit_sha}\n"
+                + (
+                    "Untrusted fork pull request: no secrets, saved credentials or Docker access.\n"
+                    if untrusted
+                    else ""
+                ),
             )
             run_secrets = choose_run_secrets(
                 secrets_dict,
@@ -1015,6 +1044,8 @@ class RunnerWorker:
                     masker=masker,
                     deadline=deadline,
                     slot_state=slot_state,
+                    event_path=event_path,
+                    act_cwd=act_cwd,
                 )
             finally:
                 # What it has seen so far stays in image_watcher.refs.
@@ -1229,6 +1260,40 @@ class RunnerWorker:
             ],
             limit=2 * MAX_NETWORKS,
         )
+
+    def _prepare_pr_checkout(
+        self,
+        *,
+        pr_commit: dict[str, Any],
+        repo_row: dict[str, Any],
+        commit_sha: str,
+        untrusted: bool,
+        workspace_dir: Path,
+        run_tmp_dir: Path,
+    ) -> tuple[Path, Path | None]:
+        """Check a PR checkout and write act's event file. Returns (event file, act's cwd)."""
+        expected = str(pr_commit["head_sha"]).lower()
+        if commit_sha.strip().lower() != expected:
+            raise _CloneFailed(
+                1,
+                f"Checked out {commit_sha} but the pull request commit is {expected}; "
+                "not running a different commit",
+            )
+        act_cwd: Path | None = None
+        if untrusted:
+            try:
+                prepare_untrusted_workspace(workspace_dir)
+            except UntrustedCodeRefused as exc:
+                raise _CloneFailed(1, f"Not running this fork pull request: {exc}") from None
+            # act reads .actrc from its working folder, so it runs from an empty one.
+            act_cwd = run_tmp_dir / "act-cwd"
+            act_cwd.mkdir(mode=0o700, exist_ok=True)
+        event_path = run_tmp_dir / "pr-event.json"
+        event_path.write_text(
+            json.dumps(build_pr_event(pr_commit, parse_github_repo(repo_row.get("git_url")))),
+            encoding="utf-8",
+        )
+        return event_path, act_cwd
 
     def _is_cancelled(
         self, run_id: str, slot_state: SlotState | None = None
@@ -1647,6 +1712,7 @@ class RunnerWorker:
         artifact_port: int | None = None,
         slot: Slot | None = None,
         job: str | None = None,
+        event_path: Path | None = None,
     ) -> list[str]:
         """Build nektos/act v0.2.98 invocation using verified flags only (copy mode, JSON output)."""
         target_slot = slot or self.slot
@@ -1687,6 +1753,8 @@ class RunnerWorker:
             cmd.extend(["--artifact-server-port", str(port)])
         for label in ACT_PLATFORM_LABELS:
             cmd.extend(["-P", f"{label}={default_image}"])
+        if event_path is not None:
+            cmd.extend(["--eventpath", str(event_path)])
         if workflow_arg:
             cmd.extend(["-W", workflow_arg])
         # Checked again here: the job ID becomes an act argument.
@@ -1708,6 +1776,8 @@ class RunnerWorker:
         masker: SecretMasker,
         deadline: float,
         slot_state: SlotState | None = None,
+        event_path: Path | None = None,
+        act_cwd: Path | None = None,
     ) -> int:
         target_state = slot_state or self.slots[0]
         target_slot = target_state.slot
@@ -1746,6 +1816,7 @@ class RunnerWorker:
             artifact_addr=artifact_addr,
             slot=target_slot,
             job=run_row.get("job_filter"),
+            event_path=event_path,
         )
 
         act_home = run_tmp_dir / "act-home"
@@ -1763,7 +1834,7 @@ class RunnerWorker:
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            cwd=str(workspace_dir),
+            cwd=str(act_cwd or workspace_dir),
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,

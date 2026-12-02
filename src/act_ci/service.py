@@ -380,6 +380,7 @@ class CiService:
                 values.append(cred)
             sec_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
             values.extend(sec_dict.values())
+        values.extend(self._github_secret_values())
         return SecretMasker(values)
 
     def build_global_masker(self) -> SecretMasker:
@@ -390,7 +391,13 @@ class CiService:
                 values.append(cred)
             sec_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
             values.extend(sec_dict.values())
+        values.extend(self._github_secret_values())
         return SecretMasker(values)
+
+    def _github_secret_values(self) -> list[str]:
+        from act_ci.github_integration import github_secret_values
+
+        return github_secret_values(self.db, self.secret_box)
 
     # ---- Admin: Tokens Management ----
 

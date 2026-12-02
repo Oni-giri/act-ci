@@ -255,6 +255,9 @@
           {{ icon_access() }}API tokens
           <span class="om-count">{{ nav_tokens_count }}</span>
         </a>
+        <a class="om-nav {% if active_nav == 'github' %}om-nav-on{% endif %}" href="/github" {% if active_nav == 'github' %}aria-current="page"{% endif %}>
+          {{ icon_pipeline() }}GitHub
+        </a>
         <a class="om-nav {% if active_nav == 'activity' %}om-nav-on{% endif %}" href="/activity" {% if active_nav == 'activity' %}aria-current="page"{% endif %}>
           {{ icon_shield_check() }}Activity log
           {% if nav_denied_count > 0 %}
@@ -288,6 +291,7 @@
     <a class="om-nav {% if active_nav == 'repos' %}om-nav-on{% endif %}" href="/repos">Repos</a>
     <a class="om-nav {% if active_nav == 'impact' %}om-nav-on{% endif %}" href="/impact">Impact</a>
     <a class="om-nav {% if active_nav == 'tokens' %}om-nav-on{% endif %}" href="/tokens">Tokens</a>
+    <a class="om-nav {% if active_nav == 'github' %}om-nav-on{% endif %}" href="/github">GitHub</a>
     <a class="om-nav {% if active_nav == 'activity' %}om-nav-on{% endif %}" href="/activity">Activity</a>
     <span style="display:inline-flex;align-items:center;gap:6px;padding:0 6px;font-size:12.5px;color:var(--ink-2)">
       <span>Dark</span>

@@ -23,6 +23,8 @@ from act_ci.config import (
     validate_scheduler_settings,
 )
 from act_ci.db import Database
+from act_ci.github_integration import GitHubIntegration
+from act_ci.github_routes import github_admin_router, github_webhook_router
 from act_ci.log_reads import LogReadPool
 from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError, Principal
@@ -110,16 +112,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         get_busy_slot_count=worker.busy_slot_count,
     )
 
+    github = GitHubIntegration(db=db, secret_box=secret_box, settings=cfg, service=service)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if cfg.enable_worker:
             await worker.start()
+            await github.start()
         drain_signals = install_drain_signal_handlers(service) if cfg.enable_worker else []
         try:
             yield
         finally:
             remove_drain_signal_handlers(drain_signals)
             if cfg.enable_worker:
+                await github.stop()
                 await worker.stop()
 
     app = FastAPI(
@@ -140,6 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.worker = worker
     app.state.service = service
     app.state.log_reads = LogReadPool()
+    app.state.github = github
 
     @app.exception_handler(AdminLoginRedirect)
     async def handle_admin_login_redirect(
@@ -195,6 +202,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(api_router)
+    app.include_router(github_webhook_router)
     app.include_router(mcp_router)
     app.include_router(ui_router)
+    app.include_router(github_admin_router)
     return app
