@@ -2006,6 +2006,10 @@ class RunnerWorker:
             cmd.extend(["--env", f"ACTIONS_CACHE_URL={cache_url}"])
         # Raw sockets could send packets the job firewall doesn't expect (ACT-30).
         cmd.extend(["--container-cap-drop", "NET_RAW"])
+        if not allow_dind:
+            # act restricts workflow container options and host folder volumes itself when
+            # it has no Docker socket ("auto"); say so explicitly, so nothing can turn it off.
+            cmd.extend(["--container-options-policy", "restrict"])
         if allow_dind:
             cmd.extend(
                 [
