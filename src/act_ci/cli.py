@@ -23,8 +23,9 @@ def main() -> None:
         factory=True,
         host=settings.host,
         port=settings.port,
-        proxy_headers=True,
-        forwarded_allow_ips="*",
+        # Keep each connection's real address. Otherwise, any client, including a job, could
+        # choose its own with X-Forwarded-For. See admin_access.py.
+        proxy_headers=False,
     )
 
 

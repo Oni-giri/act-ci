@@ -32,6 +32,9 @@ services:
           sleep 0.5
         done
         wait "$$dind_pid"
+    # Keep jobs away from web, which uses this Docker through the shared socket file instead.
+    networks:
+      - jobs
     volumes:
       - dind-storage:/var/lib/docker
       - dind-run:/var/run/dind
@@ -54,6 +57,7 @@ services:
       ACT_CI_ALLOW_LOCAL_REPOS: "${ACT_CI_ALLOW_LOCAL_REPOS:-0}"
       ACT_CI_ALLOW_DIND_JOBS: "${ACT_CI_ALLOW_DIND_JOBS:-1}"
       ACT_CI_ADMIN_PASSWORD: "${ACT_CI_ADMIN_PASSWORD:-}"
+      ACT_CI_LOGIN_PROXIES: "${ACT_CI_LOGIN_PROXIES:-}"
       ACT_CI_MASTER_KEY: "${ACT_CI_MASTER_KEY:-}"
       ACT_CI_CSRF_SECRET: "${ACT_CI_CSRF_SECRET:-}"
       ACT_CI_DEFAULT_RUNNER_IMAGE: "${ACT_CI_DEFAULT_RUNNER_IMAGE:-}"
@@ -61,6 +65,9 @@ services:
     volumes:
       - app-data:/data
       - dind-run:/var/run/dind
+
+networks:
+  jobs:
 
 volumes:
   app-data:

@@ -55,12 +55,21 @@ from act_ci.security import SecretBox, SecretMasker
 
 logger = logging.getLogger("act_ci.runner")
 
+# Docker's output can include warnings. Container IDs and volume names never contain spaces.
+_CONTAINER_ID_RE = re.compile(r"[0-9a-f]{12,64}")
+_IMAGE_ID_RE = re.compile(r"sha256:[0-9a-f]{64}")
+_VOLUME_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
 ACT_PLATFORM_LABELS = (
     "ubuntu-latest",
     "ubuntu-24.04",
     "ubuntu-22.04",
     "ubuntu-20.04",
 )
+
+
+def _matching_lines(pattern: re.Pattern[str], output: str) -> list[str]:
+    return [line for line in map(str.strip, output.splitlines()) if pattern.fullmatch(line)]
 
 
 @dataclass
@@ -580,7 +589,7 @@ class RunnerWorker:
         rc, out = await self._run_short_cmd([*docker, "image", "ls", "-q", "--no-trunc"])
         if rc != 0:
             return rc, out
-        listed = {line for line in out.split() if line.startswith("sha256:")}
+        listed = set(_matching_lines(_IMAGE_ID_RE, out))
         images: list[Image] = []
         if listed:
             rc, out = await self._run_short_cmd(
@@ -597,13 +606,17 @@ class RunnerWorker:
         if rc != 0:
             return rc, out
         in_use: set[str] = set()
-        if out.split():
+        container_ids = _matching_lines(_CONTAINER_ID_RE, out)
+        if container_ids:
             rc, out = await self._run_short_cmd(
-                [*docker, "container", "inspect", "--format", "{{.Image}}", *out.split()]
+                [*docker, "container", "inspect", "--format", "{{.Image}}", *container_ids]
             )
             if rc != 0:
                 return rc, out
-            in_use = set(out.split())
+            used = _matching_lines(_IMAGE_ID_RE, out)
+            if len(used) != len(container_ids):
+                return 1, f"Could not tell which images are in use: {out}"
+            in_use = set(used)
 
         now = time.time()
         seen_path = slot.images_first_seen_path
@@ -1758,21 +1771,21 @@ class RunnerWorker:
         )
         if rc != 0:
             return ignore_errors
-        if out.strip():
-            container_ids = [cid.strip() for cid in out.splitlines() if cid.strip()]
-            if container_ids:
-                rm_rc, _ = await self._run_short_cmd(
-                    [docker, "-H", target_slot.docker_host, "rm", "-f", "-v", *container_ids],
-                    timeout=30.0,
-                )
-                if rm_rc != 0 and not ignore_errors:
-                    return False
-                verify_rc, verify_out = await self._run_short_cmd(
-                    [docker, "-H", target_slot.docker_host, "ps", "-aq"],
-                    timeout=15.0,
-                )
-                if (verify_rc != 0 or verify_out.strip()) and not ignore_errors:
-                    return False
+        container_ids = _matching_lines(_CONTAINER_ID_RE, out)
+        if container_ids:
+            rm_rc, _ = await self._run_short_cmd(
+                [docker, "-H", target_slot.docker_host, "rm", "-f", "-v", *container_ids],
+                timeout=30.0,
+            )
+            if rm_rc != 0 and not ignore_errors:
+                return False
+            verify_rc, verify_out = await self._run_short_cmd(
+                [docker, "-H", target_slot.docker_host, "ps", "-aq"],
+                timeout=15.0,
+            )
+            left = _matching_lines(_CONTAINER_ID_RE, verify_out)
+            if (verify_rc != 0 or left) and not ignore_errors:
+                return False
         await self._run_short_cmd(
             [docker, "-H", target_slot.docker_host, "network", "prune", "-f"],
             timeout=15.0,
@@ -1786,7 +1799,7 @@ class RunnerWorker:
             [docker, "-H", target_slot.docker_host, "volume", "ls", "-q"],
             timeout=15.0,
         )
-        if rc != 0 or out.strip():
+        if rc != 0 or _matching_lines(_VOLUME_NAME_RE, out):
             logger.error("Volumes could not be cleared on %s: %s", target_slot.slot_id, out.strip())
             return ignore_errors
         return True

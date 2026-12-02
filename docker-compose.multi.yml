@@ -168,8 +168,12 @@ x-dind-sidecar: &dind-sidecar
       wait "$${dind_pid}"
 
 services:
+  # Keep jobs away from web and from the other slot. web uses each slot's Docker through its
+  # shared socket file instead.
   docker-0:
     <<: *dind-sidecar
+    networks:
+      - jobs-0
     volumes:
       - dind-storage-0:/var/lib/docker
       - dind-run-0:/var/run/dind
@@ -177,6 +181,8 @@ services:
 
   docker-1:
     <<: *dind-sidecar
+    networks:
+      - jobs-1
     volumes:
       - dind-storage-1:/var/lib/docker
       - dind-run-1:/var/run/dind
@@ -210,6 +216,7 @@ services:
       ACT_CI_ALLOW_LOCAL_REPOS: "${ACT_CI_ALLOW_LOCAL_REPOS:-0}"
       ACT_CI_ALLOW_DIND_JOBS: "${ACT_CI_ALLOW_DIND_JOBS:-1}"
       ACT_CI_ADMIN_PASSWORD: "${ACT_CI_ADMIN_PASSWORD:-}"
+      ACT_CI_LOGIN_PROXIES: "${ACT_CI_LOGIN_PROXIES:-}"
       ACT_CI_MASTER_KEY: "${ACT_CI_MASTER_KEY:-}"
       ACT_CI_CSRF_SECRET: "${ACT_CI_CSRF_SECRET:-}"
       ACT_CI_CONCURRENT_JOBS: "${ACT_CI_CONCURRENT_JOBS:-1}"
@@ -219,6 +226,10 @@ services:
       - dind-run-1:/var/run/dind-1
       - dind-ctl-0:/var/run/actci-ctl-0
       - dind-ctl-1:/var/run/actci-ctl-1
+
+networks:
+  jobs-0:
+  jobs-1:
 
 volumes:
   app-data:

@@ -30,6 +30,7 @@ class FakeDocker:
         self.images: dict[str, tuple[list[str], list[str]]] = {}
         self.in_use: dict[str, str] = {}
         self.fail: str | None = None
+        self.warning = ""
         self.calls: list[list[str]] = []
         self.now = 1_000_000.0
         monkeypatch.setattr(runner_module.shutil, "which", lambda _name: "/usr/bin/docker")
@@ -41,6 +42,10 @@ class FakeDocker:
         return [cmd[2:] for cmd in self.calls if cmd[:2] == ["image", "rm"]]
 
     async def run(self, cmd: list[str], *, timeout: float = 15.0) -> tuple[int, str]:
+        rc, out = await self._run(cmd)
+        return rc, self.warning + out  # Act-CI reads warnings and output together
+
+    async def _run(self, cmd: list[str]) -> tuple[int, str]:
         assert cmd[1] == "-H"
         args = cmd[3:]
         self.calls.append(args)
@@ -58,6 +63,8 @@ class FakeDocker:
         if args[:2] == ["ps", "-aq"]:
             return 0, "".join(f"{container}\n" for container in self.in_use)
         if args[:2] == ["container", "inspect"]:
+            if any(c not in self.in_use for c in args[4:]):
+                return 1, "Error: No such container\n"
             return 0, "".join(f"{self.in_use[c]}\n" for c in args[4:])
         return 0, ""
 
@@ -127,7 +134,7 @@ async def test_an_image_downloaded_again_after_being_deleted_counts_as_new(
 
 async def test_images_in_use_are_kept(worker: RunnerWorker, docker: FakeDocker) -> None:
     docker.images = {A: (["used:1"], []), B: (["unused:1"], [])}
-    docker.in_use = {"c1": A}
+    docker.in_use = {"c" * 64: A}
     await worker.prune_old_images()
     docker.now += 200 * HOUR
     await worker.prune_old_images()
@@ -139,7 +146,7 @@ async def test_nothing_is_deleted_or_forgotten_if_docker_fails(
     worker: RunnerWorker, docker: FakeDocker, command: str
 ) -> None:
     docker.images = {A: (["app:1"], [])}
-    docker.in_use = {"c1": B}
+    docker.in_use = {"c" * 64: B}
     await worker.prune_old_images()
     saved = load_first_seen(worker.slot.images_first_seen_path)
     docker.now += 200 * HOUR
@@ -218,3 +225,27 @@ def test_inspect_output_ignores_other_lines() -> None:
 )
 def test_max_age_values(value: str, seconds: Any) -> None:
     assert parse_max_age(value) == pytest.approx(seconds)
+
+
+async def test_docker_warnings_do_not_stop_cleanup(
+    worker: RunnerWorker, docker: FakeDocker
+) -> None:
+    docker.warning = "WARNING: Error loading config file: /root/.docker/config.json\n"
+    docker.images = {A: (["used:1"], []), B: (["unused:1"], [])}
+    docker.in_use = {"c" * 64: A}
+    await worker.prune_old_images()
+    assert set(load_first_seen(worker.slot.images_first_seen_path)) == {A, B}
+    docker.now += 200 * HOUR
+    assert (await worker.prune_old_images())[0] == 0
+    assert docker.deleted == [["unused:1"]]
+
+
+async def test_nothing_is_deleted_if_some_images_in_use_are_unknown(
+    worker: RunnerWorker, docker: FakeDocker
+) -> None:
+    docker.images = {A: (["app:1"], [])}
+    docker.in_use = {"c" * 64: A, "d" * 64: "not an image ID"}
+    await worker.prune_old_images()
+    docker.now += 200 * HOUR
+    assert (await worker.prune_old_images())[0] == 1
+    assert docker.deleted == []
