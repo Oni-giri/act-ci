@@ -36,6 +36,10 @@ ACT_CI_ALLOW_DIND_JOBS=0
 
 # Optional: pin a specific release digest (defaults to the version in docker-compose.vps.yml)
 # ACT_CI_IMAGE=ghcr.io/oni-giri/act-ci:0.2.1@sha256:dd94abe288c193c776bd80af19c06f4feb2a8085e47f298a52ce380b95cb1a37
+
+# Optional: the dependency cache (see the README). Needs an image newer than 0.2.1.
+# ACT_CI_CACHE_MAX_MB=5120
+# COMPOSE_PROFILES=cache
 EOF
 chmod 600 .env
 ```

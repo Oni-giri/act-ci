@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import sqlite3
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urlparse
@@ -833,6 +834,7 @@ async def ui_repos_page(
     _require_admin_ui(request)
     svc: CiService = request.app.state.service
     cfg: Settings = request.app.state.settings
+    dep_cache = request.app.state.worker.dep_cache
     raw_repos = svc.db.list_repos()
     repo_items = []
     edit_repo: dict[str, Any] | None = None
@@ -875,9 +877,33 @@ async def ui_repos_page(
         server_job_networks=cfg.job_allowed_networks,
         global_credential=svc.get_global_git_credential_status(),
         slot_statuses=request.app.state.worker.slot_statuses(),
+        cache_bytes=await run_in_threadpool(dep_cache.saved_bytes) if dep_cache.enabled else None,
+        cache_max_bytes=dep_cache.max_bytes,
+        cache_problem=(
+            await run_in_threadpool(request.app.state.worker.cache_problem)
+            if dep_cache.enabled
+            else None
+        ),
         flash=flash,
         error=error,
     )
+
+
+@ui_router.post("/repos/clear-cache")
+async def ui_clear_dependency_cache(
+    request: Request,
+    csrf_token: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    try:
+        size = await run_in_threadpool(request.app.state.worker.dep_cache.clear)
+    except (OSError, sqlite3.Error):
+        return RedirectResponse(
+            url="/repos?error=The+dependency+cache+could+not+be+cleared", status_code=303
+        )
+    msg = quote_plus(f"Cleared {_format_bytes(size)} from the dependency cache")
+    return RedirectResponse(url=f"/repos?flash={msg}", status_code=303)
 
 
 @ui_router.post("/repos/git-credential")

@@ -13,7 +13,9 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +27,9 @@ import httpx
 from act_ci import __version__ as ACT_CI_VERSION
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
 from act_ci import github_store
+from act_ci.cache_proxy import read_address as read_cache_proxy_address
+from act_ci.cache_proxy import socket_path as cache_socket_path
+from act_ci.cache_server import CacheServer
 from act_ci.cgroup_ctl import (
     MEASUREMENT_SOURCE_CGROUP_V2,
     CgroupCtlClient,
@@ -35,6 +40,7 @@ from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
 from act_ci.github import parse_github_repo
 from act_ci.github_integration import build_pr_event, github_secret_values
+from act_ci.dep_cache import MIB, DependencyCache, RunCache, cache_access
 from act_ci.image_cleanup import (
     IMAGE_INSPECT_FORMAT,
     Image,
@@ -73,6 +79,9 @@ from act_ci.security import SecretBox, SecretMasker
 from act_ci.untrusted import UntrustedCodeRefused, prepare_untrusted_workspace
 
 logger = logging.getLogger("act_ci.runner")
+
+# How often expired dependency cache entries are deleted.
+CACHE_CLEAN_SECONDS = 3600
 
 # Docker's output can include warnings. Container IDs and volume names never contain spaces.
 _CONTAINER_ID_RE = re.compile(r"[0-9a-f]{12,64}")
@@ -135,6 +144,14 @@ class SlotState:
     stuck_run_id: str | None = None
     pruning: bool = False
     remote_refs: str = ""  # the Git server's refs, read just after checkout
+    cache: ActiveRunCache | None = None
+
+
+@dataclass(frozen=True)
+class ActiveRunCache:
+    server: CacheServer
+    run: RunCache
+    url: str  # given to jobs as ACTIONS_CACHE_URL; it contains the token
 
 
 def parse_act_json_line(line: str) -> dict[str, Any] | None:
@@ -254,6 +271,12 @@ class RunnerWorker:
         self._slots_by_id: dict[str, SlotState] = {
             st.slot.slot_id: st for st in self.slots
         }
+        self.dep_cache = DependencyCache(
+            settings.dependency_cache_dir, settings.cache_max_mb * MIB
+        )
+        self._cache_servers: dict[str, CacheServer] = {}
+        self._cache_servers_lock = threading.Lock()
+        self._cache_clean_task: asyncio.Task[None] | None = None
         self._wake_event = asyncio.Event()
         self._stop_event = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
@@ -431,6 +454,8 @@ class RunnerWorker:
             if sid:
                 reserved_by_slot[str(sid)] = str(r["run_id"])
 
+        await asyncio.to_thread(self.dep_cache.start, self._repo_cache_keys())
+
         for st in self.slots:
             st.slot.ensure_dirs()
             self._clear_directory_children(st.slot.workspace_root)
@@ -457,6 +482,10 @@ class RunnerWorker:
             self._prune_task = asyncio.create_task(
                 self._prune_loop(), name="act-ci-image-pruner"
             )
+        if self.dep_cache.enabled:
+            self._cache_clean_task = asyncio.create_task(
+                self._cache_clean_loop(), name="act-ci-cache-cleaner"
+            )
 
     async def stop(self) -> None:
         self._stop_event.set()
@@ -464,7 +493,7 @@ class RunnerWorker:
             st.cancel_event.set()
         self._wake_event.set()
 
-        for task in (self._worker_task, self._prune_task):
+        for task in (self._worker_task, self._prune_task, self._cache_clean_task):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -493,6 +522,8 @@ class RunnerWorker:
             st.cancel_event.clear()
         self._worker_task = None
         self._prune_task = None
+        self._cache_clean_task = None
+        await asyncio.to_thread(self._close_cache_servers)
         self._callback_tasks.clear()
         self._inflight_callback_runs.clear()
 
@@ -623,6 +654,126 @@ class RunnerWorker:
                     finally:
                         st.pruning = False
                         self._wake_event.set()
+
+    def _repo_cache_keys(self) -> set[str]:
+        return {
+            DependencyCache.repo_key(repo["id"], repo["git_url"]) for repo in self.db.list_repos()
+        }
+
+    async def _open_run_cache(
+        self,
+        *,
+        run_row: dict[str, Any],
+        repo_row: dict[str, Any],
+        commit_sha: str,
+        slot_state: SlotState,
+    ) -> ActiveRunCache | None:
+        """Give the run a cache. If there's a problem, the run goes ahead without one."""
+        if not self.dep_cache.enabled:
+            return None
+        access = cache_access(
+            slot_state.remote_refs,
+            commit_sha,
+            changed=bool(run_row.get("has_overlay") or run_row.get("has_replacement_workflow")),
+            requested_ref=run_row.get("requested_ref"),
+        )
+        if not access.usable:
+            logger.info("Run %s can't use the dependency cache", run_row["id"])
+            return None
+
+        def start() -> ActiveRunCache | None:
+            try:
+                server = self._slot_cache_server(slot_state)
+            except OSError as exc:
+                logger.warning("Run %s won't use the dependency cache: %s", run_row["id"], exc)
+                return None
+            base_url = self._cache_base_url(slot_state, server) if server else None
+            if server is None or base_url is None:
+                logger.warning(
+                    "Run %s won't use the dependency cache: %s",
+                    run_row["id"],
+                    self._cache_problem_for(slot_state),
+                )
+                return None
+            run = self.dep_cache.open_run(
+                repo_id=repo_row["id"],
+                git_url=repo_row["git_url"],
+                run_id=run_row["id"],
+                access=access,
+            )
+            if run is None:
+                return None
+            return ActiveRunCache(server, run, server.add_run(run, base_url))
+
+        return await asyncio.to_thread(start)
+
+    def _close_run_cache(self, cache: ActiveRunCache, *, save: bool) -> None:
+        # Stop serving the run first, so nothing can change while the entries are saved.
+        stopped = cache.server.remove_run(cache.run)
+        if not stopped:
+            logger.warning("%s is still using its cache, so it won't be saved", cache.run.run_id)
+        self.dep_cache.close_run(cache.run, save=save and stopped)
+
+    def _slot_cache_server(self, slot_state: SlotState) -> CacheServer | None:
+        """The slot's cache server, started the first time it's needed. Call from a thread."""
+        with self._cache_servers_lock:
+            slot_id = slot_state.slot.slot_id
+            server = self._cache_servers.get(slot_id)
+            if server is None:
+                if self.settings.cache_address:
+                    server = CacheServer(address=self.settings.cache_address)
+                elif self.settings.cache_dir is not None:
+                    self.settings.cache_dir.mkdir(parents=True, exist_ok=True)
+                    path = cache_socket_path(self.settings.cache_dir, slot_state.slot.slot_index)
+                    server = CacheServer(socket_path=path)
+                else:
+                    return None
+                self._cache_servers[slot_id] = server
+            return server
+
+    def _cache_base_url(self, slot_state: SlotState, server: CacheServer) -> str | None:
+        """How the slot's jobs reach its cache server. Reads a file, so call it from a thread."""
+        if server.port is not None:
+            return f"http://{self.settings.cache_address}:{server.port}"
+        assert self.settings.cache_dir is not None
+        address = read_cache_proxy_address(self.settings.cache_dir, slot_state.slot.slot_index)
+        return f"http://{address}" if address else None
+
+    def _cache_problem_for(self, slot_state: SlotState) -> str | None:
+        if self.settings.cache_address:
+            return None
+        if self.settings.cache_dir is None:
+            return "set ACT_CI_CACHE_DIR and start the cache proxy, or set ACT_CI_CACHE_ADDRESS"
+        index = slot_state.slot.slot_index
+        if read_cache_proxy_address(self.settings.cache_dir, index) is None:
+            return f"the cache proxy for slot {index} isn't running"
+        return None
+
+    def cache_problem(self) -> str | None:
+        """Why jobs can't reach the cache, or None. Reads files, so call it from a thread."""
+        for slot_state in self.slots:
+            problem = self._cache_problem_for(slot_state)
+            if problem is not None:
+                return problem
+        return None
+
+    def _close_cache_servers(self) -> None:
+        with self._cache_servers_lock:
+            servers, self._cache_servers = list(self._cache_servers.values()), {}
+        for server in servers:
+            server.close()
+
+    async def _cache_clean_loop(self) -> None:
+        """Delete expired entries on its own schedule, even if image cleanup is off."""
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.sleep(CACHE_CLEAN_SECONDS)
+            except asyncio.CancelledError:
+                break
+            try:
+                await asyncio.to_thread(self.dep_cache.clean, self._repo_cache_keys())
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("Could not clean the dependency cache: %s", exc)
 
     async def prune_old_images(self, slot: Slot | None = None) -> tuple[int, str]:
         """Delete old unused images and build cache on one slot's Docker daemon.
@@ -860,9 +1011,12 @@ class RunnerWorker:
             credential = global_value
             credential_type = global_type if (global_value and global_type != "none") else "none"
         secrets_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
-        masker = SecretMasker(
-            [credential, *secrets_dict.values(), *github_secret_values(self.db, self.secret_box)]
-        )
+        mask_values = [
+            credential,
+            *secrets_dict.values(),
+            *github_secret_values(self.db, self.secret_box),
+        ]
+        masker = SecretMasker(mask_values)
         # Pull request runs started by the GitHub integration. Fork PR code is untrusted: it
         # gets no secrets, no saved clone credential and no Docker access.
         pr_commit = github_store.pr_commit_for_run(self.db, run_id)
@@ -886,12 +1040,13 @@ class RunnerWorker:
         cgroup_oom_killed = False
         used_cgroup_v2 = False
         cleanup_ok = True
+        act_finished = False  # only save cache entries if act ended by itself
         ctl = slot.cgroup_ctl if self.settings.budgets_enabled else None
         image_watcher: ImageUseWatcher | None = None
 
         try:
-            # Never let this run use the previous run's refs.
-            slot_state.remote_refs = ""
+            # Never let this run use the previous run's refs or cache.
+            slot_state.remote_refs, slot_state.cache = "", None
             slot.ensure_dirs()
             if workspace_dir.exists():
                 self._rmtree_force(workspace_dir)
@@ -1013,6 +1168,15 @@ class RunnerWorker:
                 workspace_dir=workspace_dir, **reuse_args
             )
 
+            slot_state.cache = await self._open_run_cache(
+                run_row=run_row, repo_row=repo_row, commit_sha=commit_sha, slot_state=slot_state
+            )
+            if slot_state.cache is not None:
+                # Hide the token everywhere, including in job and step names.
+                masker = SecretMasker(
+                    [*mask_values, slot_state.cache.run.token]
+                )
+
             # Configure whole-run cgroup v2 limits inside the sidecar if enabled
             if ctl is not None:
                 await ctl.reset()
@@ -1096,9 +1260,12 @@ class RunnerWorker:
                     text=f"Run terminated by cgroup v2 OOM killer after exceeding {req_ram_mb} MB RAM limit.\n",
                 )
             elif act_rc == 0:
+                act_finished = True
                 final_status = "passed"
                 final_exit_code = 0
             else:
+                # 1 means a job failed. Others may have passed, and their entries can be saved.
+                act_finished = act_rc == 1
                 final_status = "failed"
                 final_exit_code = act_rc
                 final_error = f"act exited with code {act_rc}"
@@ -1185,12 +1352,17 @@ class RunnerWorker:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
+            cache, slot_state.cache = slot_state.cache, None
             slot_state.remote_refs = ""
             try:
-                if image_watcher is not None:
-                    await self._record_image_use(slot, image_watcher.refs)
+                if cache is not None:
+                    await asyncio.to_thread(self._close_run_cache, cache, save=act_finished)
             finally:
-                cleanup_ok = await self._cleanup_and_reset_slot(slot_state)
+                try:
+                    if image_watcher is not None:
+                        await self._record_image_use(slot, image_watcher.refs)
+                finally:
+                    cleanup_ok = await self._cleanup_and_reset_slot(slot_state)
 
         finished_row = self.db.finish_run(
             run_id,
@@ -1518,9 +1690,9 @@ class RunnerWorker:
             run_id,
             slot_state,
         )
-        if read_remote_refs and slot_state is not None:
-            # Read after checkout, so a push in between can only make the check stricter. If
-            # this fails, the run just doesn't get the secrets that need it.
+        if slot_state is not None and (read_remote_refs or self.dep_cache.enabled):
+            # Read after checkout, so a push in between can only make the checks stricter. If
+            # this fails, the run just doesn't get the secrets that need it, or the cache.
             refs_rc, refs_out = await self._exec_git_allow_fail(
                 [git, "ls-remote", "origin", "HEAD", "refs/heads/*", "refs/tags/*"],
                 workspace_dir,
@@ -1713,6 +1885,7 @@ class RunnerWorker:
         slot: Slot | None = None,
         job: str | None = None,
         event_path: Path | None = None,
+        cache_url: str | None = None,
     ) -> list[str]:
         """Build nektos/act v0.2.98 invocation using verified flags only (copy mode, JSON output)."""
         target_slot = slot or self.slot
@@ -1729,7 +1902,7 @@ class RunnerWorker:
                 "--pull=false",
                 "--concurrent-jobs",
                 str(max(1, self.settings.concurrent_jobs)),
-                "--no-cache-server",
+                "--no-cache-server",  # Act-CI runs its own: see cache_server.py
                 "--action-cache-path",
                 str(target_slot.cache_dir / "actions"),
                 "--container-daemon-socket",
@@ -1738,6 +1911,8 @@ class RunnerWorker:
                 str(secret_file),
             ]
         )
+        if cache_url is not None:
+            cmd.extend(["--env", f"ACTIONS_CACHE_URL={cache_url}"])
         if allow_dind:
             cmd.extend(
                 [
@@ -1817,6 +1992,7 @@ class RunnerWorker:
             slot=target_slot,
             job=run_row.get("job_filter"),
             event_path=event_path,
+            cache_url=target_state.cache.url if target_state.cache is not None else None,
         )
 
         act_home = run_tmp_dir / "act-home"

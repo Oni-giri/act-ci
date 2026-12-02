@@ -155,7 +155,7 @@ services:
       - dind-run:/var/run/dind
 
   web:
-    image: ${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.2.1@sha256:dd94abe288c193c776bd80af19c06f4feb2a8085e47f298a52ce380b95cb1a37}
+    image: &act-ci-image ${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.2.1@sha256:dd94abe288c193c776bd80af19c06f4feb2a8085e47f298a52ce380b95cb1a37}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
@@ -178,9 +178,29 @@ services:
       ACT_CI_CSRF_SECRET: "${ACT_CI_CSRF_SECRET:-}"
       ACT_CI_DEFAULT_RUNNER_IMAGE: "${ACT_CI_DEFAULT_RUNNER_IMAGE:-}"
       ACT_CI_CONCURRENT_JOBS: "${ACT_CI_CONCURRENT_JOBS:-1}"
+      ACT_CI_CACHE_MAX_MB: "${ACT_CI_CACHE_MAX_MB:-0}"
+      ACT_CI_CACHE_DIR: /var/run/actci-cache
     volumes:
       - app-data:/data
       - dind-run:/var/run/dind
+      - cache-run:/var/run/actci-cache
+
+  # Optional: lets jobs use the dependency cache (ACT_CI_CACHE_MAX_MB). Start it with
+  # COMPOSE_PROFILES=cache. It's only on the jobs network, and only passes requests on to web's
+  # cache server through the cache-run folder, so jobs still can't reach web. It needs an image
+  # newer than 0.2.1, which includes act-ci-cache-proxy.
+  cache:
+    image: *act-ci-image  # the same image as web
+    profiles: ["cache"]
+    restart: unless-stopped
+    init: true
+    command: ["act-ci-cache-proxy"]
+    environment:
+      ACT_CI_CACHE_SLOT: "0"
+    networks:
+      - jobs
+    volumes:
+      - cache-run:/var/run/actci-cache
 
 networks:
   jobs:
@@ -189,3 +209,4 @@ volumes:
   app-data:
   dind-storage:
   dind-run:
+  cache-run:

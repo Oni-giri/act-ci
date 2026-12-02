@@ -45,7 +45,7 @@ Then open `http://localhost:8755`.
 
 Anyone who can use the admin pages controls Act-CI, including every repository's secrets. Workflow jobs must never be able to open them, so Act-CI has two protections:
 
-- **Separate networks:** in the included Compose files, jobs are on different networks from the web app. If you use your own Compose file, do the same: put each Docker sidecar on its own network, and keep `web` off it. Act-CI uses the sidecar's Docker through the shared socket file.
+- **Separate networks:** in the included Compose files, jobs are on different networks from the web app. If you use your own Compose file, do the same: put each Docker sidecar on its own network, and keep `web` off it. Act-CI uses the sidecar's Docker through the shared socket file. The optional [dependency cache](#dependency-cache) proxy is the only other service on a jobs network, and it can only reach the cache.
 - **Checks in the app:** without `ACT_CI_ADMIN_PASSWORD`, the admin pages only open if you connect directly from the same computer, using a local address such as `http://localhost:8755`. An SSH tunnel that ends on that computer works too. Other computers, other containers, other host names and requests that show they came through a proxy are refused. The only exception is a proxy listed in `ACT_CI_LOGIN_PROXIES`.
 
 **If you use Tailscale Serve, Caddy, nginx or any other reverse proxy, set `ACT_CI_ADMIN_PASSWORD`.** Jobs may be able to reach a proxy on the same server, and some proxies don't show that they passed on a request. On Umbrel, keep **Require Umbrel login** on for Act-CI.
@@ -69,6 +69,9 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_DEFAULT_RUN_RAM_MB` | `4096` | RAM limit for a run when nothing else sets one (only with a budget). |
 | `ACT_CI_DEFAULT_RUN_CPUS` | `2` | CPU limit for a run when nothing else sets one (only with a budget). |
 | `ACT_CI_GITHUB_POLL_SECONDS` | `60` | How often Act-CI checks GitHub for new pull request commits, in seconds (at least 15). Only used for repositories with **Run new PR commits** turned on. |
+| `ACT_CI_CACHE_MAX_MB` | `0` (off) | Maximum total size of saved dependency caches, in MiB, for example `5120`. In Compose, also set `COMPOSE_PROFILES=cache`. See [Dependency cache](#dependency-cache). |
+| `ACT_CI_CACHE_DIR` | `/var/run/actci-cache` in Compose / unset | Folder shared only between `web` and the cache proxies. `web`'s cache server listens there, and each proxy writes the address jobs use to reach it. |
+| `ACT_CI_CACHE_ADDRESS` | unset | Only for setups without a cache proxy. An IPv4 address on the server running Act-CI that jobs can reach, but that isn't public. Act-CI's cache server listens there, on a random port, instead of in `ACT_CI_CACHE_DIR`. |
 
 ### What jobs can reach on the network
 
@@ -87,6 +90,36 @@ Limits:
 - Jobs of a repository allowed to use Docker inside workflow jobs can turn the firewall off.
 - If the sidecar can't set up its firewall, it stops, and Compose restarts it. If only IPv6 rules fail, it turns IPv6 off for jobs.
 - If you use your own Compose file, copy the sidecar's start-up script, including the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`. Without it, jobs aren't blocked. The umbrelOS app needs the same change in its own Compose file.
+
+### Dependency cache
+
+This makes `actions/cache` work, and the built-in caching in actions such as `setup-go`, `setup-node` and `setup-python`. It's **off by default**.
+
+**What it speeds up:** only downloads that workflows save with these actions, usually dependency installs such as `pip install` or `npm ci`. It doesn't keep tools, Docker images, build output or browsers between runs, and it doesn't make slow tests faster. In one test with `act`'s own cache, a run that installed Python and Node packages went from 59 s to 48 s.
+
+**Cache API version:** it uses version 1 of GitHub's cache API, the same as `act`'s own cache server, so actions that work with `act`'s cache work here too. GitHub has moved to a newer API, and a future release of these actions may drop version 1. If that happens, pin the older action version, or turn the cache off.
+
+**To turn it on with Compose**, set both of these, for example in `.env`, then run `docker compose up -d` again:
+
+```bash
+ACT_CI_CACHE_MAX_MB=5120
+COMPOSE_PROFILES=cache
+```
+
+`COMPOSE_PROFILES=cache` starts a small cache proxy for each slot (`cache`, or `cache-0` and `cache-1` in `docker-compose.multi.yml`). Use the same profile when you stop the stack, or the proxies keep running. Without a proxy, runs go ahead without the cache, and the **Repositories** page says why. Without Compose, set `ACT_CI_CACHE_ADDRESS` instead.
+
+- **Each repository has its own cache.** If you delete a repository or change its Git URL, its old cache is never used again.
+- **Branches:** as on GitHub, a run of the latest commit on a branch saves to that branch's entries. It reads its branch's entries first, then the default branch's. Other branches never see them. Runs of the latest commit on the default branch save to the default branch's entries, which every branch can read. Act-CI checks which branch a commit is on with the Git server, not from what the run asked for. **Run the default branch after merging**, so new branches start with its cache.
+- **Who can't save:** runs with an overlay or replacement workflow, runs of tagged commits, and runs that are cancelled, time out or go over their memory budget. They can still read the cache. Jobs in a run that can't save can share entries with each other, but those entries are deleted when the run ends. Other commits, including those only in pull requests from forks, can't use the cache at all.
+- **Saving at the same time:** runs can save at the same time without replacing each other's entries. If they save the same key, the first one is kept.
+- **Expiry:** entries are deleted after 7 days without use, or 30 days in total, checked every hour. As on GitHub, entries never change, so use a new key when the contents change.
+- **Disk space:** all repositories share one limit. When saved entries go over it, the ones that haven't been used for longest are deleted first, from any repository. **So one repository that saves a lot can push out other repositories' entries.** Set the limit large enough for all of them. Each active run can also upload up to the same limit. Uploads are refused if they would leave less than 1 GiB of disk space free. Deleted entries that are still being downloaded use space until those downloads finish. If a cache can't be saved or used, the run continues without it.
+- **Network:** jobs never reach the `web` container. Each slot's proxy is only on that slot's jobs network, and only passes requests on to `web`'s cache server through `ACT_CI_CACHE_DIR`. That server only answers cache requests. Each run gets a random token in its cache address, which is hidden in logs, and every request must include it. A run's token only works while the run is active, and only for its own repository's entries. Connections that don't send a valid token within 10 seconds are closed, and can't use the connections a run needs.
+- **Clearing:** admins can clear every cache on the **Repositories** page.
+
+Workflows should never cache secrets. Repositories allowed to use Docker can still affect later runs on that slot's Docker, which could also affect what those runs save, so only allow this for repositories you trust.
+
+**Umbrel:** the Umbrel app doesn't include the cache proxy yet, so leave the cache off there.
 
 ---
 
@@ -471,7 +504,7 @@ curl -sS -X POST "$ACT_CI_URL/mcp" \
 1. **Runner Container Images vs Full GitHub VMs:** GitHub's `ubuntu-latest` VMs bundle ~70 GB of SDKs and browsers. By default Act-CI maps `ubuntu-*` labels to `catthehacker/ubuntu:act-22.04` (configurable per repository). Workflows needing specialized toolchains should install them via `setup-*` actions or set a richer runner image on the repository. Because the tool cache is deleted after each run (see 3), `setup-*` steps download again every time; see [Runner images with tools preinstalled](docs/runner-images.md) for building an image with Go, Node.js and Playwright browsers already in it.
 2. **Copy Mode (No Host Bind Mounts):** Because jobs execute inside an isolated Docker-in-Docker sidecar container, Act-CI invokes `act` in its default **copy mode** (never `--bind`), and passes `--container-daemon-socket -` so untrusted workflow steps do not receive the DinD socket by default.
 3. **Slots, Queue & Clean Runs:** By default, one isolated Docker daemon runs one workflow at a time, and other runs wait in a queue. `docker-compose.multi.yml` adds more. Before and after each run, Act-CI deletes every container, unused networks and **all volumes** on that run's Docker daemon, including `act`'s shared tool cache, so tools and packages from one run can't affect the next. If cleanup fails, the run doesn't start and the slot isn't used until it's clean. The Repositories page shows each slot's state: ready, busy (with its run), cleaning up, unavailable (with the reason) or runner off. Repositories allowed to use Docker can control the daemon, including its images and build cache, so **only allow this for repositories you trust**.
-4. **No GitHub Forge Tokens or Artifacts Server:** `GITHUB_TOKEN` is not automatically minted because Act-CI has no GitHub App/OAuth integration (the optional GitHub tokens are never given to workflows) (pass read-only PATs as repo secrets if a workflow fetches private dependencies). `actions/cache` and `actions/upload-artifact` storage across runs are out of scope for v1 (`--no-cache-server` is enabled).
+4. **No GitHub Forge Tokens or Artifacts Server:** `GITHUB_TOKEN` is not automatically minted because Act-CI has no GitHub App/OAuth integration (the optional GitHub tokens are never given to workflows) (pass read-only PATs as repo secrets if a workflow fetches private dependencies). `actions/upload-artifact` storage across runs isn't supported. `actions/cache` needs the optional [dependency cache](#dependency-cache).
 5. **Host Architecture (`amd64` vs `arm64`):** Job containers run natively on your Umbrel's CPU architecture (`x86_64` on PC/home servers, `arm64` on Raspberry Pi 4/5). Workflows that download x86-only binaries without multi-arch support may need architecture-aware steps on ARM devices.
 6. **Systemd / Kernel Modules:** Runner containers execute inside Docker-in-Docker rather than full VMs, so workflows requiring `systemctl`, custom kernel modules, or nested KVM are not supported.
 
@@ -492,6 +525,8 @@ pytest -m "not docker" -v
 ```bash
 ACT_CI_TEST_DOCKER_HOST=tcp://127.0.0.1:23750 pytest -m "docker" -v
 ```
+
+The dependency cache test also needs `ACT_CI_TEST_CACHE_ADDRESS`: an IPv4 address on this computer that jobs in that Docker can reach. Without it, that test is skipped.
 
 ### Level 3 (Plain Docker Compose stack smoke test)
 

@@ -96,6 +96,18 @@ def validate_scheduler_settings(settings: "Settings") -> None:
             f"ACT_CI_DEFAULT_RUN_CPUS ({settings.default_run_cpus:g}) cannot exceed "
             f"ACT_CI_CPU_BUDGET ({settings.cpu_budget:g})."
         )
+    if settings.cache_max_mb < 0:
+        raise RuntimeError("ACT_CI_CACHE_MAX_MB cannot be negative (0 turns the cache off).")
+    if settings.cache_address is not None:
+        try:
+            address = ipaddress.ip_address(settings.cache_address)
+        except ValueError as exc:
+            raise RuntimeError("ACT_CI_CACHE_ADDRESS must be an IPv4 address.") from exc
+        if address.version != 4 or address.is_unspecified or address.is_loopback:
+            raise RuntimeError(
+                "ACT_CI_CACHE_ADDRESS must be an IPv4 address that jobs can reach, "
+                "not 0.0.0.0 or a loopback address."
+            )
     if settings.max_skip_wait_seconds < 0:
         raise RuntimeError("ACT_CI_MAX_SKIP_WAIT_SECONDS cannot be negative.")
     if settings.live_ram_headroom_mb < 0:
@@ -148,6 +160,9 @@ class Settings:
     login_proxies: tuple[str, ...] = ()
     job_allowed_networks: tuple[str, ...] = ()
     github_poll_seconds: int = 60
+    cache_max_mb: int = 0
+    cache_address: str | None = None
+    cache_dir: Path | None = None
 
     def effective_docker_hosts(self) -> tuple[str, ...]:
         if self.docker_hosts:
@@ -167,6 +182,10 @@ class Settings:
     def slot_dirs(self, slot_index: int) -> tuple[Path, Path, Path]:
         base = self.data_dir / "slots" / f"slot-{slot_index}"
         return (base / "act-cache", base / "workspaces", base / "tmp")
+
+    @property
+    def dependency_cache_dir(self) -> Path:
+        return self.data_dir / "dependency-cache"
 
     @property
     def db_path(self) -> Path:
@@ -275,6 +294,13 @@ def load_settings() -> Settings:
     )
     raw_published_host = os.environ.get("ACT_CI_PUBLISHED_HOST", "").strip()
     published_host = raw_published_host if raw_published_host else None
+    # Dependency cache (off by default). Jobs reach it through a cache proxy that shares
+    # ACT_CI_CACHE_DIR, or directly at ACT_CI_CACHE_ADDRESS.
+    cache_max_mb = int(os.environ.get("ACT_CI_CACHE_MAX_MB", "").strip() or 0)
+    cache_address = os.environ.get("ACT_CI_CACHE_ADDRESS", "").strip() or None
+    raw_cache_dir = os.environ.get("ACT_CI_CACHE_DIR", "").strip()
+    cache_dir = Path(raw_cache_dir) if raw_cache_dir else None
+
     return Settings(
         data_dir=data_dir,
         host=host,
@@ -308,4 +334,7 @@ def load_settings() -> Settings:
         login_proxies=parse_login_proxies(os.environ.get("ACT_CI_LOGIN_PROXIES", "")),
         job_allowed_networks=_load_job_allowed_networks(),
         github_poll_seconds=max(15, int(os.environ.get("ACT_CI_GITHUB_POLL_SECONDS", "60"))),
+        cache_max_mb=cache_max_mb,
+        cache_address=cache_address,
+        cache_dir=cache_dir,
     )

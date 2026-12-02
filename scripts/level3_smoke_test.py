@@ -212,6 +212,15 @@ def _add_admin_probe() -> None:
     targets = [f"{address}:8080" for address in web_addresses]
     for gateway in filter(None, " ".join(gateways).split()):
         targets += [f"{gateway}:8755", f"{gateway}:8080"]
+    # The cache proxy is on the jobs network. It must only lead to the cache API.
+    for _ in range(30):
+        proxy = _exec("web", "cat /var/run/actci-cache/slot-0.address 2>/dev/null || true")
+        if proxy:
+            targets.append(proxy)
+            break
+        time.sleep(1.0)
+    else:
+        raise RuntimeError("The cache proxy didn't write its address")
     assert web_addresses and len(targets) > len(web_addresses), targets
     print("==> The job will try to open the admin pages at:", " ".join(targets))
     repo = "/data/fixtures/smoke-repo"
@@ -227,7 +236,12 @@ def _add_admin_probe() -> None:
 
 def main() -> None:
     print("==> Starting plain Docker Compose stack (web + isolated DinD sidecar)...")
-    compose_env = {**os.environ, "ACT_CI_ALLOW_LOCAL_REPOS": "1"}
+    compose_env = {
+        **os.environ,
+        "ACT_CI_ALLOW_LOCAL_REPOS": "1",
+        "ACT_CI_CACHE_MAX_MB": "100",
+        "COMPOSE_PROFILES": "cache",  # starts the cache proxy
+    }
     subprocess.run(
         ["docker", "compose", "-p", COMPOSE_PROJECT, "up", "-d", "--build"],
         check=True,
@@ -288,6 +302,15 @@ def main() -> None:
                     "    steps:\n"
                     "      - name: Smoke step\n"
                     "        run: echo 'LEVEL3_SMOKE_WORKFLOW_OK'\n"
+                    "      - name: Reach the dependency cache\n"
+                    "        run: |\n"
+                    "          node -e '\n"
+                    "            const path = \"_apis/artifactcache/cache?keys=x&version=y\";\n"
+                    "            fetch(process.env.ACTIONS_CACHE_URL + path).then((r) => {\n"
+                    "              console.log(\"LEVEL3_CACHE_STATUS_\" + r.status);\n"
+                    "              process.exit(r.status === 204 ? 0 : 1);\n"
+                    "            });\n"
+                    "          '\n"
                     "EOF\n"
                     "git add . && git commit -m 'smoke fixture'"
                 ),
@@ -374,7 +397,9 @@ def main() -> None:
                 print("   ", line.strip())
         if final_ui_status != "passed":
             print("==> Run error:", live_data["run"].get("error_message"))
-            print(job_log)
+            for job in live_data["jobs"]:
+                for step in job["steps"]:
+                    print(f"--- {job['job_name']} / {step['step_name']}\n{step['log']}")
         assert "ADMIN_PROBE_BLOCKED" in job_log, "The job's admin page check didn't pass"
         assert final_ui_status == "passed", f"Expected passed, got {final_ui_status}"
 
@@ -485,6 +510,7 @@ def main() -> None:
         subprocess.run(
             ["docker", "compose", "-p", COMPOSE_PROJECT, "down", "-v"],
             check=False,
+            env=compose_env,  # with the same profile, so the cache proxy stops too
         )
 
 

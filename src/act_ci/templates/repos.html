@@ -358,4 +358,26 @@
     </div>
     {% endif %}
   </section>
+
+  {% if cache_bytes is not none %}
+  <section class="om-card">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Dependency cache</h2>
+      <span class="om-hint" style="margin-left:auto">{{ cache_bytes|filesize }} of {{ cache_max_bytes|filesize }}</span>
+    </div>
+    <form method="post" action="/repos/clear-cache">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="om-card-b" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between">
+        {% if cache_problem %}
+        <span class="om-st om-st-ret">Not working: {{ cache_problem }}</span>
+        {% endif %}
+        <span class="om-hint" style="max-width:560px">Each repository has its own cache. Runs of the latest commit on a branch save to that branch's entries, and read them before the default branch's. If you clear it, later runs may be slower until it's filled again.</span>
+        <button type="submit" class="om-btn om-btn-d om-btn-sm om-hold" data-om-hold-form>
+          <span class="om-hold-fill" style="width:0%"></span>
+          <span>Hold to clear cache</span>
+        </button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
 {% endblock %}
