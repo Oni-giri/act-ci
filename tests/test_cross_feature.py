@@ -477,3 +477,52 @@ async def test_pr_runs_and_automatic_branch_groups_never_cancel_or_merge_each_ot
     await gh.poll_once()
     assert db.get_run(pr_run["id"])["status"] == "cancelled"
     assert db.get_run(explicit.id)["status"] == "queued"
+
+
+# ---- ACT-33 + ACT-2: while draining, GitHub may queue runs, but none start ----
+
+
+async def test_github_runs_are_queued_but_not_started_while_draining(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from act_ci.ui_routes import ADMIN_PRINCIPAL
+    from tests.github_fakes import pr_runs, pull, sha
+    from tests.test_github_webhook import _enabled_app, _event, _post
+
+    app = _enabled_app(tmp_path)
+    svc, gh, worker = app.state.service, app.state.github, app.state.worker
+    fake_pulls: dict[str, list[dict[str, Any]]] = {"example/app": [pull(4, sha("base"))]}
+    gh.client = _pulls_client(fake_pulls)
+    await gh.poll_once()  # baseline
+    svc.set_drain_mode(ADMIN_PRINCIPAL, True)
+
+    # The poller still queues a new commit...
+    fake_pulls["example/app"] = [pull(4, sha("polled"))]
+    assert await gh.poll_once() == {"app": "ok"}
+    # ... and so does the webhook.
+    with TestClient(app) as client:
+        resp = _post(client, _event("opened", sha("hooked"), number=6), delivery="d-drain")
+        assert resp.status_code == 200 and resp.json()["result"] == "ok"
+    queued = {r["requested_ref"]: r for r in pr_runs(app)}
+    assert set(queued) == {sha("polled"), sha("hooked")}
+    assert all(r["status"] == "queued" for r in queued.values())
+
+    # None of them starts, and they say why.
+    assert worker._claim_next(["slot-0"]) is None
+    for run_id in (r["id"] for r in queued.values()):
+        view = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
+        assert view.status == "queued" and "draining" in (view.wait_reason or "")
+    assert svc.current_queue_status().queued_runs == 2
+
+    # After draining ends, they start as usual.
+    svc.set_drain_mode(ADMIN_PRINCIPAL, False)
+    claimed = worker._claim_next(["slot-0"])
+    assert claimed is not None and claimed["id"] in {r["id"] for r in queued.values()}
+
+
+def _pulls_client(pulls: dict[str, list[dict[str, Any]]]) -> Any:
+    from tests.github_fakes import FakeGitHub
+
+    fake = FakeGitHub()
+    fake.pulls = pulls
+    return fake.client()

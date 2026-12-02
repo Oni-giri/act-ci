@@ -369,7 +369,7 @@ curl -sS -X POST "$ACT_CI_URL/api/v1/queue/drain" \
 curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" "$ACT_CI_URL/api/v1/queue"
 ```
 
-While draining, queued runs show the `wait_reason` "Act-CI is draining". Drain mode is **not kept across a restart**: after the restart, queued runs start as normal, so a forgotten drain can't leave the queue stopped. Turning drain mode off also lets the queue continue.
+While draining, queued runs show the `wait_reason` "Act-CI is draining". New runs can still be queued, including [GitHub pull request runs](docs/github.md) found by checks or webhooks; they start once draining ends. Drain mode is **not kept across a restart**: after the restart, queued runs start as normal, so a forgotten drain can't leave the queue stopped. Turning drain mode off also lets the queue continue.
 
 ---
 
