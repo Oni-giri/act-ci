@@ -683,7 +683,23 @@ def _format_bytes(n: int) -> str:
     return f"{size:.1f} GB"
 
 
+def _format_duration(seconds: float | None) -> str:
+    """Short step duration, like ``4.2 s``, ``38 s``, ``3 m 05 s`` or ``1 h 02 m``."""
+    if seconds is None:
+        return ""
+    secs = max(0.0, float(seconds))
+    if secs < 9.95:
+        return f"{secs:.1f} s"
+    if secs < 59.5:
+        return f"{secs:.0f} s"
+    whole = int(round(secs))
+    if whole < 3600:
+        return f"{whole // 60} m {whole % 60:02d} s"
+    return f"{whole // 3600} h {(whole % 3600) // 60:02d} m"
+
+
 templates.env.filters["filesize"] = _format_bytes
+templates.env.filters["duration"] = _format_duration
 templates.env.filters["text_pieces"] = text_pieces
 
 
@@ -824,6 +840,7 @@ async def ui_repos_page(
         default_timeout=DEFAULT_TIMEOUT_SECONDS,
         allow_dind_jobs=cfg.allow_dind_jobs,
         global_credential=svc.get_global_git_credential_status(),
+        slot_statuses=request.app.state.worker.slot_statuses(),
         flash=flash,
         error=error,
     )

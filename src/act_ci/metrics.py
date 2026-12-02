@@ -60,6 +60,17 @@ def parse_docker_container_stats(payload: dict[str, Any]) -> tuple[int, float, i
     return ram_bytes, cpu_percent, total_cpu_ns
 
 
+def _container_name_and_image(container: dict[str, Any]) -> tuple[str, str]:
+    """Return ``(name, image)`` from one entry of Docker's ``/containers/json`` list."""
+    names = container.get("Names")
+    name = ""
+    if isinstance(names, list) and names:
+        name = str(names[0] or "").lstrip("/")
+    if not name:
+        name = str(container.get("Id") or "")[:12]
+    return name, str(container.get("Image") or "")
+
+
 def build_docker_http_client(docker_host: str, *, timeout: float = 5.0) -> httpx.AsyncClient:
     """Create an AsyncClient talking to a unix:// or tcp:// Docker Engine API."""
     host = (docker_host or "").strip()
@@ -80,6 +91,20 @@ def build_docker_http_client(docker_host: str, *, timeout: float = 5.0) -> httpx
 
 
 @dataclass
+class ContainerPeak:
+    """Sampled peaks of one container during a run.
+
+    RAM is Docker's working-set figure (usage minus inactive page cache), like ``docker stats``.
+    """
+
+    container_id: str
+    name: str = ""
+    image: str = ""
+    peak_ram_bytes: int = 0
+    peak_cpu_percent: float = 0.0
+
+
+@dataclass
 class SampledRunMetrics:
     peak_ram_bytes: int | None = None
     peak_cpu_percent: float | None = None
@@ -87,10 +112,18 @@ class SampledRunMetrics:
     sample_count: int = 0
     oom_killed: bool = False
     measurement_source: str = MEASUREMENT_SOURCE_SAMPLED
+    containers: dict[str, ContainerPeak] = field(default_factory=dict)
     _container_max_cpu_ns: dict[str, int] = field(default_factory=dict, repr=False)
 
-    def record_tick(self, readings: list[tuple[str, int, float, int]]) -> bool:
-        """Aggregate one simultaneous sample across all running containers on the slot."""
+    def record_tick(
+        self,
+        readings: list[tuple[str, int, float, int]],
+        container_info: dict[str, tuple[str, str]] | None = None,
+    ) -> bool:
+        """Aggregate one simultaneous sample across all running containers on the slot.
+
+        ``container_info`` maps a container ID to its ``(name, image)``.
+        """
         if not readings:
             return False
         tick_ram = sum(r[1] for r in readings)
@@ -100,10 +133,17 @@ class SampledRunMetrics:
         if self.peak_cpu_percent is None or tick_cpu > self.peak_cpu_percent:
             self.peak_cpu_percent = tick_cpu
 
-        for cid, _ram, _cpu_pct, total_ns in readings:
+        for cid, ram, cpu_pct, total_ns in readings:
             prev = self._container_max_cpu_ns.get(cid, 0)
             if total_ns > prev:
                 self._container_max_cpu_ns[cid] = total_ns
+            peak = self.containers.get(cid)
+            if peak is None:
+                name, image = (container_info or {}).get(cid, ("", ""))
+                peak = ContainerPeak(container_id=cid, name=name, image=image)
+                self.containers[cid] = peak
+            peak.peak_ram_bytes = max(peak.peak_ram_bytes, ram)
+            peak.peak_cpu_percent = max(peak.peak_cpu_percent, round(cpu_pct, 2))
 
         total_ns_all = sum(self._container_max_cpu_ns.values())
         self.cpu_seconds = round(total_ns_all / 1_000_000_000.0, 2)
@@ -164,6 +204,11 @@ class DockerStatsSampler:
                 for c in containers
                 if isinstance(c, dict) and c.get("Id")
             ]
+            container_info = {
+                str(c["Id"]): _container_name_and_image(c)
+                for c in containers
+                if isinstance(c, dict) and c.get("Id")
+            }
             if not ids:
                 return False
             results = await asyncio.gather(
@@ -175,7 +220,7 @@ class DockerStatsSampler:
                 for r in results
                 if isinstance(r, tuple) and len(r) == 4
             ]
-            updated = self.metrics.record_tick(readings)
+            updated = self.metrics.record_tick(readings, container_info)
             if updated and self.on_sample is not None:
                 try:
                     self.on_sample(self.metrics)

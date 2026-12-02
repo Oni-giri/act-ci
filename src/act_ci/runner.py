@@ -269,6 +269,34 @@ class RunnerWorker:
             if st.healthy and st.task is None and st.active_run_id is None and not st.pruning
         ]
 
+    def slot_statuses(self) -> list[dict[str, Any]]:
+        """What each slot is doing right now, for the admin pages.
+
+        ``state`` is ``off`` (runner not started), ``unavailable``, ``busy``, ``cleaning``
+        or ``ready``. ``run_id`` is set for a busy slot, ``detail`` explains the state.
+        """
+        worker_running = self._worker_task is not None and not self._worker_task.done()
+        statuses: list[dict[str, Any]] = []
+        for st in self.slots:
+            run_id: str | None = None
+            if not worker_running:
+                state, detail = "off", "The runner is not running, so no runs start"
+            elif not st.healthy:
+                state = "unavailable"
+                detail = st.unhealthy_reason or "Failed a health check"
+                run_id = st.stuck_run_id
+            elif st.active_run_id is not None or st.task is not None:
+                state, detail = "busy", "Running a workflow"
+                run_id = st.active_run_id
+            elif st.pruning:
+                state, detail = "cleaning", "Removing old images"
+            else:
+                state, detail = "ready", "Waiting for a run"
+            statuses.append(
+                {"slot_id": st.slot.slot_id, "state": state, "detail": detail, "run_id": run_id}
+            )
+        return statuses
+
     def get_live_available_ram_mb(self) -> int | None:
         if not self.settings.budgets_enabled or not self.settings.check_live_host_ram:
             return None
@@ -705,6 +733,20 @@ class RunnerWorker:
                 sample_count=m.sample_count,
                 measurement_source=m.measurement_source,
                 oom_killed=m.oom_killed,
+            )
+            self.db.record_sampled_peaks(
+                run_id,
+                sampled_peak_ram_bytes=m.peak_ram_bytes,
+                containers=[
+                    {
+                        "container_id": c.container_id,
+                        "name": c.name,
+                        "image": c.image,
+                        "peak_ram_bytes": c.peak_ram_bytes,
+                        "peak_cpu_percent": c.peak_cpu_percent,
+                    }
+                    for c in m.containers.values()
+                ],
             )
 
         return DockerStatsSampler(

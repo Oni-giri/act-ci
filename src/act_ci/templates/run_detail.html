@@ -164,27 +164,30 @@
   <div id="view-steps">
     <div id="jobs-container" style="display:flex;flex-direction:column;gap:16px">
       {% for job in logs.jobs %}
-      <section class="om-card">
+      <section class="om-card" data-job-id="{{ job.job_id }}">
         <div class="om-card-h">
-          <h2 class="om-card-t">{{ job.job_name }}</h2>
+          <h2 class="om-card-t js-job-name">{{ job.job_name }}</h2>
           <span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">{{ job.job_id }}</span>
-          <div style="margin-left:auto">{{ status_glyph(job.status) }}</div>
+          <div class="js-job-status" data-status="{{ job.status }}" style="margin-left:auto">{{ status_glyph(job.status) }}</div>
         </div>
-        <div class="om-card-b" style="padding-top:10px;padding-bottom:10px">
+        <div class="om-card-b js-job-steps" style="padding-top:10px;padding-bottom:10px">
           {% for step in job.steps %}
-          <details class="om-step-detail" {% if step.status in ('failed', 'running') or loop.last %}open{% endif %}>
+          <details class="om-step-detail" data-job-id="{{ job.job_id }}" data-step-id="{{ step.step_id }}" data-status="{{ step.status }}" {% if step.status in ('failed', 'running') or loop.last %}open{% endif %}>
             <summary class="om-step-summary">
-              {% if step.status == 'running' %}
+              <span class="js-step-icon" style="display:inline-flex">
+              {%- if step.status == 'running' -%}
                 <span class="om-spin-d" aria-hidden="true"></span>
-              {% else %}
+              {%- else -%}
                 {{ status_glyph(step.status, show_label=False) }}
-              {% endif %}
-              <span style="font-weight:500;color:var(--ink)">{{ step.step_name }}</span>
+              {%- endif -%}
+              </span>
+              <span class="js-step-name" style="font-weight:500;color:var(--ink)">{{ step.step_name }}</span>
               <span class="om-mark om-m-all">{{ step.stage|lower }}</span>
-              <span class="om-step-t">{{ step.status|replace('_', ' ')|capitalize }}</span>
+              <span class="om-step-t js-step-status">{{ step.status|replace('_', ' ')|capitalize }}</span>
+              <span class="om-step-t js-step-dur" style="margin-left:0;min-width:4.5em;text-align:right" title="Step duration">{{ step.duration_seconds|duration }}</span>
             </summary>
             <div style="padding:6px 0 8px 24px">
-              <pre class="om-log-pre">{% for piece in (step.log or '(no output)')|text_pieces %}{{ piece }}{% endfor %}</pre>
+              <pre data-step-log class="om-log-pre">{% for piece in (step.log or '(no output)')|text_pieces %}{{ piece }}{% endfor %}</pre>
             </div>
           </details>
           {% endfor %}
@@ -235,6 +238,37 @@
       </section>
     </div>
   </div>
+
+  {% set containers = run.resources.containers if run.resources and run.resources.containers else [] %}
+  <section id="run-containers-card" class="om-card" aria-label="Peak RAM per container" style="overflow:hidden;{% if not containers %}display:none{% endif %}">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Peak RAM per container</h2>
+      <span class="om-mark om-m-all">Sampled</span>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="om-table">
+        <thead>
+          <tr>
+            <th>Container</th>
+            <th>Image</th>
+            <th style="text-align:right">Peak RAM</th>
+            <th style="text-align:right">Peak CPU</th>
+          </tr>
+        </thead>
+        <tbody id="run-containers-body">
+          {% for c in containers %}
+          <tr>
+            <td class="om-mono" style="font-size:12px">{{ c.name }}</td>
+            <td class="om-mono" style="font-size:12px;color:var(--ink-subtle)">{{ c.image }}</td>
+            <td class="om-mono" style="font-size:12.5px;text-align:right">{{ c.peak_ram_bytes|filesize }}</td>
+            <td class="om-mono" style="font-size:12.5px;text-align:right">{{ "%.1f%%"|format(c.peak_cpu_percent) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="om-hint" style="margin:0;padding:10px 18px 14px">RAM in use as Docker reports it, without page cache the kernel can free. Sampled every few seconds, so short spikes can be missed.</p>
+  </section>
 
   <div id="view-raw" style="display:none">
     <section class="om-card">
@@ -349,10 +383,17 @@
           {% endif %}
         </span>
       </div>
+      {% set sampled_ram = res.sampled_peak_ram_bytes if (res and res.sampled_peak_ram_bytes is not none) else (res.peak_ram_bytes if (res and res.sampled) else none) %}
       <div class="om-prop" style="margin-top:6px">
-        <span id="run-peak-ram-label" class="om-prop-k">Peak RAM{% if not res or res.sampled %} (sampled){% endif %}</span>
+        <span id="run-peak-ram-label" class="om-prop-k" title="RAM in use, without page cache the kernel can free">Peak RAM (sampled)</span>
         <span id="run-peak-ram" class="om-mono" style="font-size:12.5px">
-          {% if res and res.peak_ram_bytes is not none %}{{ res.peak_ram_bytes|filesize }}{% else %}—{% endif %}
+          {% if sampled_ram is not none %}{{ sampled_ram|filesize }}{% else %}—{% endif %}
+        </span>
+      </div>
+      <div id="run-cgroup-ram-row" class="om-prop" {% if not res or res.sampled %}style="display:none"{% endif %}>
+        <span class="om-prop-k" title="cgroup v2 memory.peak, which also counts page cache">Peak RAM incl. cache</span>
+        <span id="run-cgroup-ram" class="om-mono" style="font-size:12.5px">
+          {% if res and not res.sampled and res.peak_ram_bytes is not none %}{{ res.peak_ram_bytes|filesize }}{% else %}—{% endif %}
         </span>
       </div>
       <div class="om-prop">
@@ -369,9 +410,9 @@
       </div>
       <span id="run-resources-note" class="om-stat-d">
         {% if res and not res.sampled %}
-          Whole-run cgroup v2 total across jobs, services, and builds{% if res.oom_killed %} · OOM killed{% endif %}.
+          Whole-run cgroup v2 total across jobs, services, and builds{% if res.oom_killed %} · OOM killed{% endif %}. Its RAM peak also counts page cache, so it is usually higher than the RAM the run needs; the sampled peak shows real use.
         {% else %}
-          Sampled via sidecar Docker API (<span id="run-sample-count">{{ res.sample_count if res else 0 }}</span> samples){% if res and res.oom_killed %} · OOM killed{% endif %}; may miss short peaks and Docker builds.
+          Sampled via sidecar Docker API (<span id="run-sample-count">{{ res.sample_count if res else 0 }}</span> samples){% if res and res.oom_killed %} · OOM killed{% endif %}; may miss short peaks and Docker builds. RAM leaves out page cache.
         {% endif %}
       </span>
     </div>
@@ -423,6 +464,237 @@
       return '<span class="om-st ' + pair[0] + '" aria-hidden="true"></span>';
     }
 
+    // Live updates change the step list in place, so steps the user opened or closed stay that
+    // way and text selections survive. Logs are only ever written as text, never as HTML.
+    const jobsContainer = document.getElementById("jobs-container");
+    const rawLogPre = document.getElementById("raw-log-pre");
+    const jobEls = new Map();
+    const stepEls = new Map();
+    const shownText = new WeakMap();
+
+    function stepKey(jobId, stepId) {
+      return JSON.stringify([String(jobId), String(stepId)]);
+    }
+
+    function makeEl(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text != null) node.textContent = String(text);
+      return node;
+    }
+
+    function glyphNode(st, withLabel) {
+      const pair = glyphMap[st] || ["om-st-open", String(st || "").replace(/_/g, " ")];
+      const node = makeEl("span", "om-st " + pair[0], withLabel ? pair[1] : null);
+      if (!withLabel) node.setAttribute("aria-hidden", "true");
+      return node;
+    }
+
+    function stepIconNode(st) {
+      if (st === "running") {
+        const spin = makeEl("span", "om-spin-d");
+        spin.setAttribute("aria-hidden", "true");
+        return spin;
+      }
+      return glyphNode(st, false);
+    }
+
+    function statusLabel(st) {
+      return String(st || "").replace(/_/g, " ").replace(/^./, function (c) { return c.toUpperCase(); });
+    }
+
+    function setText(node, text) {
+      if (node && node.textContent !== text) node.textContent = text;
+    }
+
+    // Logs only grow while a run is active, so append the new part as a text node: text the
+    // user selected in the old part stays selected. Anything else replaces the whole text.
+    function setLogText(pre, text) {
+      if (!pre) return;
+      const old = shownText.has(pre) ? shownText.get(pre) : pre.textContent;
+      if (old === text) return;
+      if (old && old !== "(no output)" && text.length > old.length && text.startsWith(old)) {
+        pre.appendChild(document.createTextNode(text.slice(old.length)));
+      } else {
+        pre.textContent = text;
+      }
+      shownText.set(pre, text);
+    }
+
+    // Put node right after prev (or first, when prev is null), moving it only when needed.
+    function placeAfter(parent, node, prev) {
+      const want = prev ? prev.nextElementSibling : parent.firstElementChild;
+      if (want !== node) parent.insertBefore(node, want);
+    }
+
+    function adoptStep(details) {
+      return {
+        details: details,
+        icon: details.querySelector(".js-step-icon"),
+        name: details.querySelector(".js-step-name"),
+        status: details.querySelector(".js-step-status"),
+        dur: details.querySelector(".js-step-dur"),
+        log: details.querySelector("pre[data-step-log]")
+      };
+    }
+
+    function adoptJob(section) {
+      return {
+        section: section,
+        name: section.querySelector(".js-job-name"),
+        status: section.querySelector(".js-job-status"),
+        steps: section.querySelector(".js-job-steps")
+      };
+    }
+
+    function createJob(job) {
+      const section = makeEl("section", "om-card");
+      section.dataset.jobId = job.job_id;
+      const head = makeEl("div", "om-card-h");
+      head.appendChild(makeEl("h2", "om-card-t js-job-name", job.job_name));
+      const idSpan = makeEl("span", "om-mono", job.job_id);
+      idSpan.style.cssText = "font-size:12px;color:var(--ink-subtle)";
+      head.appendChild(idSpan);
+      const statusDiv = makeEl("div", "js-job-status");
+      statusDiv.style.marginLeft = "auto";
+      head.appendChild(statusDiv);
+      const body = makeEl("div", "om-card-b js-job-steps");
+      body.style.cssText = "padding-top:10px;padding-bottom:10px";
+      section.appendChild(head);
+      section.appendChild(body);
+      return adoptJob(section);
+    }
+
+    function createStep(job, step) {
+      const details = makeEl("details", "om-step-detail");
+      details.dataset.jobId = job.job_id;
+      details.dataset.stepId = step.step_id;
+      const summary = makeEl("summary", "om-step-summary");
+      const icon = makeEl("span", "js-step-icon");
+      icon.style.display = "inline-flex";
+      summary.appendChild(icon);
+      const name = makeEl("span", "js-step-name", step.step_name);
+      name.style.cssText = "font-weight:500;color:var(--ink)";
+      summary.appendChild(name);
+      summary.appendChild(makeEl("span", "om-mark om-m-all", String(step.stage || "main").toLowerCase()));
+      summary.appendChild(makeEl("span", "om-step-t js-step-status"));
+      const dur = makeEl("span", "om-step-t js-step-dur");
+      dur.style.cssText = "margin-left:0;min-width:4.5em;text-align:right";
+      dur.title = "Step duration";
+      summary.appendChild(dur);
+      details.appendChild(summary);
+      const wrap = makeEl("div");
+      wrap.style.padding = "6px 0 8px 24px";
+      const pre = makeEl("pre", "om-log-pre");
+      pre.setAttribute("data-step-log", "");
+      wrap.appendChild(pre);
+      details.appendChild(wrap);
+      return adoptStep(details);
+    }
+
+    for (const section of jobsContainer.querySelectorAll("section[data-job-id]")) {
+      jobEls.set(section.dataset.jobId, adoptJob(section));
+    }
+    for (const details of jobsContainer.querySelectorAll("details[data-step-id]")) {
+      stepEls.set(stepKey(details.dataset.jobId, details.dataset.stepId), adoptStep(details));
+    }
+
+    // A step the user has touched (clicked, opened, closed, selected text in) keeps its
+    // open/closed state. Other steps follow the defaults: open while running, when failed,
+    // or when they are the last step of their job.
+    function markTouched(event) {
+      const details = event.target && event.target.closest ? event.target.closest("details[data-step-id]") : null;
+      if (details) details.dataset.userSet = "1";
+    }
+    for (const type of ["pointerdown", "keydown"]) {
+      jobsContainer.addEventListener(type, markTouched, true);
+    }
+
+    // Same output as the "duration" template filter.
+    function formatDuration(seconds) {
+      if (seconds == null) return "";
+      const secs = Math.max(0, Number(seconds));
+      if (secs < 9.95) return secs.toFixed(1) + " s";
+      if (secs < 59.5) return secs.toFixed(0) + " s";
+      const whole = Math.round(secs);
+      const pad = function (n) { return (n < 10 ? "0" : "") + n; };
+      if (whole < 3600) return Math.floor(whole / 60) + " m " + pad(whole % 60) + " s";
+      return Math.floor(whole / 3600) + " h " + pad(Math.floor((whole % 3600) / 60)) + " m";
+    }
+
+    let shownContainers = null;
+    function updateContainers(containers, formatBytes) {
+      const key = JSON.stringify(containers);
+      if (key === shownContainers || containers.length === 0) return;
+      shownContainers = key;
+      const body = document.getElementById("run-containers-body");
+      const card = document.getElementById("run-containers-card");
+      if (!body || !card) return;
+      const rows = [];
+      for (const c of containers) {
+        const tr = makeEl("tr");
+        const cells = [
+          [c.name, "font-size:12px"],
+          [c.image, "font-size:12px;color:var(--ink-subtle)"],
+          [formatBytes(c.peak_ram_bytes), "font-size:12.5px;text-align:right"],
+          [Number(c.peak_cpu_percent || 0).toFixed(1) + "%", "font-size:12.5px;text-align:right"]
+        ];
+        for (const cell of cells) {
+          const td = makeEl("td", "om-mono", cell[0]);
+          td.style.cssText = cell[1];
+          tr.appendChild(td);
+        }
+        rows.push(tr);
+      }
+      body.replaceChildren.apply(body, rows);
+      card.style.display = "";
+    }
+
+    function updateJobs(jobs) {
+      const emptyMsg = document.getElementById("empty-logs-msg");
+      if (emptyMsg) emptyMsg.remove();
+      let prevJob = null;
+      for (const job of jobs) {
+        let j = jobEls.get(job.job_id);
+        if (!j) {
+          j = createJob(job);
+          jobEls.set(job.job_id, j);
+        }
+        placeAfter(jobsContainer, j.section, prevJob);
+        prevJob = j.section;
+        setText(j.name, job.job_name);
+        if (j.status.dataset.status !== job.status) {
+          j.status.dataset.status = job.status;
+          j.status.replaceChildren(glyphNode(job.status, true));
+        }
+
+        let prevStep = null;
+        for (let i = 0; i < job.steps.length; i++) {
+          const step = job.steps[i];
+          const key = stepKey(job.job_id, step.step_id);
+          let s = stepEls.get(key);
+          if (!s) {
+            s = createStep(job, step);
+            stepEls.set(key, s);
+          }
+          placeAfter(j.steps, s.details, prevStep);
+          prevStep = s.details;
+          setText(s.name, step.step_name);
+          if (s.details.dataset.status !== step.status) {
+            s.details.dataset.status = step.status;
+            s.icon.replaceChildren(stepIconNode(step.status));
+            setText(s.status, statusLabel(step.status));
+          }
+          setText(s.dur, formatDuration(step.duration_seconds));
+          const wantOpen = step.status === "failed" || step.status === "running" || i === job.steps.length - 1;
+          if (s.details.dataset.userSet !== "1" && s.details.open !== wantOpen) {
+            s.details.open = wantOpen;
+          }
+          setLogText(s.log, step.log || "(no output)");
+        }
+      }
+    }
+
     function renderLive(data) {
       const r = data.run;
       const jobs = data.jobs || [];
@@ -443,7 +715,7 @@
       }
       if (r.started_at) {
         const stStep = document.getElementById("started-lifecycle-step");
-        if (stStep) {
+        if (stStep && stStep.classList.contains("om-step-todo")) {
           stStep.classList.remove("om-step-todo");
           stStep.innerHTML = '<span class="om-st om-st-ok" aria-hidden="true"></span><span>Cloned repository into isolated slot workspace</span><span class="om-step-t">' + escapeHtml(r.started_at) + '</span>';
         }
@@ -474,8 +746,8 @@
         const isSampled = r.resources.sampled !== false;
         const badge = document.getElementById("run-resources-badge");
         if (badge) badge.textContent = isSampled ? "Sampled" : "Measured (cgroup v2)";
-        const ramLbl = document.getElementById("run-peak-ram-label");
-        if (ramLbl) ramLbl.textContent = isSampled ? "Peak RAM (sampled)" : "Peak RAM";
+        const cgRow = document.getElementById("run-cgroup-ram-row");
+        if (cgRow) cgRow.style.display = isSampled ? "none" : "";
         const cpuLbl = document.getElementById("run-cpu-seconds-label");
         if (cpuLbl) cpuLbl.textContent = isSampled ? "CPU time (sampled)" : "CPU time";
         if (hasLimits) {
@@ -505,10 +777,18 @@
           }
           return sz.toFixed(1) + " GB";
         };
-        if (r.resources.peak_ram_bytes != null) {
+        const sampledRam = r.resources.sampled_peak_ram_bytes != null
+          ? r.resources.sampled_peak_ram_bytes
+          : (isSampled ? r.resources.peak_ram_bytes : null);
+        if (sampledRam != null) {
           const el = document.getElementById("run-peak-ram");
+          if (el) el.textContent = formatBytes(sampledRam);
+        }
+        if (!isSampled && r.resources.peak_ram_bytes != null) {
+          const el = document.getElementById("run-cgroup-ram");
           if (el) el.textContent = formatBytes(r.resources.peak_ram_bytes);
         }
+        updateContainers(r.resources.containers || [], formatBytes);
         if (r.resources.peak_cpu_percent != null) {
           const el = document.getElementById("run-peak-cpu");
           if (el) el.textContent = r.resources.peak_cpu_percent.toFixed(1) + "%";
@@ -521,9 +801,9 @@
         if (note) {
           const oomSuffix = r.resources.oom_killed ? " · OOM killed" : "";
           if (!isSampled) {
-            note.textContent = "Whole-run cgroup v2 total across jobs, services, and builds" + oomSuffix + ".";
+            note.textContent = "Whole-run cgroup v2 total across jobs, services, and builds" + oomSuffix + ". Its RAM peak also counts page cache, so it is usually higher than the RAM the run needs; the sampled peak shows real use.";
           } else {
-            note.textContent = "Sampled via sidecar Docker API (" + String(r.resources.sample_count || 0) + " samples)" + oomSuffix + "; may miss short peaks and Docker builds.";
+            note.textContent = "Sampled via sidecar Docker API (" + String(r.resources.sample_count || 0) + " samples)" + oomSuffix + "; may miss short peaks and Docker builds. RAM leaves out page cache.";
           }
         }
       }
@@ -546,43 +826,20 @@
 
       let passed = 0, failed = 0, total = 0;
       const rawChunks = [];
-      let jobsHtml = "";
-
       for (const job of jobs) {
-        jobsHtml += '<section class="om-card"><div class="om-card-h">';
-        jobsHtml += '<h2 class="om-card-t">' + escapeHtml(job.job_name) + '</h2>';
-        jobsHtml += '<span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">' + escapeHtml(job.job_id) + '</span>';
-        jobsHtml += '<div style="margin-left:auto">' + statusGlyphHtml(job.status, true) + '</div></div>';
-        jobsHtml += '<div class="om-card-b" style="padding-top:10px;padding-bottom:10px">';
-        for (let i = 0; i < job.steps.length; i++) {
-          const step = job.steps[i];
+        for (const step of job.steps) {
           total += 1;
           if (step.status === "passed") passed += 1;
           if (step.status === "failed") failed += 1;
           if (step.log) {
             rawChunks.push("=== [" + job.job_name + " / " + step.step_name + "] ===\n" + step.log);
           }
-          const openAttr = (step.status === "failed" || step.status === "running" || i === job.steps.length - 1) ? " open" : "";
-          const iconHtml = step.status === "running"
-            ? '<span class="om-spin-d" aria-hidden="true"></span>'
-            : statusGlyphHtml(step.status, false);
-          jobsHtml += '<details class="om-step-detail"' + openAttr + '><summary class="om-step-summary">';
-          jobsHtml += iconHtml;
-          jobsHtml += '<span style="font-weight:500;color:var(--ink)">' + escapeHtml(step.step_name) + '</span>';
-          jobsHtml += '<span class="om-mark om-m-all">' + escapeHtml((step.stage || "main").toLowerCase()) + '</span>';
-          const stepStatusLabel = String(step.status || "").replace(/_/g, " ").replace(/^./, function (c) { return c.toUpperCase(); });
-          jobsHtml += '<span class="om-step-t">' + escapeHtml(stepStatusLabel) + '</span></summary>';
-          jobsHtml += '<div style="padding:6px 0 8px 24px"><pre class="om-log-pre">' + escapeHtml(step.log || "(no output)") + '</pre></div></details>';
         }
-        jobsHtml += '</div></section>';
       }
 
       if (jobs.length > 0) {
-        const container = document.getElementById("jobs-container");
-        const lifecycleCard = container.lastElementChild;
-        container.innerHTML = jobsHtml;
-        if (lifecycleCard) container.appendChild(lifecycleCard);
-        document.getElementById("raw-log-pre").textContent = rawChunks.join("\n") || "(no output)";
+        updateJobs(jobs);
+        setLogText(rawLogPre, rawChunks.join("\n") || "(no output)");
       }
 
       if (total > 0) {

@@ -144,6 +144,16 @@ class RepoPublicView(BaseModel):
     updated_at: str
 
 
+class ContainerPeakView(BaseModel):
+    name: str
+    image: str = ""
+    peak_ram_bytes: int = Field(
+        default=0,
+        description="Highest sampled RAM in use (Docker's figure, without inactive page cache).",
+    )
+    peak_cpu_percent: float = Field(default=0.0, allow_inf_nan=False)
+
+
 class RunResourceMetricsView(BaseModel):
     slot_id: str | None = None
     queue_seconds: float | None = Field(default=None, allow_inf_nan=False)
@@ -159,6 +169,18 @@ class RunResourceMetricsView(BaseModel):
     requested_cpus: float | None = Field(default=None, allow_inf_nan=False)
     ram_limit_source: str | None = None
     cpu_limit_source: str | None = None
+    sampled_peak_ram_bytes: int | None = Field(
+        default=None,
+        description=(
+            "Highest sampled RAM in use across all containers, without inactive page cache. "
+            "peak_ram_bytes is the cgroup peak when measurement_source is cgroup_v2, "
+            "which also counts page cache."
+        ),
+    )
+    containers: list[ContainerPeakView] | None = Field(
+        default=None,
+        description="Sampled peaks per container, highest RAM first (single-run details only).",
+    )
 
 
 class RunPublicView(BaseModel):
@@ -207,6 +229,7 @@ class StepLogView(BaseModel):
     exit_code: int | None
     started_at: str | None
     finished_at: str | None
+    duration_seconds: float | None = None
     log: str
 
 
