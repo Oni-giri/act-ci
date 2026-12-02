@@ -61,7 +61,7 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_PUBLISHED_HOST` | `ACT_CI_LISTEN_HOST` (`127.0.0.1`) in Compose / unset on Umbrel | Host address published by Compose. If set to a non-loopback address without `ACT_CI_ADMIN_PASSWORD`, Act-CI refuses to start. |
 | `ACT_CI_ALLOW_DIND_JOBS` | `1` in Compose / `0` when unset | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). Disabled (`0`) when omitted on Umbrel. |
 | `ACT_CI_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
-| `ACT_CI_CONCURRENT_JOBS` | `1` | Maximum concurrent jobs `act` runs within a workflow run. |
+| `ACT_CI_CONCURRENT_JOBS` | `1` | How many jobs of one run `act` runs at the same time. Each extra job needs its own RAM, so measure first: see [Running a run's jobs in parallel](#running-a-runs-jobs-in-parallel). |
 | `ACT_CI_RAM_BUDGET_MB` | unset | RAM in MB that all running runs may share. Set it together with `ACT_CI_CPU_BUDGET` to enforce [RAM and CPU limits](#ram-and-cpu-limits). |
 | `ACT_CI_CPU_BUDGET` | unset | CPU cores that all running runs may share. |
 | `ACT_CI_DEFAULT_RUN_RAM_MB` | `4096` | RAM limit for a run when nothing else sets one (only with a budget). |
@@ -254,6 +254,19 @@ The MCP tools `get_resource_limits` and `set_resource_limits` do the same.
 The **Limits** page also suggests a RAM limit once a workflow has at least 10 comparable runs: the highest whole-run RAM peak plus 30%. Comparable runs have the same repository, workflow and event, passed or failed, and had no overlay or replacement workflow. Only peaks measured by cgroup v2 count, never sampled ones, so suggestions need a RAM and CPU budget. A run that ran out of memory isn't used: it only shows that its limit was too low, and the page warns when that limit was as high as the suggestion.
 
 Nothing is applied automatically. Click **Use** to save a suggestion as the workflow's RAM limit (or as the repository default for runs that named no workflow). The CPU limit stays as it is.
+
+## Running a run's jobs in parallel
+
+`ACT_CI_CONCURRENT_JOBS` sets how many jobs of one run `act` starts at the same time (its `--concurrent-jobs` option). It applies to every run on the server. The default, `1`, runs a run's jobs one after another. Jobs that wait for others with `needs` still wait, and each matrix entry is a separate job.
+
+**RAM cost:** every job that runs at the same time has its own job container, plus any service containers and anything it starts, such as browsers or test workers. Peak RAM grows roughly with the number of jobs that overlap: with `2`, plan for about the sum of the two heaviest jobs that can run together. CPU is shared too. All of this stays inside the run's RAM and CPU limit when the server has a budget, so a run that fitted before can run out of memory. Without a budget, it uses the server's RAM directly.
+
+**Measure before raising it:**
+
+1. Run the workflow a few times with the current value. On each run page, note the duration and the **peak RAM**. Peaks are only exact (cgroup v2) when the server has a RAM and CPU budget; without one, they are sampled and can miss short spikes.
+2. Compare the peak with the run's RAM limit (shown on the run page) and, without a budget, with the server's free RAM (for example `free -m` on the server).
+3. Raise the value by one only if about twice the heaviest job still fits with some room to spare. If not, raise the run's RAM limit first (see [RAM and CPU limits](#ram-and-cpu-limits)), or leave it.
+4. Restart Act-CI with the new value, run the same workflow again, and compare the duration and peak RAM. Keep the new value only if runs are faster and no run ran out of memory. Otherwise go back.
 
 ## Impact page
 

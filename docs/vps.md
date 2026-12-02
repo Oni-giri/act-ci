@@ -166,3 +166,20 @@ If an update misbehaves:
    docker compose -p act-ci -f docker-compose.vps.yml up -d web
    curl -fsS http://127.0.0.1:8755/healthz
    ```
+
+---
+
+## 6. Running a run's jobs in parallel
+
+By default, `act` runs a run's jobs one after another (`ACT_CI_CONCURRENT_JOBS=1`). On a server with idle cores, a higher value can make runs faster, but each job that runs at the same time needs its own RAM, so measure first:
+
+1. Note the duration and peak RAM of a few runs on their run pages. Without `ACT_CI_RAM_BUDGET_MB` and `ACT_CI_CPU_BUDGET`, peaks are sampled and can miss short spikes, so also watch `free -m` on the server during a run.
+2. Only raise the value if about twice the heaviest job's RAM still fits, with room to spare, in the server's RAM (or in the run's RAM limit when you set a budget).
+3. Add it to `.env`, then restart `web` (check for active runs first, see [Updates](#4-updates)):
+   ```bash
+   echo 'ACT_CI_CONCURRENT_JOBS=2' >> .env
+   docker compose -p act-ci -f docker-compose.vps.yml up -d web
+   ```
+4. Run the same workflow again and compare the duration and peak RAM. Keep the new value only if runs are faster and none ran out of memory; otherwise remove the line and restart `web` again.
+
+See [Running a run's jobs in parallel](../README.md#running-a-runs-jobs-in-parallel) in the README for details.
