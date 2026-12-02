@@ -1238,6 +1238,16 @@ class CiService:
                 principal, "runs.trigger", "invalid_request:ref", repo_name=repo_name
             )
             raise ValidationApiError("Invalid git ref or commit SHA")
+        fork_reason = github_store.fork_ref_reason(self.db, int(repo_row["id"]), ref)
+        if fork_reason:
+            # It would run fork code as trusted code, with secrets (ACT-3).
+            self._audit(
+                principal, "runs.trigger", "denied:fork_pull_request", repo_name=repo_name
+            )
+            raise ValidationApiError(
+                f"{fork_reason}: fork pull request code only runs after an admin approves "
+                "the commit on the GitHub page. Use a branch name or commit SHA instead."
+            )
 
         try:
             workflow_path = (

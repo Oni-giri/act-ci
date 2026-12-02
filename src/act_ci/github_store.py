@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
@@ -155,6 +156,48 @@ def pr_was_fork(db: Database, repo_id: int, pr_number: int) -> bool:
             (repo_id, pr_number),
         ).fetchone()
     return row is not None
+
+
+_HEX_REF_RE = re.compile(r"[0-9a-f]{7,64}")
+_PULL_REF_RE = re.compile(r"(?:refs/)?pull/([0-9]+)(?:/.*)?")
+
+
+def is_fork_head_sha(db: Database, repo_id: int, commit_sha: str) -> bool:
+    """True if ``commit_sha`` is a fork pull request commit Act-CI has seen for this repo."""
+    with db.connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM github_pr_commits WHERE repo_id = ? AND lower(head_sha) = ? AND is_fork = 1 "
+            "LIMIT 1",
+            (repo_id, commit_sha.strip().lower()),
+        ).fetchone()
+    return row is not None
+
+
+def fork_ref_reason(db: Database, repo_id: int, ref: str) -> str | None:
+    """Why a run asked for by hand can't use ``ref``, or None.
+
+    Fork pull request code only runs through the approval flow (ACT-3), which links the run to
+    the approved commit so the runner treats it as untrusted. A run asked for by hand isn't
+    linked, so it would get secrets. This refuses the fork commits Act-CI knows (by SHA or SHA
+    prefix) and GitHub's pull request refs, which fetch fork code from the base repository.
+    """
+    text = ref.strip()
+    lowered = text.lower()
+    if _HEX_REF_RE.fullmatch(lowered):
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM github_pr_commits WHERE repo_id = ? AND is_fork = 1 "
+                "AND substr(lower(head_sha), 1, ?) = ? LIMIT 1",
+                (repo_id, len(lowered), lowered),
+            ).fetchone()
+        if row is not None:
+            return "That commit is from a fork pull request"
+    pull = _PULL_REF_RE.fullmatch(text)
+    if pull:
+        settings = get_repo_settings(db, repo_id)
+        if settings.get("pr_auto_run") or pr_was_fork(db, repo_id, int(pull.group(1))):
+            return "Pull request refs may hold fork code"
+    return None
 
 
 def insert_pr_commit(

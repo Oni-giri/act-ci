@@ -28,6 +28,7 @@
         <button type="button" role="radio" aria-checked="true" class="om-seg om-seg-on" id="seg-steps-btn" onclick="window.__setRunView('steps')">Grouped steps</button>
         <button type="button" role="radio" aria-checked="false" class="om-seg" id="seg-raw-btn" onclick="window.__setRunView('raw')">Plain output</button>
       </div>
+      {% if not fork_pr_run %}
       <form method="post" action="/runs/trigger" style="margin:0">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="repo" value="{{ run.repo }}">
@@ -41,6 +42,7 @@
         {% if run.job %}<input type="hidden" name="job" value="{{ run.job }}">{% endif %}
         <button type="submit" class="om-btn om-btn-p">Re-run commit</button>
       </form>
+      {% endif %}
     </div>
 
     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:13px;color:var(--ink-subtle)">

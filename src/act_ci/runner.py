@@ -1143,6 +1143,16 @@ class RunnerWorker:
                 read_remote_refs=bool(default_branch_only) and not changed,
             )
             self.db.set_run_commit_sha(run_id, commit_sha)
+            if pr_commit is None and github_store.is_fork_head_sha(
+                self.db, int(repo_row["id"]), commit_sha
+            ):
+                # Asked for by hand (for example with a pull request ref): it isn't linked to
+                # an approved commit, so it would run fork code with secrets (ACT-3).
+                raise _CloneFailed(
+                    1,
+                    f"Commit {commit_sha} is from a fork pull request. Fork pull request code "
+                    "only runs after an admin approves the commit on the GitHub page.",
+                )
             event_path: Path | None = None
             act_cwd: Path | None = None
             if pr_commit is not None:

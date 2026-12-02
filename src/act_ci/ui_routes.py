@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from act_ci import insights
+from act_ci import github_store, insights
 from act_ci.admin_access import (
     REFUSED_MESSAGE,
     AdminAccess,
@@ -765,6 +765,7 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
     run = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
     logs = svc.get_run_logs(ADMIN_PRINCIPAL, run_id)
     overlay_info = svc.get_run_private_overlay_admin_or_operator(ADMIN_PRINCIPAL, run_id)
+    pr_commit = github_store.pr_commit_for_run(svc.db, run_id)
     return _render_template(
         request,
         "run_detail.html",
@@ -772,6 +773,8 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
         run=run,
         logs=logs,
         overlay_info=overlay_info,
+        # Fork pull request code only runs through approval (ACT-3): no "Re-run commit".
+        fork_pr_run=bool(pr_commit and pr_commit["is_fork"]),
     )
 
 
