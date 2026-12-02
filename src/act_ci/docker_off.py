@@ -23,8 +23,9 @@ YAML that act could read differently is refused as for fork runs (see workflow_y
 
 act itself ignores flags in a repository's ``.actrc`` that give more access or read files outside
 the run (``--privileged``, ``--container-options``, ``--network``, ``--secret-file``, ...), and
-is started with ``--container-options-policy restrict`` (see runner.py), so ``.actrc`` isn't
-checked here; tests/test_level2_docker_runner.py checks act's behaviour.
+is started with ``--container-options-policy restrict`` (see runner.py);
+tests/test_level2_docker_runner.py checks act's behaviour. act still follows ``-W`` from
+``.actrc``, so an ``.actrc`` setting ``-W``/``--workflows`` or ``-C``/``--directory`` is refused.
 """
 
 from __future__ import annotations
@@ -74,6 +75,7 @@ def check_docker_off_workspace(
     workflows they call; a workflow whose ``on:`` can't be read is checked too. A chosen
     workflow file is always checked.
     """
+    check_actrc_paths(workspace_dir / ".actrc")
     start = workflow_arg or DEFAULT_WORKFLOWS_DIR
     event = event or "push"
     pending: list[tuple[str, bool]] = []  # (path, only if it runs for the event)
@@ -141,6 +143,9 @@ def check_workflow_document(doc: Any, rel: str, local_uses: list[str] | None = N
         return
     if not isinstance(doc, dict):
         raise DockerAccessRefused(f"{rel} isn't a workflow")
+    # act evaluates expressions in keys, and ``${{ insert }}`` merges a whole mapping in (for
+    # example a container with options at job level), so no key may be an expression.
+    _check_no_expression_keys(doc, rel)
     jobs = doc.get("jobs")
     if jobs is None:
         return
@@ -314,3 +319,41 @@ def volume_problem(volume: Any) -> str | None:
     if NAMED_VOLUME_RE.fullmatch(source):
         return None
     return f"{source!r} is a folder of the Docker host; only named volumes are allowed"
+
+
+MAX_ACTRC_BYTES = 64 * 1024
+ACTRC_PATH_FLAGS = ("--workflows", "--directory")
+
+
+def check_actrc_paths(path: Path) -> None:
+    """Refuse a repository ``.actrc`` that changes which workflows act reads.
+
+    act ignores the ``.actrc`` flags that give more access, but still follows ``-W`` /
+    ``--workflows`` from it, which would make act run workflows these checks didn't read.
+    ``-C`` / ``--directory`` are refused too, to be safe. Lines using environment variables are
+    refused, because act expands them first.
+    """
+    if not path.exists() and not path.is_symlink():
+        return
+    try:
+        if path.stat().st_size > MAX_ACTRC_BYTES:
+            raise DockerAccessRefused(".actrc is too large to check")
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise DockerAccessRefused("Can't read .actrc") from None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if "$" in line:
+            raise DockerAccessRefused(".actrc uses an environment variable")
+        if not line.startswith("-"):
+            continue  # act ignores lines that aren't flags
+        flag = re.split(r"\s", line, maxsplit=1)[0].split("=", 1)[0]
+        if flag.startswith("--"):
+            refused = flag in ACTRC_PATH_FLAGS
+        else:  # one or more short flags, such as -W or -vW
+            refused = "W" in flag or "C" in flag
+        if refused:
+            raise DockerAccessRefused(
+                f".actrc sets {flag}, which would make act read workflows Act-CI didn't check. "
+                "Choose the workflow when you start the run instead"
+            )

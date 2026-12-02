@@ -712,3 +712,41 @@ def test_local_reusable_workflows_are_checked_whatever_their_trigger(tmp_path: P
     })
     with pytest.raises(DockerAccessRefused, match="inner.yml"):
         check_docker_off_workspace(ws, None, "push")
+
+
+def test_docker_off_refuses_expression_keys_anywhere(tmp_path: Path) -> None:
+    from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
+
+    insert = (
+        "on: push\njobs:\n  a:\n    runs-on: x\n"
+        "    ${{ insert }}: ${{ fromJSON('{\"container\":{\"image\":\"x\",\"options\":\"--privileged\"}}') }}\n"
+        "    steps: []\n"
+    )
+    ws = _ws(tmp_path, _ci(insert))
+    with pytest.raises(DockerAccessRefused, match="expression as a key"):
+        check_docker_off_workspace(ws, None)
+
+
+@pytest.mark.parametrize(
+    "actrc,ok",
+    [
+        ("-P ubuntu-latest=node:16\n--container-architecture linux/amd64\n--rm\n-v\n", True),
+        ("# -W ci/\n", True),
+        ("-W ci/\n", False), ("-W=ci/\n", False), ("-Wci/\n", False), ("-vW ci/\n", False),
+        ("--workflows ci/\n", False), ("--workflows=ci/\n", False),
+        ("-C ci\n", False), ("--directory ci\n", False), ("${X}W ci/\n", False),
+    ],
+)
+def test_docker_off_refuses_an_actrc_that_picks_other_workflows(tmp_path: Path, actrc: str, ok: bool) -> None:
+    from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
+
+    ws = _ws(tmp_path, {
+        ".actrc": actrc,
+        "ci/evil.yml": "on: push\n" + BAD_JOBS,
+        ".github/workflows/ci.yml": "on: push\njobs:\n  a:\n    runs-on: x\n    steps: []\n",
+    })
+    if ok:
+        check_docker_off_workspace(ws, None)
+    else:
+        with pytest.raises(DockerAccessRefused, match=r"\.actrc"):
+            check_docker_off_workspace(ws, None)
