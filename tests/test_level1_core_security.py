@@ -169,6 +169,32 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "GET /api/v1/repos/{repo}/limits",
+        "method": "GET",
+        "route_template": "/api/v1/repos/{repo}/limits",
+        "path": lambda w: "/api/v1/repos/demo-repo/limits",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 200,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "PUT /api/v1/repos/{repo}/limits",
+        "method": "PUT",
+        "route_template": "/api/v1/repos/{repo}/limits",
+        "path": lambda w: "/api/v1/repos/demo-repo/limits",
+        "json": lambda w: {"workflow": ".github/workflows/ci.yml", "ram_mb": 2048},
+        "expected": {
+            "operator": 200,
+            "viewer": 403,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
         "id": "POST /api/v1/runs",
         "method": "POST",
         "route_template": "/api/v1/runs",
@@ -282,6 +308,28 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
             "git_url": "https://github.com/example/mcp-registered.git",
             "credential_type": "global",
         },
+        "expected": {
+            "operator": "ok",
+            "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:get_resource_limits",
+        "tool": "get_resource_limits",
+        "args": lambda w: {"repo": "demo-repo"},
+        "expected": {
+            "operator": "ok",
+            "viewer": "ok",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:set_resource_limits",
+        "tool": "set_resource_limits",
+        "args": lambda w: {"repo": "demo-repo", "ram_mb": 2048, "cpus": None},
         "expected": {
             "operator": "ok",
             "viewer": "denied",
@@ -523,6 +571,8 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
     assert set(op_tools) == {
         "list_repos",
         "register_repo",
+        "get_resource_limits",
+        "set_resource_limits",
         "list_recent_runs",
         "get_run_status",
         "get_run_log",
@@ -540,6 +590,7 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
     vw_tools = [t["name"] for t in vw_resp.json()["result"]["tools"]]
     assert set(vw_tools) == {
         "list_repos",
+        "get_resource_limits",
         "list_recent_runs",
         "get_run_status",
         "get_run_log",

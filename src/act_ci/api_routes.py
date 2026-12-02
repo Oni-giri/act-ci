@@ -9,8 +9,10 @@ from act_ci.models import (
     Principal,
     RegisterRepoRequest,
     RepoPublicView,
+    ResourceLimitsView,
     RunLogsResponse,
     RunPublicView,
+    SetResourceLimitsRequest,
     TriggerRunRequest,
 )
 from act_ci.service import CiService
@@ -46,6 +48,34 @@ async def api_register_repo(
         repo_name=payload.name,
     )
     return svc.register_repo(principal, payload)
+
+
+@api_router.get("/repos/{repo}/limits", response_model=ResourceLimitsView)
+async def api_get_resource_limits(repo: str, request: Request) -> ResourceLimitsView:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="repos.limits.get",
+        repo_name=repo,
+    )
+    return svc.get_resource_limits(principal, repo)
+
+
+@api_router.put("/repos/{repo}/limits", response_model=ResourceLimitsView)
+async def api_set_resource_limits(
+    repo: str,
+    payload: SetResourceLimitsRequest,
+    request: Request,
+) -> ResourceLimitsView:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="repos.limits.set",
+        repo_name=repo,
+    )
+    return svc.set_resource_limits(principal, repo, payload)
 
 
 @api_router.post("/runs", response_model=RunPublicView, status_code=201)

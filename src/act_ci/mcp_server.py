@@ -14,6 +14,7 @@ from act_ci.models import (
     ApiError,
     Principal,
     RegisterRepoRequest,
+    SetResourceLimitsRequest,
     TriggerRunRequest,
 )
 from act_ci.service import CiService
@@ -87,6 +88,64 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     },
                 },
                 "required": ["name", "git_url"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "name": "get_resource_limits",
+        "min_roles": ("operator", "viewer"),
+        "definition": {
+            "name": "get_resource_limits",
+            "description": (
+                "Show a repository's default RAM and CPU limits, its per-workflow limits, and the "
+                "server's budget and defaults. A run uses the first limit set in this order: "
+                "trigger_run's ram_mb/cpus, the workflow's limit, the repository's default, "
+                "then the server default."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string", "description": "Configured repository name."},
+                },
+                "required": ["repo"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "name": "set_resource_limits",
+        "min_roles": ("operator",),
+        "definition": {
+            "name": "set_resource_limits",
+            "description": (
+                "Set or clear a repository's default RAM and CPU limits, or one workflow's limits. "
+                "Both values are replaced: leave one out or pass null to clear it. Clearing both "
+                "for a workflow makes it use the repository's defaults again. Limits must fit the "
+                "server's budget."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string", "description": "Configured repository name."},
+                    "workflow": {
+                        "type": "string",
+                        "description": "Workflow file (e.g. .github/workflows/ci.yml). Leave out to set the repository's defaults.",
+                    },
+                    "ram_mb": {
+                        "type": ["integer", "null"],
+                        "minimum": 64,
+                        "maximum": 1048576,
+                        "description": "RAM limit in MiB, or null to clear it.",
+                    },
+                    "cpus": {
+                        "type": ["number", "null"],
+                        "exclusiveMinimum": 0,
+                        "maximum": 256,
+                        "description": "CPU core limit, or null to clear it.",
+                    },
+                },
+                "required": ["repo"],
                 "additionalProperties": False,
             },
         },
@@ -296,6 +355,24 @@ def _dispatch_tool_call(
             raise ApiError(422, f"Invalid register_repo arguments: {exc}", "invalid_request") from exc
         repo = svc.register_repo(principal, req)
         return repo.model_dump()
+
+    if tool_name == "get_resource_limits":
+        return svc.get_resource_limits(principal, str(arguments.get("repo") or "")).model_dump()
+
+    if tool_name == "set_resource_limits":
+        args = dict(arguments)
+        repo = str(args.pop("repo", "") or "")
+        try:
+            req = SetResourceLimitsRequest.model_validate(args, strict=False)
+            unknown = set(args) - set(SetResourceLimitsRequest.model_fields)
+            if unknown:
+                raise ValueError(f"unknown arguments: {sorted(unknown)}")
+        except Exception as exc:
+            svc.record_protocol_call(principal, "repos.limits.set", "invalid_request:schema")
+            raise ApiError(
+                422, f"Invalid set_resource_limits arguments: {exc}", "invalid_request"
+            ) from exc
+        return svc.set_resource_limits(principal, repo, req).model_dump()
 
     if tool_name == "list_recent_runs":
         runs = svc.list_runs(

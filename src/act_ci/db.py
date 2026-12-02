@@ -173,6 +173,18 @@ CREATE TABLE IF NOT EXISTS run_resources (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS impact_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    github_rate_per_minute REAL,
+    updated_at TEXT NOT NULL
+);
+
+-- Repositories whose runs count towards the estimated GitHub cost avoided.
+CREATE TABLE IF NOT EXISTS impact_repos (
+    repo_id INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+    added_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,
@@ -537,6 +549,39 @@ class Database:
                         "ON run_resources(reservation_active, slot_id)"
                     )
 
+                # Migration 11: settings for the Impact page (estimated GitHub cost avoided)
+                cur11 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 11"
+                ).fetchone()
+                if not cur11:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS impact_settings (
+                                id INTEGER PRIMARY KEY CHECK (id = 1),
+                                github_rate_per_minute REAL,
+                                updated_at TEXT NOT NULL
+                            )
+                            """
+                        )
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS impact_repos (
+                                repo_id INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+                                added_at TEXT NOT NULL
+                            )
+                            """
+                        )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (11, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
                 # Migration 15: move step logs into run_step_log_chunks (ACT-7)
                 cur15 = conn.execute(
                     "SELECT 1 FROM schema_migrations WHERE version = 15"
@@ -831,6 +876,24 @@ class Database:
                 "UPDATE runs SET repo_name = ? WHERE repo_id = ?",
                 (name, repo_id),
             )
+            row = conn.execute("SELECT * FROM repos WHERE id = ?", (repo_id,)).fetchone()
+            return dict(row)
+
+    def set_repo_resource_limits(
+        self,
+        repo_id: int,
+        *,
+        default_ram_mb: int | None,
+        default_cpus: float | None,
+    ) -> dict[str, Any] | None:
+        """Change only a repository's default limits, leaving its other settings alone."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET default_ram_mb = ?, default_cpus = ?, updated_at = ? WHERE id = ?",
+                (default_ram_mb, default_cpus, utc_now_iso(), repo_id),
+            )
+            if cur.rowcount == 0:
+                return None
             row = conn.execute("SELECT * FROM repos WHERE id = ?", (repo_id,)).fetchone()
             return dict(row)
 

@@ -61,8 +61,12 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_PUBLISHED_HOST` | `ACT_CI_LISTEN_HOST` (`127.0.0.1`) in Compose / unset on Umbrel | Host address published by Compose. If set to a non-loopback address without `ACT_CI_ADMIN_PASSWORD`, Act-CI refuses to start. |
 | `ACT_CI_ALLOW_DIND_JOBS` | `1` in Compose / `0` when unset | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). Disabled (`0`) when omitted on Umbrel. |
 | `ACT_CI_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
-| `ACT_CI_CONCURRENT_JOBS` | `1` | Maximum concurrent jobs `act` runs within a workflow run. |
+| `ACT_CI_CONCURRENT_JOBS` | `1` | How many jobs of one run `act` runs at the same time. Each extra job needs its own RAM, so measure first: see [Running a run's jobs in parallel](#running-a-runs-jobs-in-parallel). |
 | `ACT_CI_PRUNE_UNTIL` | `168h` | How long an image can go unused before image cleanup (every 6 hours) deletes it from a slot's Docker. An image counts as used when a run creates a container from it, so an image used at least once a week is never deleted. An image no run has used yet counts from when Act-CI first saw it. Images in use are never deleted. Unused build cache older than this is also deleted. |
+| `ACT_CI_RAM_BUDGET_MB` | unset | RAM in MB that all running runs may share. Set it together with `ACT_CI_CPU_BUDGET` to enforce [RAM and CPU limits](#ram-and-cpu-limits). |
+| `ACT_CI_CPU_BUDGET` | unset | CPU cores that all running runs may share. |
+| `ACT_CI_DEFAULT_RUN_RAM_MB` | `4096` | RAM limit for a run when nothing else sets one (only with a budget). |
+| `ACT_CI_DEFAULT_RUN_CPUS` | `2` | CPU limit for a run when nothing else sets one (only with a budget). |
 
 ---
 
@@ -92,7 +96,7 @@ Optional environment variables for standalone Linux / classic Docker deployments
 
 | Role | Capabilities |
 | --- | --- |
-| `operator` | Trigger runs (including overlays, replacement workflows, and `private` runs), cancel runs, list repos, and read all run statuses and logs. |
+| `operator` | Trigger runs (including overlays, replacement workflows, and `private` runs), cancel runs, list repos, set repository and workflow RAM and CPU limits, and read all run statuses and logs. |
 | `viewer` | List repos, list runs, read run status for all runs, and read logs of **non-private** runs only (`private: true` logs and overlays are forbidden). |
 
 3. Click **Create Token** and copy the `actci_...` token immediately.
@@ -214,12 +218,80 @@ Each step keeps up to 2 MiB of log text. Act-CI stores it in small pieces, so sa
 
 ---
 
+## RAM and CPU limits
+
+Each run gets a RAM limit and a CPU limit. Act-CI uses the first one that is set, in this order:
+
+1. **Request:** `ram_mb` and `cpus` given when the run is started (API, MCP or the Runs page).
+2. **Workflow:** the limit saved for the workflow file the run names, such as `.github/workflows/ci.yml`. It doesn't apply to runs that name no workflow or use a replacement workflow.
+3. **Repository:** the repository's default limit.
+4. **Server default:** `ACT_CI_DEFAULT_RUN_RAM_MB` and `ACT_CI_DEFAULT_RUN_CPUS`.
+
+RAM and CPU are chosen separately, so a workflow can set only RAM and still use the repository's CPU limit. The run page shows where each limit came from.
+
+Limits are only enforced when the server has a budget (`ACT_CI_RAM_BUDGET_MB` and `ACT_CI_CPU_BUDGET`). No limit can be higher than the budget, and Act-CI says so when you try to save one that is. Without a budget, limits are saved and shown but not enforced.
+
+To set them, open **Repos** and click **Limits** next to a repository. Blank values clear a limit. Saving other repository settings never changes its limits.
+
+Over the API, `operator` tokens can set limits and `viewer` tokens can read them. Each call replaces both values; a missing or `null` value clears it. Clearing both values of a workflow makes it use the repository's defaults again:
+
+```bash
+# Read a repository's limits, its workflow limits and the server budget
+curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" "$ACT_CI_URL/api/v1/repos/my-service/limits"
+
+# Repository default: 4 GB RAM, 2 CPUs
+curl -sS -X PUT "$ACT_CI_URL/api/v1/repos/my-service/limits" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" -H "Content-Type: application/json" \
+  -d '{"ram_mb": 4096, "cpus": 2}'
+
+# One workflow: 6 GB RAM, CPU from the repository default
+curl -sS -X PUT "$ACT_CI_URL/api/v1/repos/my-service/limits" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" -H "Content-Type: application/json" \
+  -d '{"workflow": ".github/workflows/e2e.yml", "ram_mb": 6144}'
+```
+
+The MCP tools `get_resource_limits` and `set_resource_limits` do the same.
+
+### Suggested RAM limits
+
+The **Limits** page also suggests a RAM limit once a workflow has at least 10 comparable runs: the highest whole-run RAM peak plus 30%. Comparable runs have the same repository, workflow and event, passed or failed, and had no overlay or replacement workflow. Only peaks measured by cgroup v2 count, never sampled ones, so suggestions need a RAM and CPU budget. A run that ran out of memory isn't used: it only shows that its limit was too low, and the page warns when that limit was as high as the suggestion.
+
+Nothing is applied automatically. Click **Use** to save a suggestion as the workflow's RAM limit (or as the repository default for runs that named no workflow). The CPU limit stays as it is.
+
+## Running a run's jobs in parallel
+
+`ACT_CI_CONCURRENT_JOBS` sets how many jobs of one run `act` starts at the same time (its `--concurrent-jobs` option). It applies to every run on the server. The default, `1`, runs a run's jobs one after another. Jobs that wait for others with `needs` still wait, and each matrix entry is a separate job.
+
+**RAM cost:** every job that runs at the same time has its own job container, plus any service containers and anything it starts, such as browsers or test workers. Peak RAM grows roughly with the number of jobs that overlap: with `2`, plan for about the sum of the two heaviest jobs that can run together. CPU is shared too. All of this stays inside the run's RAM and CPU limit when the server has a budget, so a run that fitted before can run out of memory. Without a budget, it uses the server's RAM directly.
+
+**Measure before raising it:**
+
+1. Run the workflow a few times with the current value. On each run page, note the duration and the **peak RAM**. Peaks are only exact (cgroup v2) when the server has a RAM and CPU budget; without one, they are sampled and can miss short spikes.
+2. Compare the peak with the run's RAM limit (shown on the run page) and, without a budget, with the server's free RAM (for example `free -m` on the server).
+3. Raise the value by one only if about twice the heaviest job still fits with some room to spare. If not, raise the run's RAM limit first (see [RAM and CPU limits](#ram-and-cpu-limits)), or leave it.
+4. Restart Act-CI with the new value, run the same workflow again, and compare the duration and peak RAM. Keep the new value only if runs are faster and no run ran out of memory. Otherwise go back.
+
+## Impact page
+
+**Impact** shows, for the last 7, 30, 90 or 365 days:
+
+- how long runs waited before starting (average, median, 95th percentile and longest),
+- time at full capacity (every slot busy) and time with runs waiting in the queue,
+- how many runs were replaced by a newer run (`cancel_outdated`),
+- an **estimated GitHub cost avoided**.
+
+The estimate is off until you set a rate (US dollars per minute, such as the price of the GitHub-hosted runner you would otherwise use) and choose the repositories to count. Act-CI can't tell which repositories are private, and GitHub doesn't charge for public ones. Only completed work counts: jobs of runs that passed or failed, where every step finished, each rounded up to a full minute. Act-CI's own clone and cleanup steps, and cancelled, timed-out and replaced runs, don't count. GitHub's included minutes and your server's costs aren't subtracted, and jobs may take a different time on GitHub. The page lists these assumptions.
+
+---
+
 ## Connecting Coding Agents via MCP
 
 Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer tokens. The `tools/list` response automatically filters tools to match the token's role (`viewer` vs `operator`), and all RBAC rules are enforced in the core service layer:
 
 - `list_repos` *(viewer, operator)*
 - `register_repo` *(operator: name + URL only, inherits the Git account connection)*
+- `get_resource_limits` *(viewer, operator)*
+- `set_resource_limits` *(operator)*
 - `list_recent_runs` *(viewer, operator)*
 - `get_run_status` *(viewer, operator)*
 - `get_run_log` *(viewer: non-private runs only; operator: all runs)*
