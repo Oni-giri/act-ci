@@ -37,7 +37,9 @@ def test_act_command_flags_verified_against_act_v0_2_98_help(test_settings: Sett
         workflow_arg=".github/workflows/ci.yml",
         workspace_dir=Path("/tmp/ws"),
         secret_file=Path("/tmp/secrets"),
+        event_path=Path("/tmp/pr-event.json"),
     )
+    assert cmd[cmd.index("--eventpath") + 1] == "/tmp/pr-event.json"
     assert "-b" not in cmd
     assert "--bind" not in cmd
     assert "--json" in cmd

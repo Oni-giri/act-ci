@@ -8,7 +8,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 VALID_ROLES = ("operator", "viewer")
 VALID_CREDENTIAL_TYPES = ("global", "none", "token", "deploy_key")
@@ -185,6 +185,72 @@ BEFORE DELETE ON audit_logs
 BEGIN
     SELECT RAISE(ABORT, 'audit_logs is append-only: DELETE is forbidden');
 END;
+
+-- GitHub integration (migration 14). Everything here is off by default.
+CREATE TABLE IF NOT EXISTS github_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    encrypted_read_token TEXT NOT NULL DEFAULT '',
+    encrypted_status_token TEXT NOT NULL DEFAULT '',
+    webhook_enabled INTEGER NOT NULL DEFAULT 0 CHECK (webhook_enabled IN (0, 1)),
+    encrypted_webhook_secret TEXT NOT NULL DEFAULT '',
+    public_base_url TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS github_repo_settings (
+    repo_id INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+    pr_auto_run INTEGER NOT NULL DEFAULT 0 CHECK (pr_auto_run IN (0, 1)),
+    pr_baseline_done INTEGER NOT NULL DEFAULT 0 CHECK (pr_baseline_done IN (0, 1)),
+    post_statuses INTEGER NOT NULL DEFAULT 0 CHECK (post_statuses IN (0, 1)),
+    statuses_since TEXT,
+    updated_at TEXT NOT NULL
+);
+
+-- One row per PR head commit Act-CI has seen. The UNIQUE key makes each commit start once.
+CREATE TABLE IF NOT EXISTS github_pr_commits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    pr_number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    head_ref TEXT NOT NULL DEFAULT '',
+    base_ref TEXT NOT NULL DEFAULT '',
+    head_repo TEXT NOT NULL DEFAULT '',
+    is_fork INTEGER NOT NULL CHECK (is_fork IN (0, 1)),
+    state TEXT NOT NULL CHECK (state IN
+        ('started', 'awaiting_approval', 'approved', 'superseded', 'closed', 'skipped')),
+    run_id TEXT,
+    source TEXT NOT NULL,
+    approved_by TEXT,
+    approved_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (repo_id, pr_number, head_sha)
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_pr_commits_run ON github_pr_commits(run_id);
+CREATE INDEX IF NOT EXISTS idx_github_pr_commits_state ON github_pr_commits(state, repo_id);
+
+CREATE TABLE IF NOT EXISTS github_commit_statuses (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    repo_id INTEGER NOT NULL,
+    commit_sha TEXT NOT NULL DEFAULT '',
+    context TEXT NOT NULL DEFAULT '',
+    run_created_at TEXT NOT NULL,
+    posted_state TEXT,
+    done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    last_error TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_commit_statuses_commit
+    ON github_commit_statuses(repo_id, commit_sha, context);
+
+CREATE TABLE IF NOT EXISTS github_webhook_deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    received_at TEXT NOT NULL
+);
 """
 
 
@@ -522,6 +588,38 @@ class Database:
                         "CREATE INDEX IF NOT EXISTS idx_run_resources_reservation "
                         "ON run_resources(reservation_active, slot_id)"
                     )
+
+                # Migration 14: GitHub integration tables (PR runs, approvals, webhooks,
+                # commit statuses). SCHEMA_SQL creates them; only new tables, no ALTERs.
+                cur14 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 14"
+                ).fetchone()
+                if not cur14:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        tables = {
+                            r["name"]
+                            for r in conn.execute(
+                                "SELECT name FROM sqlite_master WHERE type='table'"
+                            ).fetchall()
+                        }
+                        missing = {
+                            "github_settings",
+                            "github_repo_settings",
+                            "github_pr_commits",
+                            "github_commit_statuses",
+                            "github_webhook_deliveries",
+                        } - tables
+                        if missing:
+                            raise RuntimeError(f"Migration 14: tables missing: {sorted(missing)}")
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (14, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
             finally:
                 conn.close()
 
@@ -926,8 +1024,13 @@ class Database:
         ram_limit_source: str | None = None,
         cpu_limit_source: str | None = None,
         allow_dind: bool = False,
+        in_transaction: Callable[[sqlite3.Connection, dict[str, Any]], None] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Queue a new run and optionally cancel older runs in the same (repo, group) atomically."""
+        """Queue a new run and optionally cancel older runs in the same (repo, group) atomically.
+
+        ``in_transaction`` runs inside the same transaction with the new run row. If it raises,
+        nothing is saved and the error is passed on.
+        """
         run_id = f"run_{uuid.uuid4().hex[:16]}"
         now = utc_now_iso()
         replaced_rows: list[dict[str, Any]] = []
@@ -1027,6 +1130,8 @@ class Database:
                     if updated_old:
                         replaced_rows.append(dict(updated_old))
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if in_transaction is not None:
+                in_transaction(conn, dict(row))
             return dict(row), replaced_rows
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:

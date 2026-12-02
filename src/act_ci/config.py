@@ -138,6 +138,7 @@ class Settings:
     live_ram_headroom_mb: int = DEFAULT_LIVE_RAM_HEADROOM_MB
     check_live_host_ram: bool = True
     login_proxies: tuple[str, ...] = ()
+    github_poll_seconds: int = 60
 
     def effective_docker_hosts(self) -> tuple[str, ...]:
         if self.docker_hosts:
@@ -296,4 +297,5 @@ def load_settings() -> Settings:
         live_ram_headroom_mb=live_ram_headroom_mb,
         check_live_host_ram=check_live_host_ram,
         login_proxies=parse_login_proxies(os.environ.get("ACT_CI_LOGIN_PROXIES", "")),
+        github_poll_seconds=max(15, int(os.environ.get("ACT_CI_GITHUB_POLL_SECONDS", "60"))),
     )

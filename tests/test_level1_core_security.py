@@ -259,6 +259,21 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
             "revoked_token": 401,
         },
     },
+    {
+        # The GitHub webhook ignores bearer tokens. It's off by default, so it answers 404 to
+        # everyone (and still records an audit row) until an admin turns it on.
+        "id": "POST /api/v1/github/webhook (off by default)",
+        "method": "POST",
+        "route_template": "/api/v1/github/webhook",
+        "path": lambda w: "/api/v1/github/webhook",
+        "json": lambda w: {"zen": "hello"},
+        "expected": {
+            "operator": 404,
+            "viewer": 404,
+            "no_token": 404,
+            "revoked_token": 404,
+        },
+    },
 ]
 
 # Every MCP tool in MCP_TOOLS_SPEC must have an explicit entry here!

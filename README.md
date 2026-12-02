@@ -6,7 +6,7 @@
 
 Self-hosted GitHub Actions CI service powered by [`nektos/act`](https://github.com/nektos/act), packaged as a one-click [umbrelOS](https://umbrel.com/) app.
 
-Act-CI runs `.github/workflows` locally against an isolated Docker-in-Docker sidecar. It has **no inbound GitHub integration** (no OAuth app, no webhooks, no public endpoints): it clones repositories using optional read-only credentials, and runs are triggered from its browser UI, REST API, or built-in Model Context Protocol (MCP) server over your LAN or Tailscale network.
+Act-CI runs `.github/workflows` locally against an isolated Docker-in-Docker sidecar. By default it has **no inbound GitHub integration** (no OAuth app, no webhooks, no public endpoints): it clones repositories using optional read-only credentials, and runs are triggered from its browser UI, REST API, or built-in Model Context Protocol (MCP) server over your LAN or Tailscale network. Optional, opt-in GitHub features can run new pull request commits and post results to GitHub: see [GitHub pull requests](#github-pull-requests-optional).
 
 > **Security notice:** Act-CI runs a privileged Docker-in-Docker sidecar container and executes workflow code from the repositories and overlays you run. Never mount the host Docker socket; install Act-CI only on an Umbrel or server you trust and keep it behind Umbrel's login and a private network (LAN / Tailscale).
 
@@ -20,7 +20,7 @@ Act-CI runs `.github/workflows` locally against an isolated Docker-in-Docker sid
 2. Add the community app store containing `yakitori-act-ci` (or open it directly once synced).
 3. Install **Act-CI** and click **Open**.
    - Umbrel's own login protects the browser UI and all admin routes automatically.
-   - Only `/api/*` and `/mcp` are exempted from Umbrel's cookie proxy (`PROXY_AUTH_WHITELIST`), where Act-CI enforces named bearer-token authentication and role-based access control.
+   - Only `/api/*` and `/mcp` are exempted from Umbrel's cookie proxy (`PROXY_AUTH_WHITELIST`), where Act-CI enforces named bearer-token authentication and role-based access control. The only exception is the optional GitHub webhook, `/api/v1/github/webhook`, which is off by default and checks GitHub's signature instead.
    - All mutable data lives under `${APP_DATA_DIR}/data`, and encryption/CSRF secrets are deterministically derived per install in `exports.sh` via `derive_entropy`. No `.env` editing or SSH is needed.
 
 ### Standalone with Docker Compose (VPS / Home Server)
@@ -62,6 +62,7 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_ALLOW_DIND_JOBS` | `1` in Compose / `0` when unset | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). Disabled (`0`) when omitted on Umbrel. |
 | `ACT_CI_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
 | `ACT_CI_CONCURRENT_JOBS` | `1` | Maximum concurrent jobs `act` runs within a workflow run. |
+| `ACT_CI_GITHUB_POLL_SECONDS` | `60` | How often Act-CI checks GitHub for new pull request commits, in seconds (at least 15). Only used for repositories with **Run new PR commits** turned on. |
 
 ---
 
@@ -211,6 +212,19 @@ curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
 
 ---
 
+## GitHub pull requests (optional)
+
+All off by default, and set up on the **GitHub** page. Full guide: [docs/github.md](docs/github.md).
+
+- **Run new PR commits** (per repository): Act-CI checks GitHub for open pull requests and runs each new head commit once, with `cancel_outdated` and group `pr-<number>`. Uses a separate read-only token (*Pull requests: Read-only*).
+- **Fork pull requests** never run on their own. An admin approves each new commit on the **GitHub** page, and Act-CI records who approved which commit. Approved fork runs get no secrets, no saved credentials and no Docker access, and Act-CI refuses fork code that asks act for more access. **Use a dedicated server for untrusted code**: the sidecars are privileged.
+- **Webhook**: optional `POST /api/v1/github/webhook`, which answers `404` until you turn it on. Requests must be signed with your webhook secret. Expose only that path, never the whole app; on Umbrel it's already covered by `/api/*` in `PROXY_AUTH_WHITELIST`, so don't change the whitelist.
+- **Post results** (per repository): posts `pending`, then `success`, `failure` or `error` to the tested commit as `act-ci/<workflow>` (`act-ci/pr/<workflow>` for PR runs). Uses a separate token with only *Commit statuses: Read and write*. If GitHub can't be reached, the run's result doesn't change.
+
+The GitHub tokens and the webhook secret are encrypted at rest, never given to workflows, and masked in logs.
+
+---
+
 ## Connecting Coding Agents via MCP
 
 Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer tokens. The `tools/list` response automatically filters tools to match the token's role (`viewer` vs `operator`), and all RBAC rules are enforced in the core service layer:
@@ -266,7 +280,7 @@ curl -sS -X POST "$ACT_CI_URL/mcp" \
 1. **Runner Container Images vs Full GitHub VMs:** GitHub's `ubuntu-latest` VMs bundle ~70 GB of SDKs and browsers. By default Act-CI maps `ubuntu-*` labels to `catthehacker/ubuntu:act-22.04` (configurable per repository). Workflows needing specialized toolchains should install them via `setup-*` actions or set a richer runner image on the repository.
 2. **Copy Mode (No Host Bind Mounts):** Because jobs execute inside an isolated Docker-in-Docker sidecar container, Act-CI invokes `act` in its default **copy mode** (never `--bind`), and passes `--container-daemon-socket -` so untrusted workflow steps do not receive the DinD socket by default.
 3. **Slots, Queue & Clean Runs:** By default, one isolated Docker daemon runs one workflow at a time, and other runs wait in a queue. `docker-compose.multi.yml` adds more. Before and after each run, Act-CI deletes every container, unused networks and **all volumes** on that run's Docker daemon, including `act`'s shared tool cache, so tools and packages from one run can't affect the next. If cleanup fails, the run doesn't start and the slot isn't used until it's clean. Repositories allowed to use Docker can control the daemon, including its images and build cache, so **only allow this for repositories you trust**.
-4. **No GitHub Forge Tokens or Artifacts Server:** `GITHUB_TOKEN` is not automatically minted because Act-CI has no GitHub App/OAuth integration (pass read-only PATs as repo secrets if a workflow fetches private dependencies). `actions/cache` and `actions/upload-artifact` storage across runs are out of scope for v1 (`--no-cache-server` is enabled).
+4. **No GitHub Forge Tokens or Artifacts Server:** `GITHUB_TOKEN` is not automatically minted because Act-CI has no GitHub App/OAuth integration (the optional GitHub tokens are never given to workflows) (pass read-only PATs as repo secrets if a workflow fetches private dependencies). `actions/cache` and `actions/upload-artifact` storage across runs are out of scope for v1 (`--no-cache-server` is enabled).
 5. **Host Architecture (`amd64` vs `arm64`):** Job containers run natively on your Umbrel's CPU architecture (`x86_64` on PC/home servers, `arm64` on Raspberry Pi 4/5). Workflows that download x86-only binaries without multi-arch support may need architecture-aware steps on ARM devices.
 6. **Systemd / Kernel Modules:** Runner containers execute inside Docker-in-Docker rather than full VMs, so workflows requiring `systemctl`, custom kernel modules, or nested KVM are not supported.
 
