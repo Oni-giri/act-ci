@@ -25,6 +25,8 @@ TERMINAL_RUN_STATUSES = ("passed", "failed", "cancelled", "timed_out")
 MAX_STEP_LOG_CHARS = 2 * 1024 * 1024  # 2 MiB per step log cap
 STEP_LOG_TRUNCATION_MARKER = "\n...[step log truncated at 2 MiB limit]...\n"
 LOG_CLEARED_PREFIX = "[Log cleared"
+# Step logs are stored in pieces of at most this many characters (see run_step_log_chunks).
+LOG_CHUNK_CHARS = 16 * 1024
 
 
 def utc_now_iso() -> str:
@@ -117,10 +119,22 @@ CREATE TABLE IF NOT EXISTS run_steps (
     started_at TEXT,
     finished_at TEXT,
     log_text TEXT NOT NULL DEFAULT '',
+    log_chars INTEGER NOT NULL DEFAULT 0,
     UNIQUE(run_id, job_id, step_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_run_steps_run_seq ON run_steps(run_id, seq ASC);
+
+-- A step's log text, in order of chunk_no. run_steps.log_text is always '' since migration 15:
+-- appending to one long value rewrote the whole log on every write. run_steps.log_chars is the
+-- step log's length in characters, and text_chars is each chunk's.
+CREATE TABLE IF NOT EXISTS run_step_log_chunks (
+    step_row_id INTEGER NOT NULL REFERENCES run_steps(id) ON DELETE CASCADE,
+    chunk_no INTEGER NOT NULL,
+    text_chars INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (step_row_id, chunk_no)
+);
 
 -- UTF-8 bytes of clearable log text per run, so log totals never read run_steps.log_text.
 -- A separate table, because a run_steps column stored after log_text would sit behind its
@@ -522,6 +536,31 @@ class Database:
                         "CREATE INDEX IF NOT EXISTS idx_run_resources_reservation "
                         "ON run_resources(reservation_active, slot_id)"
                     )
+
+                # Migration 15: move step logs into run_step_log_chunks (ACT-7)
+                cur15 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 15"
+                ).fetchone()
+                if not cur15:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        step_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(run_steps)").fetchall()
+                        }
+                        if "log_chars" not in step_cols:
+                            conn.execute(
+                                "ALTER TABLE run_steps ADD COLUMN log_chars INTEGER NOT NULL DEFAULT 0"
+                            )
+                        self._move_step_logs_to_chunks(conn)
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (15, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
             finally:
                 conn.close()
 
@@ -1760,7 +1799,7 @@ class Database:
         with self.connection(write=True) as conn:
             existing = conn.execute(
                 """
-                SELECT id, status, exit_code, started_at, finished_at, LENGTH(log_text) AS log_len
+                SELECT id, status, exit_code, started_at, finished_at, log_chars AS log_len
                 FROM run_steps
                 WHERE run_id = ? AND job_id = ? AND step_id = ?
                 """,
@@ -1777,11 +1816,11 @@ class Database:
                 initial_log = append_text
                 if len(initial_log) > max_log_chars:
                     initial_log = initial_log[:max_log_chars] + STEP_LOG_TRUNCATION_MARKER
-                conn.execute(
+                cur = conn.execute(
                     """
                     INSERT INTO run_steps (
                         run_id, seq, job_id, job_name, step_id, step_name, stage,
-                        status, exit_code, started_at, finished_at, log_text
+                        status, exit_code, started_at, finished_at, log_chars
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
@@ -1796,9 +1835,10 @@ class Database:
                         exit_code,
                         ts,
                         finished,
-                        initial_log,
+                        len(initial_log),
                     ),
                 )
+                self._append_log_chunks(conn, int(cur.lastrowid), initial_log)
                 self._add_run_log_bytes(conn, run_id, initial_log)
             else:
                 cur_len = int(existing["log_len"] or 0)
@@ -1826,7 +1866,7 @@ class Database:
                             status = ?,
                             exit_code = ?,
                             finished_at = ?,
-                            log_text = log_text || ?
+                            log_chars = log_chars + ?
                         WHERE id = ?
                         """,
                         (
@@ -1835,10 +1875,11 @@ class Database:
                             new_status,
                             new_exit,
                             finished,
-                            chunk_to_append,
+                            len(chunk_to_append),
                             existing["id"],
                         ),
                     )
+                    self._append_log_chunks(conn, int(existing["id"]), chunk_to_append)
                     self._add_run_log_bytes(conn, run_id, chunk_to_append)
                 else:
                     conn.execute(
@@ -1861,19 +1902,102 @@ class Database:
                         ),
                     )
 
+    @staticmethod
+    def _append_log_chunks(conn: sqlite3.Connection, step_row_id: int, text: str) -> None:
+        """Add text to the end of a step's log; call in the transaction that writes it.
+
+        Fills the last chunk up to ``LOG_CHUNK_CHARS``, then adds new chunks, so a write
+        never rewrites more than one chunk, however long the log is.
+        """
+        if not text:
+            return
+        last = conn.execute(
+            """
+            SELECT chunk_no, text_chars FROM run_step_log_chunks
+            WHERE step_row_id = ? ORDER BY chunk_no DESC LIMIT 1
+            """,
+            (step_row_id,),
+        ).fetchone()
+        pos = 0
+        next_no = 0
+        if last is not None:
+            next_no = int(last["chunk_no"]) + 1
+            room = LOG_CHUNK_CHARS - int(last["text_chars"])
+            if room > 0:
+                piece = text[:room]
+                conn.execute(
+                    """
+                    UPDATE run_step_log_chunks
+                    SET text = text || ?, text_chars = text_chars + ?
+                    WHERE step_row_id = ? AND chunk_no = ?
+                    """,
+                    (piece, len(piece), step_row_id, last["chunk_no"]),
+                )
+                pos = len(piece)
+        while pos < len(text):
+            piece = text[pos : pos + LOG_CHUNK_CHARS]
+            conn.execute(
+                """
+                INSERT INTO run_step_log_chunks (step_row_id, chunk_no, text_chars, text)
+                VALUES (?, ?, ?, ?)
+                """,
+                (step_row_id, next_no, len(piece), piece),
+            )
+            pos += len(piece)
+            next_no += 1
+
+    @classmethod
+    def _move_step_logs_to_chunks(cls, conn: sqlite3.Connection) -> None:
+        """Migration 15: move each step's run_steps.log_text into chunks, one step at a time."""
+        step_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                "SELECT id FROM run_steps WHERE log_text != '' ORDER BY id"
+            ).fetchall()
+        ]
+        for step_row_id in step_ids:
+            row = conn.execute(
+                "SELECT log_text FROM run_steps WHERE id = ?", (step_row_id,)
+            ).fetchone()
+            text = row["log_text"]
+            cls._append_log_chunks(conn, step_row_id, text)
+            conn.execute(
+                "UPDATE run_steps SET log_text = '', log_chars = ? WHERE id = ?",
+                (len(text), step_row_id),
+            )
+
     def list_run_steps(self, run_id: str) -> list[dict[str, Any]]:
         with self.connection(write=False) as conn:
-            rows = conn.execute(
-                """
-                SELECT id, run_id, seq, job_id, job_name, step_id, step_name, stage,
-                       status, exit_code, started_at, finished_at, log_text
-                FROM run_steps
-                WHERE run_id = ?
-                ORDER BY seq ASC
-                """,
-                (run_id,),
-            ).fetchall()
-            return [dict(r) for r in rows]
+            conn.execute("BEGIN;")  # one snapshot for the steps and their logs
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT id, run_id, seq, job_id, job_name, step_id, step_name, stage,
+                           status, exit_code, started_at, finished_at
+                    FROM run_steps
+                    WHERE run_id = ?
+                    ORDER BY seq ASC
+                    """,
+                    (run_id,),
+                ).fetchall()
+                pieces: dict[int, list[str]] = {}
+                for chunk in conn.execute(
+                    """
+                    SELECT step_row_id, text FROM run_step_log_chunks
+                    WHERE step_row_id IN (SELECT id FROM run_steps WHERE run_id = ?)
+                    ORDER BY step_row_id, chunk_no
+                    """,
+                    (run_id,),
+                ):
+                    pieces.setdefault(int(chunk["step_row_id"]), []).append(chunk["text"])
+            finally:
+                conn.execute("COMMIT;")
+            steps = []
+            for r in rows:
+                step = dict(r)
+                step["log_text"] = "".join(pieces.get(int(r["id"]), ()))
+                steps.append(step)
+            return steps
 
     def count_run_steps_by_status(self, run_ids: list[str]) -> dict[str, dict[str, int]]:
         """Return ``{run_id: {step_status: count}}`` without loading any log text."""
@@ -1953,14 +2077,31 @@ class Database:
             raise ValueError("marker must start with LOG_CLEARED_PREFIX")
         with self.connection(write=True) as conn:
             stats = self._run_log_stats(conn, older_than_iso)
-            conn.execute(
-                f"""
-                UPDATE run_steps SET log_text = ?
-                WHERE log_text NOT LIKE '{LOG_CLEARED_PREFIX}%' AND log_text != ''
-                  AND run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})
-                """,
-                (marker, older_than_iso),
+            step_row_ids = [
+                (int(r["id"]),)
+                for r in conn.execute(
+                    f"""
+                    SELECT s.id FROM run_steps s
+                    WHERE s.log_chars > 0
+                      AND s.run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})
+                      AND NOT EXISTS (
+                          SELECT 1 FROM run_step_log_chunks c
+                          WHERE c.step_row_id = s.id AND c.chunk_no = 0
+                            AND c.text LIKE '{LOG_CLEARED_PREFIX}%'
+                      )
+                    """,
+                    (older_than_iso,),
+                ).fetchall()
+            ]
+            conn.executemany(
+                "DELETE FROM run_step_log_chunks WHERE step_row_id = ?", step_row_ids
             )
+            for (step_row_id,) in step_row_ids:
+                self._append_log_chunks(conn, step_row_id, marker)
+                conn.execute(
+                    "UPDATE run_steps SET log_chars = ? WHERE id = ?",
+                    (len(marker), step_row_id),
+                )
             conn.execute(
                 f"DELETE FROM run_log_sizes WHERE run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})",
                 (older_than_iso,),
