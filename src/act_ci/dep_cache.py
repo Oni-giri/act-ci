@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from act_ci.git_refs import SHA_RE, is_default_branch_head, parse_remote_refs
+
 logger = logging.getLogger("act_ci.dep_cache")
 
 MIB = 1024 * 1024
@@ -50,7 +52,6 @@ MAX_SCOPE_CHARS = 1024
 # The index is only a cache: if its layout changes, it is deleted and started again.
 INDEX_VERSION = 2
 
-_SHA_RE = re.compile(r"[0-9a-f]{40,64}")
 
 
 DEFAULT_SCOPE = "default"
@@ -94,14 +95,11 @@ def cache_access(
     - A tagged commit only reads the default branch's entries.
     - Anything else, such as a commit only in a pull request from a fork, gets no cache.
     """
-    if not _SHA_RE.fullmatch(commit_sha):
+    if not SHA_RE.fullmatch(commit_sha):
         return NO_ACCESS
-    refs: dict[str, str] = {}
-    for line in remote_refs.splitlines():
-        sha, tab, name = line.partition("\t")
-        if tab and _SHA_RE.fullmatch(sha):
-            refs[name.strip()] = sha
-    if refs.get("HEAD") == commit_sha:
+    refs = parse_remote_refs(remote_refs)
+    # The same rule as default branch only secrets (ACT-32): see git_refs.py.
+    if is_default_branch_head(remote_refs, commit_sha):
         return CacheAccess((DEFAULT_SCOPE,), None if changed else DEFAULT_SCOPE)
     branches = sorted(
         name

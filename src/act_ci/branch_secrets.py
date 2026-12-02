@@ -9,20 +9,12 @@ replacement workflow never get these secrets, because their code isn't exactly t
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-_SHA_RE = re.compile(r"[0-9a-f]{40,64}")
+from act_ci.git_refs import default_branch_sha, is_default_branch_head
 
-
-def default_branch_sha(remote_refs: str) -> str | None:
-    """The commit the Git server's HEAD (its default branch) points to, from ``git ls-remote``."""
-    for line in remote_refs.splitlines():
-        sha, tab, name = line.partition("\t")
-        if tab and name.strip() == "HEAD" and _SHA_RE.fullmatch(sha):
-            return sha
-    return None
+__all__ = ["RunSecrets", "choose_run_secrets", "default_branch_only_keys", "default_branch_sha"]
 
 
 def default_branch_only_keys(repo_row: dict[str, object]) -> set[str]:
@@ -59,10 +51,9 @@ def choose_run_secrets(
     if changed:
         reason = "the run uses an overlay or a replacement workflow"
     else:
-        head = default_branch_sha(remote_refs)
-        if head is None:
+        if default_branch_sha(remote_refs) is None:
             reason = "the Git server's default branch couldn't be read"
-        elif head != commit_sha or not _SHA_RE.fullmatch(commit_sha):
+        elif not is_default_branch_head(remote_refs, commit_sha):
             reason = (
                 f"commit {commit_sha} isn't the latest commit on the default branch "
                 "on the Git server"

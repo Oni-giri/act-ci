@@ -143,3 +143,40 @@ async def test_no_exception_without_a_firewall(
 
 async def _passed() -> int:
     return 0
+
+
+# ---- ACT-32 + ACT-11: one rule for "latest commit of the default branch" ----
+
+_A, _B = "a" * 40, "b" * 40
+
+
+@pytest.mark.parametrize(
+    "refs",
+    [
+        f"{_A}\tHEAD\n{_A}\trefs/heads/main\n",
+        f"{_B}\tHEAD\n{_A}\trefs/heads/main\n",  # main isn't the default branch
+        f"{_A}\trefs/heads/main\n",  # no HEAD
+        "",
+        f"{_A}\tHEAD\r\n",
+        f"{_A}\tHEAD  \n",
+        f"{_A.upper()}\tHEAD\n",  # not how Git writes it
+        f"{_A[:39]}\tHEAD\n",
+        f"{_A} HEAD\n",  # no tab
+        f"{_B}\tHEAD\n{_A}\tHEAD\n",  # the first HEAD counts
+        f"{_A}\tHEAD\n{_B}\tHEAD\n",
+        f"garbage\n{_A}\tHEAD\n",
+    ],
+)
+@pytest.mark.parametrize("commit", [_A, _B, _A.upper(), "HEAD", ""])
+def test_secrets_and_cache_agree_on_the_default_branch(refs: str, commit: str) -> None:
+    from act_ci.branch_secrets import choose_run_secrets
+    from act_ci.dep_cache import DEFAULT_SCOPE, cache_access
+    from act_ci.git_refs import is_default_branch_head
+
+    secrets = choose_run_secrets(
+        {"DEPLOY": "x"}, ["DEPLOY"], remote_refs=refs, commit_sha=commit, changed=False
+    )
+    cache = cache_access(refs, commit, changed=False)
+    gets_secret = "DEPLOY" in secrets.given
+    saves_default = cache.save_scope == DEFAULT_SCOPE
+    assert gets_secret == saves_default == is_default_branch_head(refs, commit)
