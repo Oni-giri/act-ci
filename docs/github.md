@@ -32,6 +32,9 @@ Act-CI then checks GitHub's list of open pull requests every 60 seconds
   run of the same pull request. Other pull requests and branch runs aren't affected.
   Runs you start for `main`, releases or deployments never use a group, so they're never
   cancelled this way.
+  Only runs of that same pull request are replaced, even if another run uses the group
+  `pr-<number>` (such as a branch called `pr-7` when **Cancel outdated branch runs** is on).
+  Those runs never cancel a pull request run or merge into one either.
 - Each commit runs only once, even after a restart, a failed check, or when a webhook and a
   check both find it.
 - Pull requests that are already open when you turn this on are recorded but not run. They run

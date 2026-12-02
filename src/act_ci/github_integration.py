@@ -59,6 +59,15 @@ def pr_group(pr_number: int) -> str:
     return f"pr-{pr_number}"
 
 
+def _is_run_of_pr(db: Database, run_id: str, repo_id: int, pr_number: int) -> bool:
+    commit = store.pr_commit_for_run(db, run_id)
+    return (
+        commit is not None
+        and int(commit["repo_id"]) == repo_id
+        and int(commit["pr_number"]) == pr_number
+    )
+
+
 def status_context(run: dict[str, Any], is_pr: bool) -> str:
     """``act-ci/<workflow>``, with ``pr/`` for PR runs so a PR run and a branch run of the
     same commit don't overwrite each other's result."""
@@ -382,6 +391,9 @@ class GitHubIntegration:
             triggered_by=triggered_by,
             run_group=pr_group(pr_number),
             cancel_outdated=True,
+            # Only this PR's own runs: a branch named pr-<n> (ACT-25) or a request that picked
+            # the same group keeps its runs.
+            may_cancel=lambda old: _is_run_of_pr(self.db, old["id"], int(repo["id"]), pr_number),
             requested_ram_mb=ram_mb,
             requested_cpus=cpus,
             ram_limit_source=ram_src,

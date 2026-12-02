@@ -326,6 +326,7 @@ Turn on **Cancel outdated branch runs** for a repository on the Repos page (off 
 - An identical request (same repository, ref, workflow, event, group, `private`, `callback_url` and limits, with no overlay or replacement workflow) **merges** into the run already waiting in the queue: the response is that run, with `"merged_into_existing": true`. Queued runs fetch the branch when they start, so they test the newest commit either way.
 - Runs on `HEAD`, `main`, `master`, the repository's **Default branch** setting, tags and commit SHAs are **never cancelled**, because they may deploy. Act-CI can't tell a tag from a branch by its name alone, so it treats `refs/tags/...`, `refs/pull/...`, names that look like versions (`v1.2`, `2.0.1`) and hex commit SHAs as "not a branch". Write a branch as `refs/heads/NAME` to make it clear.
 - A request with its own `group` cancels older runs in that group, except runs on the refs above.
+- [GitHub pull request runs](docs/github.md) use the group `pr-<number>`. Only a newer commit of the same pull request replaces them: a branch called `pr-7`, or a request that uses that group, never cancels a pull request run or merges into one, and a pull request run never cancels them.
 
 A request can still choose: send `"cancel_outdated": false` or `"group": ""` to turn all of this off for one run, its own `group`, or `"cancel_outdated": true` to cancel as before. `GET /api/v1/repos` and the MCP `list_repos` tool show `cancel_outdated_branches` and `default_branch` for each repository.
 

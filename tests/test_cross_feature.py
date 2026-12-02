@@ -418,3 +418,62 @@ async def test_fork_runs_never_reuse_or_get_reused(
 
 
 from act_ci.ui_routes import ADMIN_PRINCIPAL as ADMIN_PRINCIPAL_  # noqa: E402
+
+
+# ---- ACT-2 + ACT-25: PR groups and automatic branch groups stay apart ----
+
+
+async def test_pr_runs_and_automatic_branch_groups_never_cancel_or_merge_each_other(
+    tmp_path: Path,
+) -> None:
+    from act_ci.models import TriggerRunRequest
+    from act_ci.ui_routes import ADMIN_PRINCIPAL
+    from tests.github_fakes import FakeGitHub, add_github_repo, make_app, pr_runs, pull, sha
+
+    fake = FakeGitHub()
+    app = make_app(tmp_path, fake)
+    svc, gh, db = app.state.service, app.state.github, app.state.db
+    repo = add_github_repo(app)
+    svc.set_repo_branch_rules_admin(
+        repo["id"], cancel_outdated_branches=True, default_branch="main"
+    )
+    fake.pulls["example/app"] = [pull(7, sha("base"))]
+    await gh.poll_once()  # baseline
+
+    def trigger(**kwargs: Any) -> Any:
+        return svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", **kwargs))
+
+    # A branch that happens to be called pr-7 gets the group pr-7 (ACT-25).
+    branch_run = trigger(ref="pr-7")
+    assert branch_run.group == "pr-7"
+
+    # A new commit on PR #7 replaces older runs of PR #7 only, not the branch's run.
+    fake.pulls["example/app"] = [pull(7, sha("one"))]
+    await gh.poll_once()
+    (pr_run,) = [r for r in pr_runs(app) if r["requested_ref"] == sha("one")]
+    assert pr_run["run_group"] == "pr-7"
+    assert db.get_run(branch_run.id)["status"] == "queued"
+
+    # A newer run of the branch replaces the older branch run, not the PR run. (Private, so
+    # it isn't merged into the identical queued one instead.)
+    newer_branch_run = trigger(ref="pr-7", private=True)
+    assert not newer_branch_run.merged_into_existing
+    assert db.get_run(branch_run.id)["status"] == "cancelled"
+    assert db.get_run(pr_run["id"])["status"] == "queued"
+
+    # A request identical to the PR run is never merged into it: PR runs have their own rules.
+    twin = trigger(ref=sha("one"), event="pull_request", group="pr-7")
+    assert not twin.merged_into_existing and twin.id != pr_run["id"]
+    assert db.get_run(pr_run["id"])["status"] == "queued"
+    # Asking for cancel_outdated in that group cancels the group's other runs as before, but
+    # not the PR run.
+    explicit = trigger(ref=sha("one"), event="push", group="pr-7", cancel_outdated=True)
+    assert db.get_run(newer_branch_run.id)["status"] == "cancelled"
+    assert db.get_run(twin.id)["status"] == "cancelled"
+    assert db.get_run(pr_run["id"])["status"] == "queued"
+
+    # The next PR #7 commit replaces the PR's own run, and leaves the others alone.
+    fake.pulls["example/app"] = [pull(7, sha("two"))]
+    await gh.poll_once()
+    assert db.get_run(pr_run["id"])["status"] == "cancelled"
+    assert db.get_run(explicit.id)["status"] == "queued"

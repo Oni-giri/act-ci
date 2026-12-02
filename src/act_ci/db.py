@@ -2739,6 +2739,8 @@ class Database:
               AND rr.requested_ram_mb IS ? AND rr.requested_cpus IS ?
               AND COALESCE(rr.allow_dind, 0) = ?
               AND r.job_filter IS ? AND r.skip_reuse = ?
+              -- Pull request runs (ACT-2) follow their own rules, and a fork's need approval.
+              AND NOT EXISTS (SELECT 1 FROM github_pr_commits g WHERE g.run_id = r.id)
             ORDER BY r.created_at ASC, r.rowid ASC
             LIMIT 1
             """,

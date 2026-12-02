@@ -1311,6 +1311,8 @@ class CiService:
             )
             if cancel_outdated and not run_group:
                 raise ValidationApiError("cancel_outdated requires a non-empty group")
+            if cancel_outdated:
+                may_cancel = self._never_cancel_pr_runs(may_cancel)
             resolved_ram_mb, ram_limit_source, resolved_cpus, cpu_limit_source = (
                 self._resolve_run_limits(
                     repo_row=repo_row,
@@ -1467,6 +1469,19 @@ class CiService:
             )
 
         return run_group, True, may_cancel, True
+
+    def _never_cancel_pr_runs(
+        self, may_cancel: Callable[[dict[str, Any]], bool] | None
+    ) -> Callable[[dict[str, Any]], bool]:
+        """Runs the GitHub integration started for a pull request (ACT-2) are only replaced by
+        that pull request's newer commits, even if a request uses the same group."""
+
+        def allowed(old: dict[str, Any]) -> bool:
+            if github_store.pr_commit_for_run(self.db, old["id"]) is not None:
+                return False
+            return may_cancel is None or may_cancel(old)
+
+        return allowed
 
     def _merged_run_view(
         self, principal: Principal, repo_row: dict[str, Any], run_row: dict[str, Any]
