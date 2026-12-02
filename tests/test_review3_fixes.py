@@ -602,3 +602,13 @@ def test_default_branch_secrets_are_marked_when_saved(tmp_path: Path) -> None:
         ('["DEPLOY"]', '["DEPLOY"]'),
         ('["DEPLOY", "PUBLISH"]', '["DEPLOY", "PUBLISH"]'),
     ]
+
+
+# ---- Round 2 ----
+
+
+def test_control_characters_are_refused_with_a_clear_message() -> None:
+    from act_ci.workflow_yaml import WorkflowRefused, load_workflow_yaml
+
+    with pytest.raises(WorkflowRefused, match=r"character YAML doesn.t allow \(U\+001B"):
+        load_workflow_yaml('jobs:\n  a:\n    steps:\n      - run: "echo \x1b[0m"\n')

@@ -54,17 +54,28 @@ def load_workflow_yaml(text: str) -> Any:
                 raise WorkflowRefused(f"A workflow uses the YAML tag {event.tag!r}")
             return super().compose_node(parent, index)
 
-    loader = Loader(text)
+    loader = None
     try:
+        # The reader refuses control characters (such as ESC) here, before parsing; act's YAML
+        # library refuses them too.
+        loader = Loader(text)
         node = loader.get_single_node()
     except WorkflowRefused:
         raise
+    except yaml.reader.ReaderError as exc:
+        char = exc.character
+        code = f"U+{char:04X}" if isinstance(char, int) else repr(char)
+        raise WorkflowRefused(
+            f"A workflow contains a character YAML doesn't allow ({code}, such as a control "
+            "character); write it as an escape sequence such as \\e in a double-quoted string"
+        ) from None
     except yaml.YAMLError as exc:
         raise WorkflowRefused(f"A workflow isn't valid YAML: {type(exc).__name__}") from None
     except RecursionError:
         raise WorkflowRefused("A workflow is nested too deeply") from None
     finally:
-        loader.dispose()
+        if loader is not None:
+            loader.dispose()
     budget = [MAX_YAML_VALUES]
     try:
         return _to_python(node, budget, yaml)
