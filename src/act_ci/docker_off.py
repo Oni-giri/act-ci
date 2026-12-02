@@ -12,7 +12,8 @@ could still ask act for more access for its job and service containers, so befor
   folder). Named and anonymous volumes are fine.
 - Expressions where they could add options: in ``options``, ``volumes``, keys, and a
   ``container`` or service given as one expression (``${{ matrix.container }}`` can hold
-  options).
+  options). ``container: ${{ matrix.<key> }}`` is fine when every value of that key in the
+  job's matrix, ``include`` entries too, is plain text: then it can only name an image.
 
 Reusable workflows from other repositories are allowed: act fetches them itself, so Act-CI
 can't check them, and only act's ``--container-options-policy restrict`` limits their
@@ -129,7 +130,7 @@ def check_workflow_document(doc: Any, rel: str, local_uses: list[str] | None = N
             # containers. Fork runs refuse them (see untrusted.py).
             if uses.startswith("./") and local_uses is not None:
                 local_uses.append(uses)
-        _check_container(job.get("container"), f"{where} container")
+        _check_container(job.get("container"), f"{where} container", job)
         services = job.get("services")
         if services is None:
             continue
@@ -142,14 +143,51 @@ def check_workflow_document(doc: Any, rel: str, local_uses: list[str] | None = N
             _check_container(spec, service_where)
 
 
-def _check_container(value: Any, where: str) -> None:
+MATRIX_VALUE_RE = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}")
+
+
+def _matrix_strings_only(job: dict[str, Any] | None, key: str) -> bool:
+    """True if every value ``matrix.<key>`` can take in this job is plain text, so
+    ``container: ${{ matrix.<key> }}`` can only name an image, never add options."""
+    if job is None:
+        return False
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if not isinstance(matrix, dict):
+        return False
+
+    def plain(value: Any) -> bool:
+        return isinstance(value, str) and "${{" not in value
+
+    values = matrix.get(key)
+    if values is not None and not (
+        isinstance(values, list) and all(plain(v) for v in values)
+    ):
+        return False
+    include = matrix.get("include")
+    if include is not None:
+        if not isinstance(include, list):
+            return False
+        for entry in include:
+            if not isinstance(entry, dict):
+                return False
+            if key in entry and not plain(entry[key]):
+                return False
+    return True
+
+
+def _check_container(value: Any, where: str, job: dict[str, Any] | None = None) -> None:
     if value is None:
         return
     if isinstance(value, str):
         if "${{" in value:
+            image_key = MATRIX_VALUE_RE.fullmatch(value.strip())
+            if image_key and _matrix_strings_only(job, image_key.group(1)):
+                return
             raise DockerAccessRefused(
-                f"{where} is set by an expression, which could add Docker options. "
-                "Use container: {image: ...} instead"
+                f"{where} is set by an expression, which could add Docker options. Use "
+                "container: ${{ matrix.<name> }} with only image names in the matrix, or "
+                "container: {image: ...}"
             )
         return
     if not isinstance(value, dict):

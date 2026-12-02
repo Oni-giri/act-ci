@@ -621,3 +621,43 @@ def test_docker_off_runs_may_call_reusable_workflows_from_other_repositories(tmp
     check_docker_off_workspace(ws, None)
     with pytest.raises(UntrustedCodeRefused, match="reusable workflow"):
         prepare_untrusted_workspace(ws)
+
+
+MATRIX_JOB = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    container: ${{ matrix.image }}\n    steps: []\n"
+
+
+@pytest.mark.parametrize(
+    "strategy,ok",
+    [
+        ("    strategy:\n      matrix:\n        image: [node:18, 'node:20']\n", True),
+        ("    strategy:\n      matrix:\n        os: [a]\n        include: [{image: node:22}, {os: b}]\n", True),
+        ("    strategy:\n      matrix:\n        image: [node:18]\n        include: [{image: {image: x, options: --privileged}}]\n", False),
+        ("    strategy:\n      matrix:\n        image: [{image: x, options: --privileged}]\n", False),
+        ("    strategy:\n      matrix:\n        image: ['${{ fromJSON(vars.X) }}']\n", False),
+        ("    strategy:\n      matrix: ${{ fromJSON(vars.M) }}\n", False),
+        ("    strategy:\n      matrix:\n        image: ${{ fromJSON(vars.L) }}\n", False),
+        ("    strategy:\n      matrix:\n        include: ${{ fromJSON(vars.I) }}\n", False),
+        ("", False),
+    ],
+)
+def test_container_from_a_matrix_of_image_names_is_allowed(tmp_path: Path, strategy: str, ok: bool) -> None:
+    from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
+
+    ws = _ws(tmp_path, _ci(MATRIX_JOB.replace("    steps: []\n", strategy + "    steps: []\n")))
+    if ok:
+        check_docker_off_workspace(ws, None)
+    else:
+        with pytest.raises(DockerAccessRefused, match="expression"):
+            check_docker_off_workspace(ws, None)
+
+
+def test_other_container_expressions_are_still_refused(tmp_path: Path) -> None:
+    from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
+
+    strategy = "    strategy:\n      matrix:\n        image: [node:18]\n"
+    for container in ("${{ matrix.image }}-x", "${{ fromJSON(matrix.image) }}", "${{ matrix.image.x }}"):
+        ws = _ws(tmp_path / container.replace("/", "_"), _ci(
+            MATRIX_JOB.replace("${{ matrix.image }}", container).replace("    steps: []\n", strategy + "    steps: []\n")
+        ))
+        with pytest.raises(DockerAccessRefused):
+            check_docker_off_workspace(ws, None)
