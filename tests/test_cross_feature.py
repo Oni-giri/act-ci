@@ -454,9 +454,9 @@ async def test_pr_runs_and_automatic_branch_groups_never_cancel_or_merge_each_ot
     assert pr_run["run_group"] == "pr-7"
     assert db.get_run(branch_run.id)["status"] == "queued"
 
-    # A newer run of the branch replaces the older branch run, not the PR run. (Private, so
-    # it isn't merged into the identical queued one instead.)
-    newer_branch_run = trigger(ref="pr-7", private=True)
+    # A newer run of the branch replaces the older branch run, not the PR run. (Not reusing a
+    # result, so it isn't merged into the identical queued one instead.)
+    newer_branch_run = trigger(ref="pr-7", reuse=False)
     assert not newer_branch_run.merged_into_existing
     assert db.get_run(branch_run.id)["status"] == "cancelled"
     assert db.get_run(pr_run["id"])["status"] == "queued"

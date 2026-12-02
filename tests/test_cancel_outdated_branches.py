@@ -123,7 +123,7 @@ def test_other_workflows_branches_and_repositories_are_untouched(tmp_path: Path)
         lint = _post(client, hdrs, ref="feature-x", workflow=".github/workflows/lint.yml")
         other_branch = _post(client, hdrs, ref="feature-y", workflow=".github/workflows/ci.yml")
         other_repo = _post(client, hdrs, repo="other", ref="feature-x", workflow=".github/workflows/ci.yml")
-        newer_ci = _post(client, hdrs, ref="feature-x", workflow=".github/workflows/ci.yml", private=True)
+        newer_ci = _post(client, hdrs, ref="feature-x", workflow=".github/workflows/ci.yml", reuse=False)
         assert _status(app, ci["id"]) == "cancelled"
         for run in (lint, other_branch, other_repo, newer_ci):
             assert _status(app, run["id"]) == "queued"
@@ -267,7 +267,7 @@ def test_mcp_trigger_and_settings_in_ui_api_and_mcp(tmp_path: Path) -> None:
         assert _status(app, trunk["id"]) == "queued"
         assert _status(app, first["id"]) == "queued"  # different workflow
         third = mcp("trigger_run", {"repo": "app", "ref": "feature-m", "event": "push",
-                                    "private": True})
+                                    "reuse": False})
         assert _status(app, first["id"]) == "cancelled"
         assert db.get_run(first["id"])["replaced_by_run_id"] == third["id"]
 

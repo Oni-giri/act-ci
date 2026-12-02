@@ -1318,6 +1318,8 @@ class CiService:
                 event_name=event_name,
                 has_replacement_workflow=bool(replacement_wf),
                 job_filter=job_filter,
+                has_overlay=bool(normalized_overlay),
+                is_private=bool(req.private),
             )
             if cancel_outdated and not run_group:
                 raise ValidationApiError("cancel_outdated requires a non-empty group")
@@ -1436,6 +1438,8 @@ class CiService:
         event_name: str | None,
         has_replacement_workflow: bool,
         job_filter: str | None = None,
+        has_overlay: bool = False,
+        is_private: bool = False,
     ) -> tuple[str | None, bool, Callable[[dict[str, Any]], bool] | None, bool]:
         """Apply the repository's "cancel outdated branch runs" setting to a new run.
 
@@ -1466,6 +1470,16 @@ class CiService:
             old_branch = outdated_branch_name(old.get("requested_ref"), default_branch)
             if old_branch is None:
                 return False  # never cancel runs that may deploy
+            # Runs with overlay files or a replacement workflow test something else than the
+            # branch, and a private run mustn't be replaced by (or show) a public one.
+            if (
+                has_overlay
+                or has_replacement_workflow
+                or old.get("has_overlay")
+                or old.get("has_replacement_workflow")
+                or bool(old.get("is_private")) != is_private
+            ):
+                return False
             if not group_defaulted:
                 return True
             return (

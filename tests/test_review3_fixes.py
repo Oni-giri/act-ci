@@ -439,3 +439,37 @@ def test_ram_suggestions_ignore_runs_of_one_job(tmp_path: Path) -> None:
         finished(None, 900)
     sug = insights.ram_suggestions(db, app.state.settings, repo)
     assert [s["runs"] for s in sug if s["ready"]] == [10]
+
+
+# ---- 6, 9, 10. Automatic branch groups (ACT-25) ----
+
+
+def _branch_app(tmp_path: Path):
+    app = make_app(tmp_path, FakeGitHub(), allow_loopback_callbacks=True)
+    repo = add_github_repo(app, auto_run=False)
+    app.state.service.set_repo_branch_rules_admin(
+        repo["id"], cancel_outdated_branches=True, default_branch=""
+    )
+    return app
+
+
+def test_branch_cancel_leaves_overlay_replacement_and_private_runs_alone(tmp_path: Path) -> None:
+    app = _branch_app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    status = lambda run: db.get_run(run.id)["status"]  # noqa: E731
+    ov = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="feat", workflow=WF, overlay={"a.txt": "1"}))
+    plain = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="feat", workflow=WF))
+    assert status(ov) == "queued"
+    svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="feat", workflow=WF, overlay={"a.txt": "2"}))
+    svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="feat", workflow=WF, replacement_workflow="jobs: {}\n"))
+    assert status(plain) == "queued" and status(ov) == "queued"
+    priv = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="feat2", workflow=WF, private=True))
+    pub = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="feat2", workflow=WF))
+    assert status(priv) == "queued"
+    svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="feat2", workflow=WF, private=True, cancel_outdated=False))
+    assert status(pub) == "queued"
+    # Plain public runs still replace each other.
+    newer = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="feat", workflow=WF, reuse=False))
+    assert status(plain) == "cancelled"
+    assert db.get_run(plain.id)["replaced_by_run_id"] == newer.id
+    assert status(ov) == "queued"
