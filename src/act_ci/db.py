@@ -2124,10 +2124,13 @@ class Database:
                 SET status = ?,
                     exit_code = ?,
                     error_message = ?,
-                    finished_at = COALESCE(finished_at, ?)
+                    finished_at = COALESCE(finished_at, ?),
+                    -- A replacement that arrived after act had finished didn't stop this run.
+                    replaced_by_run_id = CASE WHEN ? = 'cancelled'
+                        THEN replaced_by_run_id ELSE NULL END
                 WHERE id = ?
                 """,
-                (status, exit_code, error_message, now, run_id),
+                (status, exit_code, error_message, now, status, run_id),
             )
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return dict(row) if row else None

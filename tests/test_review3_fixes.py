@@ -496,3 +496,17 @@ def test_valid_branch_names_keep_their_group() -> None:
 
     assert default_branch_group("feature/x-1.2") == "feature/x-1.2"
     assert default_branch_group("feat+x") != default_branch_group("feat#x")
+
+
+@pytest.mark.parametrize("final", ["passed", "failed", "timed_out", "cancelled"])
+def test_replaced_by_is_kept_only_for_cancelled_runs(tmp_path: Path, final: str) -> None:
+    app = _branch_app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    old = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="feat", workflow=WF))
+    assert app.state.worker._claim_next(["slot-0"])["id"] == old.id
+    new = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="feat", workflow=WF))
+    assert db.get_run(old.id)["replaced_by_run_id"] == new.id
+    # act had already finished when the cancel arrived: the runner records the real result.
+    db.finish_run(old.id, status=final, exit_code=0 if final == "passed" else 1)
+    row = db.get_run(old.id)
+    assert row["replaced_by_run_id"] == (new.id if final == "cancelled" else None)
