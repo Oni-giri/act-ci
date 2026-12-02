@@ -53,9 +53,14 @@ OPTIONS_WITH_VALUE = frozenset(
         "--domainname", "--tmpfs", "--label", "-l", "--entrypoint", "--health-cmd",
         "--health-interval", "--health-retries", "--health-timeout", "--health-start-period",
         "--health-start-interval", "--stop-signal", "--stop-timeout", "--add-host", "--dns",
-        "--dns-search", "--dns-option", "--expose", "--platform",
+        "--dns-search", "--dns-option", "--expose", "--platform", "--name",
+        "--network-alias", "--ipc",
     }
 )
+# --ipc values allowed. "host" is what Playwright documents for Chromium; act's job containers
+# run on the slot's Docker sidecar, so "host" means the sidecar's own IPC namespace, never the
+# server's. "container:<name>" (joining another container's IPC) stays refused.
+IPC_MODES = frozenset({"host", "private", "shareable", "none"})
 OPTIONS_WITHOUT_VALUE = frozenset({"--init", "--read-only", "--no-healthcheck"})
 # Folders a tmpfs mustn't cover, even inside the job container.
 SYSTEM_FOLDERS = ("/proc", "/sys", "/dev", "/run", "/var/run")
@@ -295,6 +300,8 @@ def container_options_problem(options: str) -> str | None:
                 i += 1
         else:
             return f"{token!r} isn't a Docker option"
+        if name == "--ipc" and value not in IPC_MODES:
+            return f"--ipc={value} isn't allowed"
         if name == "--tmpfs" and _covers_system_folder(value.split(":", 1)[0]):
             return f"--tmpfs over {value.split(':', 1)[0]} isn't allowed"
     return None

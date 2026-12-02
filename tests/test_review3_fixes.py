@@ -230,7 +230,8 @@ def test_workflow_keys_keep_their_text() -> None:
     "options",
     [
         "--privileged", "--cap-add SYS_ADMIN", "--cap-add=NET_ADMIN", "--network host",
-        "--net=host", "--pid host", "--ipc=host", "--uts host", "--userns host",
+        "--net=host", "--pid host", "--ipc=container:web", "--ipc", "--uts host",
+        "--sysctl net.core.somaxconn=1024", "--security-opt=apparmor=unconfined", "--userns host",
         "--device /dev/kmsg", "--security-opt seccomp=unconfined", "-v /var/run/docker.sock:/s",
         "--volume=/:/host", "--mount type=bind,src=/,dst=/h", "--volumes-from x",
         "--env-file /etc/passwd", "--cgroupns host", "--runtime runc", "-it", "-p 80:80",
@@ -252,6 +253,8 @@ def test_dangerous_container_options_are_refused(options: str) -> None:
         "-eFOO=bar", "--user 1001", "-u root", "--tmpfs /tmp:rw,size=64m", "--tmpfs=/cache",
         "--init", "--read-only=true", "--health-cmd 'pg_isready -U x' --health-interval 10s",
         "--hostname db --add-host a.test:1.2.3.4", "--ulimit nofile=1024:2048",
+        "--ipc=host", "--ipc private", "--user 1001 --ipc=host", "--name redis",
+        "--network-alias db --network-alias cache",
     ],
 )
 def test_harmless_container_options_are_allowed(options: str) -> None:
