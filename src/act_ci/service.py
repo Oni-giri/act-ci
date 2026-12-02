@@ -16,6 +16,7 @@ _UNSET: Any = object()
 
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci import github_store
+from act_ci.git_refs import unsafe_ref_reason
 from act_ci.job_network import parse_networks
 from act_ci.db import (
     LOG_CLEARED_PREFIX,
@@ -481,7 +482,7 @@ class CiService:
 
     def clean_branch_rules(self, default_branch: Any) -> str:
         clean = normalize_default_branch(str(default_branch or ""))
-        if clean and not is_valid_branch_name(clean):
+        if clean and (not is_valid_branch_name(clean) or unsafe_ref_reason(clean)):
             raise ValidationApiError(f"Invalid default branch name: {clean}")
         return clean
 
@@ -1279,6 +1280,12 @@ class CiService:
                 principal, "runs.trigger", "invalid_request:ref", repo_name=repo_name
             )
             raise ValidationApiError("Invalid git ref or commit SHA")
+        ref_reason = unsafe_ref_reason(ref)
+        if ref_reason:
+            self._audit(
+                principal, "runs.trigger", "invalid_request:ref", repo_name=repo_name
+            )
+            raise ValidationApiError(f"Invalid git ref: {ref_reason}")
         fork_reason = github_store.fork_ref_reason(self.db, int(repo_row["id"]), ref)
         if fork_reason:
             # It would run fork code as trusted code, with secrets (ACT-3).

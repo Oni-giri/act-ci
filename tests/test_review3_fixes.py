@@ -754,3 +754,36 @@ def test_docker_off_refuses_an_actrc_that_picks_other_workflows(tmp_path: Path, 
     else:
         with pytest.raises(DockerAccessRefused, match=r"\.actrc"):
             check_docker_off_workspace(ws, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ref,match",
+    [
+        ("+refs/pull/9/head", "start with"), ("+refs/pull/9/merge", "start with"),
+        ("+main", "start with"), ("refs/pull/9/head:refs/heads/x", "contain"),
+        ("refs/pull/*/head", "contain"), ("main:main", "contain"), ("a..b", "contain"),
+        ("main@{1}", "contain"), ("feat x", "contain"), ("feat\tx", "contain"),
+        ("refs/remotes/origin/pull/9/head", "fork pull request"),
+        ("x/pull/9", "fork pull request"),
+    ],
+)
+async def test_trigger_refuses_refspecs_and_pull_refs_anywhere(tmp_path: Path, ref: str, match: str) -> None:
+    app, _, _ = await _approved_fork_run(tmp_path)
+    with pytest.raises(ValidationApiError, match=match):
+        app.state.service.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref=ref))
+
+
+@pytest.mark.parametrize("ref", ["feat+x", "release/v1.2", "HEAD", "user@fix", "refs/heads/pullover"])
+def test_ordinary_refs_are_still_accepted(tmp_path: Path, ref: str) -> None:
+    app = make_app(tmp_path, FakeGitHub())
+    add_github_repo(app)
+    assert app.state.service.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref=ref)).ref == ref
+
+
+def test_default_branch_setting_follows_git_ref_rules(tmp_path: Path) -> None:
+    app = make_app(tmp_path, FakeGitHub())
+    for bad in ("+main", "a..b", "main@{1}"):
+        with pytest.raises(ValidationApiError):
+            app.state.service.clean_branch_rules(bad)
+    assert app.state.service.clean_branch_rules("refs/heads/trunk") == "trunk"

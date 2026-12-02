@@ -159,7 +159,8 @@ def pr_was_fork(db: Database, repo_id: int, pr_number: int) -> bool:
 
 
 _HEX_REF_RE = re.compile(r"[0-9a-f]{7,64}")
-_PULL_REF_RE = re.compile(r"(?:refs/)?pull/([0-9]+)(?:/.*)?")
+# pull/<n> anywhere in a ref, such as refs/pull/9/head or refs/remotes/origin/pull/9/merge.
+_PULL_REF_RE = re.compile(r"(?:^|/)pull/([0-9]+)(?:/|$)")
 
 
 def is_fork_head_sha(db: Database, repo_id: int, commit_sha: str) -> bool:
@@ -192,7 +193,7 @@ def fork_ref_reason(db: Database, repo_id: int, ref: str) -> str | None:
             ).fetchone()
         if row is not None:
             return "That commit is from a fork pull request"
-    pull = _PULL_REF_RE.fullmatch(text)
+    pull = _PULL_REF_RE.search(text.lstrip("+"))
     if pull:
         settings = get_repo_settings(db, repo_id)
         if settings.get("pr_auto_run") or pr_was_fork(db, repo_id, int(pull.group(1))):

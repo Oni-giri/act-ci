@@ -32,3 +32,24 @@ def default_branch_sha(remote_refs: str) -> str | None:
 def is_default_branch_head(remote_refs: str, commit_sha: str) -> bool:
     """True only if ``commit_sha`` is the latest commit of the Git server's default branch."""
     return bool(SHA_RE.fullmatch(commit_sha)) and default_branch_sha(remote_refs) == commit_sha
+
+
+_REF_FORBIDDEN_RE = re.compile(r"[\x00-\x20\x7f:*?\[\\]")
+
+
+def unsafe_ref_reason(ref: str) -> str | None:
+    """Why ``ref`` can't be fetched as asked, or None.
+
+    The ref becomes an argument of ``git fetch origin <ref>``, where it's read as a refspec:
+    a leading ``+`` forces an update, ``src:dst`` writes a local ref and ``*`` matches many
+    refs (such as ``refs/pull/*/head``). Following git's ref name rules
+    (git check-ref-format), it also refuses ``..``, ``@{``, ``?``, ``[``, ``\\``, spaces
+    and control characters. ``+`` inside a name (``feat+x``) is a valid branch name and fine.
+    """
+    if ref.startswith("+"):
+        return "a ref can't start with '+'"
+    if _REF_FORBIDDEN_RE.search(ref):
+        return "a ref can't contain ':', '*', '?', '[', '\\', spaces or control characters"
+    if ".." in ref or "@{" in ref:
+        return "a ref can't contain '..' or '@{'"
+    return None
