@@ -794,6 +794,7 @@ async def ui_repos_page(
         default_timeout=DEFAULT_TIMEOUT_SECONDS,
         allow_dind_jobs=cfg.allow_dind_jobs,
         global_credential=svc.get_global_git_credential_status(),
+        slot_statuses=request.app.state.worker.slot_statuses(),
         flash=flash,
         error=error,
     )

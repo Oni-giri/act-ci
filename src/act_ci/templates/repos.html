@@ -10,10 +10,17 @@
       <p class="om-hint" style="margin:4px 0 0">Clone targets, runner container images, timeouts and encrypted workflow secrets.</p>
     </div>
     <div style="flex:1"></div>
-    <div class="om-card" style="padding:7px 12px;display:inline-flex;align-items:center;gap:8px;font-size:12.5px">
-      <span class="om-st om-st-ok" aria-hidden="true"></span>
-      <span>Slot ready · <span class="om-mono">slot-0</span></span>
-    </div>
+    {% set slot_glyphs = {'ready': ('om-st-ok', 'Ready'), 'busy': ('om-st-prog', 'Busy'), 'cleaning': ('om-st-spec', 'Cleaning up'), 'unavailable': ('om-st-ret', 'Unavailable'), 'off': ('om-st-open', 'Runner off')} %}
+    <ul aria-label="Runner slots" style="list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end">
+      {% for slot in slot_statuses %}
+      {% set glyph = slot_glyphs.get(slot.state, ('om-st-open', slot.state|capitalize)) %}
+      <li class="om-card" data-slot-state="{{ slot.state }}" title="{{ slot.detail }}" style="padding:7px 12px;display:inline-flex;align-items:center;gap:8px;font-size:12.5px">
+        <span class="om-st {{ glyph[0] }}" aria-hidden="true"></span>
+        <span><span class="om-mono">{{ slot.slot_id }}</span> · {{ glyph[1] }}{% if slot.run_id %} · <a href="/runs/{{ slot.run_id|urlencode }}" class="om-mono">{{ slot.run_id }}</a>{% endif %}</span>
+        {% if slot.state == 'unavailable' %}<span style="color:var(--ink-subtle)">{{ slot.detail }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
   </header>
 
   {% if error %}
