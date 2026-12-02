@@ -284,7 +284,6 @@ DOCKER_OFF_BAD = [
     JOB + "    container:\n      image: x\n      options: ${{ matrix.o }}\n",
     JOB + "    container:\n      image: x\n      ${{ 'options' }}: --privileged\n",
     JOB + "    container:\n      image: x\n      !!binary b3B0aW9ucw==: --privileged\n",
-    "jobs:\n  a:\n    uses: someone/else/.github/workflows/x.yml@main\n",
 ]
 
 
@@ -612,3 +611,13 @@ def test_control_characters_are_refused_with_a_clear_message() -> None:
 
     with pytest.raises(WorkflowRefused, match=r"character YAML doesn.t allow \(U\+001B"):
         load_workflow_yaml('jobs:\n  a:\n    steps:\n      - run: "echo \x1b[0m"\n')
+
+
+def test_docker_off_runs_may_call_reusable_workflows_from_other_repositories(tmp_path: Path) -> None:
+    from act_ci.docker_off import check_docker_off_workspace
+    from act_ci.untrusted import UntrustedCodeRefused, prepare_untrusted_workspace
+
+    ws = _ws(tmp_path, _ci("on: push\njobs:\n  a:\n    uses: org/repo/.github/workflows/x.yml@v1\n"))
+    check_docker_off_workspace(ws, None)
+    with pytest.raises(UntrustedCodeRefused, match="reusable workflow"):
+        prepare_untrusted_workspace(ws)

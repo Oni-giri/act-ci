@@ -13,7 +13,10 @@ could still ask act for more access for its job and service containers, so befor
 - Expressions where they could add options: in ``options``, ``volumes``, keys, and a
   ``container`` or service given as one expression (``${{ matrix.container }}`` can hold
   options).
-- Reusable workflows from other repositories, which Act-CI can't check.
+
+Reusable workflows from other repositories are allowed: act fetches them itself, so Act-CI
+can't check them, and only act's ``--container-options-policy restrict`` limits their
+containers. Fork runs refuse them (see untrusted.py).
 
 YAML that act could read differently is refused as for fork runs (see workflow_yaml.py).
 
@@ -119,12 +122,12 @@ def check_workflow_document(doc: Any, rel: str, local_uses: list[str] | None = N
             raise DockerAccessRefused(f"{where} has an unexpected form")
         uses = job.get("uses")
         if uses is not None:
-            if not isinstance(uses, str) or not uses.startswith("./") or "${{" in uses:
-                raise DockerAccessRefused(
-                    f"{where} calls a reusable workflow from another repository, which "
-                    "Act-CI can't check"
-                )
-            if local_uses is not None:
+            if not isinstance(uses, str) or "${{" in uses:
+                raise DockerAccessRefused(f"{where} uses has an unexpected form")
+            # A reusable workflow from another repository can't be checked here: act fetches
+            # it itself, and only its --container-options-policy restrict applies to its
+            # containers. Fork runs refuse them (see untrusted.py).
+            if uses.startswith("./") and local_uses is not None:
                 local_uses.append(uses)
         _check_container(job.get("container"), f"{where} container")
         services = job.get("services")
