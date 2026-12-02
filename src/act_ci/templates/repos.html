@@ -164,8 +164,12 @@
         {% set cur_dind = (edit_repo and edit_repo.allow_dind) %}
         <div class="om-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
           <div style="display:flex;flex-direction:column;gap:2px">
-            <span class="om-label">Allow Docker inside workflow jobs</span>
-            <span class="om-hint">Exposes the isolated sidecar Docker daemon and shared temp mounts to workflow steps. Leave off for untrusted repositories.</span>
+            <span class="om-label">Allow Docker inside workflow jobs <span class="om-mark om-m-block" style="margin-left:6px">risky</span></span>
+            <span class="om-hint">Exposes the isolated sidecar Docker daemon and shared temp mounts to workflow steps.</span>
+            <span class="om-hint" id="dind-risk" style="color:var(--text-danger)">
+              Anyone who can push a branch of this repository can probably take over the server: the Docker sidecar is privileged, so a job can reach Act-CI's master key, its database and every repository's secrets.
+              Only turn this on for a repository whose every branch you trust, on a server that holds nothing else.
+            </span>
           </div>
           <input id="allow-dind-input" type="hidden" name="allow_dind" value="1" {% if not cur_dind %}disabled{% endif %}>
           <button type="button" role="switch" aria-checked="{{ 'true' if cur_dind else 'false' }}" aria-label="Allow Docker inside workflow jobs" class="om-switch" data-om-switch="allow-dind-input"></button>
