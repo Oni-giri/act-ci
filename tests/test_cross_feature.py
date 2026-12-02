@@ -180,3 +180,113 @@ def test_secrets_and_cache_agree_on_the_default_branch(refs: str, commit: str) -
     gets_secret = "DEPLOY" in secrets.given
     saves_default = cache.save_scope == DEFAULT_SCOPE
     assert gets_secret == saves_default == is_default_branch_head(refs, commit)
+
+
+# ---- ACT-3 + ACT-30/32/11: approved fork runs get no exceptions, protected secrets or cache ----
+
+_URL = "https://github.com/example/app.git"
+
+
+def _fork_setup(tmp_path: Path) -> tuple[Any, Any, dict[str, Any]]:
+    import dataclasses
+
+    from act_ci.dep_cache import DependencyCache
+    from tests.github_fakes import FakeGitHub, make_app
+
+    app = make_app(
+        tmp_path, FakeGitHub(), cache_max_mb=10, metrics_sample_interval_seconds=0.0,
+        job_allowed_networks=("10.9.0.0/16",),
+    )
+    worker, svc = app.state.worker, app.state.service
+    # Settings refuse loopback addresses, because jobs can't reach them. These tests can.
+    worker.settings = dataclasses.replace(worker.settings, cache_address="127.0.0.1")
+    repo = svc.create_repo_admin(
+        name="app", git_url=_URL, secrets_dict={"DEPLOY": "deploy-secret-1", "PLAIN": "plain-2"}
+    )
+    svc.set_default_branch_secret_keys_admin(repo["id"], ["DEPLOY"])
+    svc.set_job_allowed_networks_admin(repo["id"], "192.168.1.20")
+    worker.dep_cache.start({DependencyCache.repo_key(repo["id"], _URL)})
+    return app, worker, repo
+
+
+def _queue_pr(app: Any, repo: dict[str, Any], *, fork: bool, number: int = 7) -> dict[str, Any]:
+    from act_ci import github_store as store
+
+    def claim(conn: Any, run_row: dict[str, Any]) -> None:
+        store.insert_pr_commit(
+            conn, repo_id=repo["id"], pr_number=number, head_sha=MAIN, head_ref="feature",
+            base_ref="main", head_repo="stranger/app" if fork else "example/app",
+            is_fork=fork, state="approved" if fork else "started", source="poll",
+            run_id=run_row["id"],
+        )
+
+    return app.state.github._queue_pr_run(
+        repo, number, MAIN, untrusted=fork, triggered_by="test", in_transaction=claim
+    )
+
+
+async def _execute(worker: Any, run_id: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    import asyncio
+
+    seen: dict[str, Any] = {"networks": []}
+
+    async def fake_apply(docker_host: str, networks: list[str], **kwargs: Any) -> bool:
+        seen["networks"].append((list(networks), list(kwargs.get("tcp_endpoints", []))))
+        return True
+
+    async def fake_act(**kwargs: Any) -> int:
+        seen["secrets"] = dict(kwargs["secrets_dict"])
+        seen["cache"] = kwargs["slot_state"].cache
+        return 0
+
+    monkeypatch.setattr(runner_module, "apply_allowed_networks", fake_apply)
+    # The worst case: the fork's commit is also the default branch's latest commit.
+    monkeypatch.setattr(worker, "_clone_and_checkout", _fake_clone(MAIN))
+    monkeypatch.setattr(worker, "_invoke_act", fake_act)
+    claimed = worker.db.claim_next_run(
+        healthy_slots=["slot-0"], ram_budget_mb=None, cpu_budget=None,
+        default_run_ram_mb=1024, default_run_cpus=1.0, max_skip_wait_seconds=900,
+    )
+    assert claimed is not None and claimed["id"] == run_id
+    try:
+        await worker.execute_claimed_run(claimed)
+    finally:
+        await asyncio.to_thread(worker._close_cache_servers)
+    seen["row"] = worker.db.get_run(run_id)
+    return seen
+
+
+async def test_approved_fork_runs_get_no_exceptions_protected_secrets_or_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, worker, repo = _fork_setup(tmp_path)
+    run = _queue_pr(app, repo, fork=True)
+    seen = await _execute(worker, run["id"], monkeypatch)
+    assert seen["row"]["status"] == "passed"
+    assert seen["networks"] == [([], [])]  # neither the repository's nor the server's
+    assert seen["secrets"] == {}  # no secrets at all, so none marked default branch only
+    assert seen["cache"] is None
+
+
+async def test_same_repository_pr_runs_keep_all_three(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, worker, repo = _fork_setup(tmp_path)
+    run = _queue_pr(app, repo, fork=False)
+    seen = await _execute(worker, run["id"], monkeypatch)
+    assert seen["row"]["status"] == "passed"
+    assert seen["networks"][0] == (["10.9.0.0/16", "192.168.1.20/32"], [])
+    assert seen["secrets"] == {"DEPLOY": "deploy-secret-1", "PLAIN": "plain-2"}
+    assert seen["cache"] is not None
+
+
+def test_fork_runs_cannot_be_run_again(tmp_path: Path) -> None:
+    from act_ci.models import ValidationApiError
+    from act_ci.ui_routes import ADMIN_PRINCIPAL
+
+    app, _worker, repo = _fork_setup(tmp_path)
+    fork_run = _queue_pr(app, repo, fork=True, number=7)
+    with pytest.raises(ValidationApiError, match="Fork pull request runs can't be run again"):
+        app.state.service.run_again(ADMIN_PRINCIPAL, fork_run["id"])
+    same_repo = _queue_pr(app, repo, fork=False, number=8)
+    assert app.state.service.run_again(ADMIN_PRINCIPAL, same_repo["id"]).status == "queued"

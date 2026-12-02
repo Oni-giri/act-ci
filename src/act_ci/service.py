@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 _UNSET: Any = object()
 
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
+from act_ci import github_store
 from act_ci.job_network import parse_networks
 from act_ci.db import (
     LOG_CLEARED_PREFIX,
@@ -1839,6 +1840,18 @@ class CiService:
         repo_row = self.db.get_repo_by_id(row["repo_id"])
         if not repo_row:
             raise NotFoundError(f"Repository for run '{run_id}' no longer exists")
+        pr_commit = github_store.pr_commit_for_run(self.db, run_id)
+        if pr_commit and pr_commit["is_fork"]:
+            # A copy wouldn't be linked to the approved commit, so it would run fork code as
+            # trusted code, with secrets (ACT-3).
+            self._audit(
+                principal, "runs.run_again", "denied:fork_pull_request",
+                repo_name=repo_row["name"], run_id=run_id,
+            )
+            raise ValidationApiError(
+                "Fork pull request runs can't be run again: each run needs an admin to approve "
+                "its commit on the GitHub page"
+            )
         resources_row = self.db.get_run_resources(run_id) or {}
         req_ram = (
             resources_row.get("requested_ram_mb")

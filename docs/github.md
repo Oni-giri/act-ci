@@ -68,6 +68,13 @@ An approved fork run gets:
 - **no saved credentials**: the code is cloned anonymously, so the repository's clone URL must
   be a public `https://` URL. The GitHub tokens are never available to any workflow.
 - **no Docker access**, even if the repository allows Docker in jobs.
+- **no private network exceptions**: jobs can't reach the networks allowed on the Repos page or
+  in `ACT_CI_JOB_ALLOWED_NETWORKS`. The server-wide list is meant for your own repositories, and
+  one approval can miss something, so fork code never gets past the job firewall.
+- **no secrets marked default branch only**, even if the commit is also on the default branch
+  (it gets no secrets at all).
+- **no dependency cache**: it can't read or save entries, even if the commit is also on a branch.
+- **no Run again**: each run of fork code needs its own approval.
 
 Act-CI also refuses to run a fork commit that could ask act for more access:
 

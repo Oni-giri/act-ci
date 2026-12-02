@@ -1093,7 +1093,8 @@ class RunnerWorker:
                     "The slot's Docker could not be cleaned, so the run was not started"
                 )
             # Jobs can reach only the private networks this run is allowed: see job_network.py.
-            allowed_networks = self._job_allowed_networks(repo_row)
+            # Fork pull request code gets no exceptions at all, not even the server's (ACT-3).
+            allowed_networks = [] if untrusted else self._job_allowed_networks(repo_row)
             has_firewall = await apply_allowed_networks(slot.docker_host, allowed_networks)
             if has_firewall and allowed_networks:
                 self._append_system_step(
@@ -1149,7 +1150,8 @@ class RunnerWorker:
                 exit_code=0,
                 text=f"Checked out commit {commit_sha}\n"
                 + (
-                    "Untrusted fork pull request: no secrets, saved credentials or Docker access.\n"
+                    "Untrusted fork pull request: no secrets, saved credentials, Docker access, "
+                    "private network exceptions or dependency cache.\n"
                     if untrusted
                     else ""
                 ),
@@ -1199,9 +1201,10 @@ class RunnerWorker:
                 workspace_dir=workspace_dir, **reuse_args
             )
 
-            slot_state.cache = await self._open_run_cache(
-                run_row=run_row, repo_row=repo_row, commit_sha=commit_sha, slot_state=slot_state
-            )
+            if not untrusted:  # fork pull request code never reads or saves the cache (ACT-3)
+                slot_state.cache = await self._open_run_cache(
+                    run_row=run_row, repo_row=repo_row, commit_sha=commit_sha, slot_state=slot_state
+                )
             if slot_state.cache is not None and has_firewall:
                 await self._let_jobs_reach_the_cache(slot_state, allowed_networks)
             if slot_state.cache is not None:
