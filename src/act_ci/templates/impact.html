@@ -54,9 +54,7 @@
           <tr><td>Time at full capacity (all {{ summary.slot_count }} slot{% if summary.slot_count != 1 %}s{% endif %} busy)</td><td class="om-mono" id="impact-full">{{ duration(summary.full_capacity_seconds) }} ({{ '%.1f'|format(summary.full_capacity_share * 100) }}%)</td></tr>
           <tr><td>Time with runs waiting in the queue</td><td class="om-mono">{{ duration(summary.waiting_seconds) }}</td></tr>
           <tr><td>Runs replaced by a newer run (<span class="om-mono">cancel_outdated</span>)</td><td class="om-mono" id="impact-replaced">{{ summary.replaced_runs }}</td></tr>
-          {% if summary.reused_supported %}
-          <tr><td>Runs reused instead of run again</td><td class="om-mono" id="impact-reused">{{ summary.reused_runs }}</td></tr>
-          {% endif %}
+          <tr><td>Runs that reused a recent passing result instead of running</td><td class="om-mono" id="impact-reused">{{ summary.reused_runs }}</td></tr>
         </tbody>
       </table>
     </div>
@@ -100,6 +98,7 @@
           <li>Only repositories you choose count. Act-CI can't tell which repositories are private, and GitHub doesn't charge for public ones.</li>
           <li>Only completed work counts: jobs of runs that passed or failed, where every step finished. Cancelled, timed-out and replaced runs don't count.</li>
           <li>Each job is rounded up to a full minute, as GitHub bills it. Act-CI's own clone and cleanup steps don't count.</li>
+          <li>A run that reused a recent passing result ran no jobs, so it adds nothing. Its original run counts once.</li>
           <li>One rate is used for every job. GitHub charges more for larger runners and for Windows and macOS.</li>
           <li>Jobs may take a different time on GitHub's runners than on this server.</li>
           <li>GitHub's included minutes and your server's costs (hardware, power, upkeep) aren't subtracted.</li>

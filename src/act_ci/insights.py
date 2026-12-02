@@ -13,7 +13,7 @@ from typing import Any
 
 from act_ci.cgroup_ctl import MEASUREMENT_SOURCE_CGROUP_V2
 from act_ci.config import Settings
-from act_ci.db import VALID_RUN_STATUSES, Database, utc_now_iso
+from act_ci.db import Database, utc_now_iso
 from act_ci.models import ValidationApiError
 
 # A suggestion needs this many comparable, measured runs.
@@ -297,7 +297,8 @@ def impact_summary(
         # Runs that may have been queued or running inside the window.
         rows = conn.execute(
             """
-            SELECT id, status, created_at, started_at, finished_at, replaced_by_run_id
+            SELECT id, status, created_at, started_at, finished_at, replaced_by_run_id,
+                   reused_from_run_id
             FROM runs
             WHERE created_at >= ? OR finished_at IS NULL OR finished_at >= ?
             """,
@@ -318,7 +319,7 @@ def impact_summary(
         in_window = created >= since
         if in_window and r["replaced_by_run_id"]:
             replaced += 1
-        if in_window and r["status"] == "reused":
+        if in_window and r["reused_from_run_id"]:  # ACT-8: a recent pass was reused
             reused += 1
         if in_window and started is not None:
             waits.append(max(0.0, (started - created).total_seconds()))
@@ -351,7 +352,6 @@ def impact_summary(
         "full_capacity_share": full_seconds / window_seconds if window_seconds else 0.0,
         "waiting_seconds": waiting_seconds,
         "replaced_runs": replaced,
-        "reused_supported": "reused" in VALID_RUN_STATUSES,
         "reused_runs": reused,
         "cost": estimated_cost_avoided(db, since_iso=since_iso),
     }

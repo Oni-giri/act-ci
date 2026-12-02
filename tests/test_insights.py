@@ -238,7 +238,28 @@ def test_impact_wait_times_capacity_and_replaced_runs(tmp_path: Path) -> None:
     )
     # Runs A and B overlap for 30 min, and the replaced run overlaps A for 10 s.
     assert two["full_capacity_seconds"] == 30 * 60 + 10
-    assert two["reused_supported"] is False
+    assert two["reused_runs"] == 0
+
+
+def test_impact_counts_runs_that_reused_a_result(tmp_path: Path) -> None:
+    # ACT-10 with ACT-8: reused runs are passes that link to the run they reused.
+    app, _, _ = _app(tmp_path, slots=1)
+    original = _run(app, created=NOW - timedelta(hours=3))
+    reused = _run(app, created=NOW - timedelta(hours=2), run_s=2)
+    old = _run(app, created=NOW - timedelta(days=20), run_s=2)
+    for run_id in (reused, old):
+        app.state.db.set_run_reused_from(run_id, original)
+    s = insights.impact_summary(
+        app.state.db, app.state.service.settings, days=7, slot_count=1, now=NOW
+    )
+    assert s["reused_runs"] == 1
+    # The page shows the same count (it uses the real time, so compare with that).
+    expected = insights.impact_summary(
+        app.state.db, app.state.service.settings, days=365, slot_count=1
+    )["reused_runs"]
+    with TestClient(app) as client:
+        html = client.get("/impact?days=365").text
+    assert f'id="impact-reused">{expected}<' in html and expected >= 1
 
 
 def test_cost_counts_only_completed_jobs_of_chosen_repos_rounded_up(tmp_path: Path) -> None:
