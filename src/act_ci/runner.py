@@ -33,12 +33,13 @@ from act_ci.db import Database, utc_now_iso
 from act_ci.image_cleanup import (
     IMAGE_INSPECT_FORMAT,
     Image,
+    ImageUseWatcher,
     expired_images,
-    load_first_seen,
+    load_last_used,
     parse_images,
     parse_max_age,
-    save_first_seen,
-    update_first_seen,
+    save_last_used,
+    update_last_used,
 )
 from act_ci.metrics import (
     MEASUREMENT_SOURCE_SAMPLED,
@@ -89,8 +90,13 @@ class Slot:
         self.temp_root.mkdir(parents=True, exist_ok=True)
 
     @property
-    def images_first_seen_path(self) -> Path:
+    def images_last_used_path(self) -> Path:
         # Jobs can't reach this folder. It's separate for each slot, like the images.
+        return self.cache_dir.parent / "images-last-used.json"
+
+    @property
+    def images_first_seen_path(self) -> Path:
+        """Where versions before ACT-28 kept the times. Read once, then removed."""
         return self.cache_dir.parent / "images-first-seen.json"
 
     @property
@@ -581,7 +587,9 @@ class RunnerWorker:
         return rc, f"{image_out}{builder_out}"
 
     async def _delete_expired_images(self, slot: Slot) -> tuple[int, str]:
-        """Delete unused images first seen longer ago than ``prune_until``.
+        """Delete images no run has used for longer than ``prune_until``.
+
+        An image no run has used yet counts from when Act-CI first saw it.
 
         If Docker can't list the images or containers, nothing is deleted.
         """
@@ -619,16 +627,18 @@ class RunnerWorker:
             in_use = set(used)
 
         now = time.time()
-        seen_path = slot.images_first_seen_path
-        first_seen = update_first_seen(load_first_seen(seen_path), listed, now=now)
+        path, legacy_path = slot.images_last_used_path, slot.images_first_seen_path
+        last_used = update_last_used(
+            load_last_used(path, legacy_path), listed, now=now, used=in_use
+        )
         try:
-            save_first_seen(seen_path, first_seen)
+            save_last_used(path, last_used, legacy_path=legacy_path)
         except OSError as exc:
-            return 1, f"Could not save {seen_path}: {exc}\n"
+            return 1, f"Could not save {path}: {exc}\n"
 
         failed, outputs = 0, []
         max_age = parse_max_age(self.settings.prune_until)
-        for image in expired_images(images, first_seen, in_use, now=now, max_age=max_age):
+        for image in expired_images(images, last_used, in_use, now=now, max_age=max_age):
             # No --force, so Docker still refuses to delete an image a container is using.
             rm_rc, rm_out = await self._run_short_cmd(
                 [*docker, "image", "rm", *image.refs], timeout=120.0
@@ -636,6 +646,33 @@ class RunnerWorker:
             failed = failed or rm_rc
             outputs.append(rm_out)
         return failed, "".join(outputs)
+
+    async def _record_image_use(self, slot: Slot, refs: set[str]) -> None:
+        """Note that a run used these images, so cleanup keeps them for ``prune_until``.
+
+        Never raises: if this fails, the images just keep their earlier time.
+        """
+        docker = self.settings.docker_binary
+        if not refs or not shutil.which(docker):
+            return
+        try:
+            # An image deleted since then makes this fail, but the others are still printed.
+            _rc, out = await self._run_short_cmd(
+                [
+                    docker, "-H", slot.docker_host,
+                    "image", "inspect", "--format", "{{.Id}}", "--", *sorted(refs),
+                ]
+            )
+            used = set(_matching_lines(_IMAGE_ID_RE, out))
+            if not used:
+                return
+            now = time.time()
+            path, legacy_path = slot.images_last_used_path, slot.images_first_seen_path
+            last_used = load_last_used(path, legacy_path)
+            last_used.update(dict.fromkeys(used, now))
+            save_last_used(path, last_used, legacy_path=legacy_path)
+        except Exception as exc:
+            logger.warning("Could not note the images used on %s: %s", slot.slot_id, exc)
 
     def _create_stats_sampler(
         self,
@@ -766,6 +803,7 @@ class RunnerWorker:
         used_cgroup_v2 = False
         cleanup_ok = True
         ctl = slot.cgroup_ctl if self.settings.budgets_enabled else None
+        image_watcher: ImageUseWatcher | None = None
 
         try:
             slot.ensure_dirs()
@@ -837,6 +875,10 @@ class RunnerWorker:
                     sampler.run_until_stopped(sampler_stop),
                     name=f"act-ci-metrics-{run_id}",
                 )
+            image_watcher = ImageUseWatcher(slot.docker_host, since=time.time())
+            image_watch_task = asyncio.create_task(
+                image_watcher.watch(), name=f"act-ci-images-{run_id}"
+            )
             try:
                 act_rc = await self._invoke_act(
                     run_id=run_id,
@@ -851,6 +893,8 @@ class RunnerWorker:
                     slot_state=slot_state,
                 )
             finally:
+                # What it has seen so far stays in image_watcher.refs.
+                image_watch_task.cancel()
                 sampler_stop.set()
                 if sampler_task is not None:
                     try:
@@ -963,7 +1007,11 @@ class RunnerWorker:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
-            cleanup_ok = await self._cleanup_and_reset_slot(slot_state)
+            try:
+                if image_watcher is not None:
+                    await self._record_image_use(slot, image_watcher.refs)
+            finally:
+                cleanup_ok = await self._cleanup_and_reset_slot(slot_state)
 
         finished_row = self.db.finish_run(
             run_id,
