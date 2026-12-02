@@ -329,7 +329,7 @@ Only runs that really ran and passed are reused, never a reused result. If the r
 
 Turn on **Cancel outdated branch runs** for a repository on the Repos page (off by default). Then, without the request asking:
 
-- A run on a branch gets the branch name as its `group`, and replaces older queued or running runs of the **same branch, workflow and event**. Runs of other workflows, branches and repositories are left alone.
+- A run on a branch gets the branch name as its `group` (a branch name that isn't a valid group name, such as `feat+x` or one over 128 characters, gets a cleaned-up name plus a short hash), and replaces older queued or running runs of the **same branch, workflow and event**. Runs of other workflows, branches and repositories are left alone.
 - Runs with overlay files or a replacement workflow never replace other runs and are never replaced, and a private run and a public run never replace each other (this also applies to a request with its own `group`).
 - An identical request (same repository, ref, workflow, event, group, `private`, `callback_url` and limits, with no overlay or replacement workflow) **merges** into the run already waiting in the queue: the response is that run, with `"merged_into_existing": true`. Queued runs fetch the branch when they start, so they test the newest commit either way.
 - Runs on `HEAD`, `main`, `master`, the repository's **Default branch** setting, tags and commit SHAs are **never cancelled**, because they may deploy. Act-CI can't tell a tag from a branch by its name alone, so it treats `refs/tags/...`, `refs/pull/...`, names that look like versions (`v1.2`, `2.0.1`) and hex commit SHAs as "not a branch". Write a branch as `refs/heads/NAME` to make it clear.

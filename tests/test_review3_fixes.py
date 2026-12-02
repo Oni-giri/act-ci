@@ -473,3 +473,26 @@ def test_branch_cancel_leaves_overlay_replacement_and_private_runs_alone(tmp_pat
     assert status(plain) == "cancelled"
     assert db.get_run(plain.id)["replaced_by_run_id"] == newer.id
     assert status(ov) == "queued"
+
+
+@pytest.mark.parametrize("branch", ["feat+x", "fix#12", "_wip", "user@fix", "a" * 140, "ü"])
+def test_default_branch_group_is_valid_and_can_be_sent_back(tmp_path: Path, branch: str) -> None:
+    from act_ci.service import GROUP_NAME_RE
+
+    app = _branch_app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    run = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref=branch, workflow=WF))
+    assert GROUP_NAME_RE.match(run.group)
+    # What the run page's "Re-run commit" form posts: the commit and the run's group.
+    svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref=sha("c"), workflow=WF, group=run.group))
+    # The branch's newer run still replaces the older one.
+    newer = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref=branch, workflow=WF, reuse=False))
+    assert newer.group == run.group
+    assert db.get_run(run.id)["status"] == "cancelled"
+
+
+def test_valid_branch_names_keep_their_group() -> None:
+    from act_ci.service import default_branch_group
+
+    assert default_branch_group("feature/x-1.2") == "feature/x-1.2"
+    assert default_branch_group("feat+x") != default_branch_group("feat#x")

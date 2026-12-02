@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import math
@@ -67,6 +68,19 @@ REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
 SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 GROUP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+
+
+def default_branch_group(branch: str) -> str:
+    """The group a branch's runs get by default (ACT-25): the branch name when it's a valid
+    group name, otherwise a valid name made from it plus a short hash, so every branch keeps
+    its own group and "Re-run commit" can send the group back."""
+    if GROUP_NAME_RE.match(branch):
+        return branch
+    digest = hashlib.sha256(branch.encode("utf-8")).hexdigest()[:12]
+    readable = re.sub(r"[^A-Za-z0-9._:/-]+", "-", branch).lstrip("._:/-")[:100]
+    return f"{readable}-{digest}" if readable else f"branch-{digest}"
+
+
 # GitHub job IDs: start with a letter or '_', then letters, digits, '-' or '_'. The value is
 # passed to act as an argument, so it must never start with '-'.
 JOB_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")
@@ -1462,7 +1476,7 @@ class CiService:
 
         group_defaulted = run_group is None
         if group_defaulted:
-            run_group = branch
+            run_group = default_branch_group(branch)
         if "cancel_outdated" in requested and not group_defaulted:
             return run_group, True, None, True  # the request asked for exactly this
 
