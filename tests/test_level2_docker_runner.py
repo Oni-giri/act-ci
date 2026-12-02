@@ -666,10 +666,10 @@ async def test_image_cleanup_keeps_a_new_download_until_it_is_old(
     assert rc == 0, out
     assert image_id in docker("image", "ls", "-q", "--no-trunc").split()
 
-    path = worker.slot.images_first_seen_path
-    first_seen = json.loads(path.read_text())
-    first_seen[image_id] -= 169 * 3600
-    path.write_text(json.dumps(first_seen))
+    path = worker.slot.images_last_used_path
+    last_used = json.loads(path.read_text())
+    last_used[image_id] -= 169 * 3600
+    path.write_text(json.dumps(last_used))
     rc, out = await worker.prune_old_images()
     assert rc == 0, out
     assert set(docker("image", "ls", "-q", "--no-trunc").split()) == others
