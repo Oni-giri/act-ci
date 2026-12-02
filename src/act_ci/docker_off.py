@@ -14,10 +14,13 @@ could still ask act for more access for its job and service containers, so befor
   ``container`` or service given as one expression (``${{ matrix.container }}`` can hold
   options).
 - Reusable workflows from other repositories, which Act-CI can't check.
-- Flags in the repository's ``.actrc`` (act reads it as extra command-line flags) other than a
-  few harmless ones such as ``-P``, ``--env``, ``--var`` and ``--container-architecture``.
 
 YAML that act could read differently is refused as for fork runs (see workflow_yaml.py).
+
+act itself ignores flags in a repository's ``.actrc`` that give more access or read files outside
+the run (``--privileged``, ``--container-options``, ``--network``, ``--secret-file``, ...), and
+is started with ``--container-options-policy restrict`` (see runner.py), so ``.actrc`` isn't
+checked here; tests/test_level2_docker_runner.py checks act's behaviour.
 """
 
 from __future__ import annotations
@@ -32,7 +35,6 @@ from typing import Any
 from act_ci.workflow_yaml import WorkflowRefused, load_workflow_yaml
 
 MAX_WORKFLOW_FILE_BYTES = 1024 * 1024
-MAX_ACTRC_BYTES = 64 * 1024
 WORKFLOW_SUFFIXES = (".yml", ".yaml")
 DEFAULT_WORKFLOWS_DIR = ".github/workflows"
 
@@ -54,29 +56,12 @@ OPTIONS_WITHOUT_VALUE = frozenset({"--init", "--read-only", "--no-healthcheck"})
 SYSTEM_FOLDERS = ("/proc", "/sys", "/dev", "/run", "/var/run")
 NAMED_VOLUME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
-# .actrc flags (act's own) that don't give jobs more access or read files outside the run.
-ACTRC_FLAGS_WITH_VALUE = frozenset(
-    {
-        "-P", "--platform", "--env", "--var", "--input", "--defaultbranch",
-        "--container-architecture", "--matrix", "--remote-name",
-    }
-)
-ACTRC_FLAGS_WITHOUT_VALUE = frozenset(
-    {
-        "-v", "--verbose", "-q", "--quiet", "--json", "--use-gitignore", "--no-recurse",
-        "--action-offline-mode", "--log-prefix-job-id", "--no-skip-checkout", "--detect-event",
-        "--strict", "--pull", "--rebuild",
-    }
-)
-
-
 class DockerAccessRefused(WorkflowRefused):
     """The workflow asks for Docker access this run doesn't have."""
 
 
 def check_docker_off_workspace(workspace_dir: Path, workflow_arg: str | None) -> None:
     """Raise ``DockerAccessRefused`` if what act will read asks for more Docker access."""
-    check_actrc(workspace_dir / ".actrc")
     start = workflow_arg or DEFAULT_WORKFLOWS_DIR
     pending: list[str] = []
     start_path = workspace_dir / start
@@ -259,35 +244,3 @@ def volume_problem(volume: Any) -> str | None:
     if NAMED_VOLUME_RE.fullmatch(source):
         return None
     return f"{source!r} is a folder of the Docker host; only named volumes are allowed"
-
-
-def check_actrc(path: Path) -> None:
-    """act reads ``.actrc`` in its working folder as extra command-line flags."""
-    if not path.exists() and not path.is_symlink():
-        return
-    try:
-        if path.stat().st_size > MAX_ACTRC_BYTES:
-            raise DockerAccessRefused(".actrc is too large to check")
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        raise DockerAccessRefused("Can't read .actrc") from None
-    for raw in text.splitlines():
-        line = raw.strip()
-        if "$" in line:
-            raise DockerAccessRefused(".actrc uses an environment variable")
-        if not line.startswith("-"):
-            continue  # act ignores lines that aren't flags
-        parts = re.split(r"\s", line, maxsplit=1)
-        flag, eq, value = parts[0].partition("=")
-        if not eq and len(parts) > 1:
-            value = parts[1]
-        if flag in ACTRC_FLAGS_WITHOUT_VALUE:
-            if len(parts) > 1 and not eq:
-                # act would read the rest of the line as an event name or other argument.
-                raise DockerAccessRefused(f".actrc gives {flag} a value it doesn't take")
-            continue
-        if flag in ACTRC_FLAGS_WITH_VALUE:
-            if flag in ("-P", "--platform") and "self-hosted" in value:
-                raise DockerAccessRefused(".actrc runs jobs on Act-CI's own computer")
-            continue
-        raise DockerAccessRefused(f".actrc sets {flag}, which isn't allowed without Docker access")

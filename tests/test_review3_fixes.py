@@ -4,7 +4,6 @@ branch groups and smaller fixes). Fake GitHub and a stub act only."""
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import re
 import stat
@@ -274,37 +273,6 @@ def test_only_named_and_anonymous_volumes_are_allowed(volume, ok: bool) -> None:
     from act_ci.docker_off import volume_problem
 
     assert (volume_problem(volume) is None) is ok
-
-
-@pytest.mark.parametrize(
-    "actrc,ok",
-    [
-        ("-P ubuntu-latest=node:16-bullseye\n--container-architecture linux/amd64\n", True),
-        ("# comment\n-v\n--env FOO=bar\n--var X=1\n", True),
-        ("--privileged\n", False),
-        ("--container-options --privileged\n", False),
-        ("--container-cap-add SYS_ADMIN\n", False),
-        ("--bind\n", False),
-        ("-vb\n", False),
-        ("--network host\n", False),
-        ("--userns host\n", False),
-        ("--env-file /etc/passwd\n", False),
-        ("--local-repository a/b@v1=/etc\n", False),
-        ("--insecure-secrets\n", False),
-        ("-P ubuntu-latest=-self-hosted\n", False),
-        ("$FLAGS\n", False),
-        ("-v push\n", False),
-    ],
-)
-def test_actrc_flags_are_checked(tmp_path: Path, actrc: str, ok: bool) -> None:
-    from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
-
-    ws = _ws(tmp_path, {".actrc": actrc})
-    if ok:
-        check_docker_off_workspace(ws, None)
-    else:
-        with pytest.raises(DockerAccessRefused, match=r"\.actrc"):
-            check_docker_off_workspace(ws, None)
 
 
 DOCKER_OFF_BAD = [

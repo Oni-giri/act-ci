@@ -95,7 +95,7 @@ Limits:
   - `volumes` of a job `container` or a service: only named volumes (`name:/path`) and anonymous ones (`/path`). Folders of the Docker host, such as its Docker socket, are refused.
   - Expressions in `options`, `volumes` or keys, and a `container` or service set by one expression (such as `container: ${{ matrix.container }}`; write `container: {image: ${{ matrix.image }}}` instead).
   - Reusable workflows from other repositories, which Act-CI can't check. Local ones (`./.github/workflows/...`) are checked.
-  - Flags in the repository's `.actrc` other than `-P`/`--platform` (not `-self-hosted`), `--env`, `--var`, `--input`, `--defaultbranch`, `--container-architecture`, `--matrix`, `--remote-name` and a few output flags such as `-v` and `--json`.
+  - act itself ignores flags in the repository's `.actrc` that would give jobs more access or read files outside the run, such as `--privileged`, `--container-options`, `--network`, `--userns`, `--container-cap-add` or `--secret-file`.
   - YAML that act could read differently from Act-CI, such as YAML tags (`!!binary`), merge keys (`<<`) and repeated keys.
 - If the sidecar can't set up its firewall, it stops, and Compose restarts it. If only IPv6 rules fail, it turns IPv6 off for jobs.
 - If you use your own Compose file, copy the sidecar's start-up script, including the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`. Without it, jobs aren't blocked, and approved fork pull request runs fail without starting. The umbrelOS app needs the same change in its own Compose file.
