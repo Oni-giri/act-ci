@@ -38,7 +38,13 @@ from act_ci.models import (
     UnauthorizedError,
     ValidationApiError,
 )
-from act_ci.queue_policy import DRAIN_WAIT_REASON, QueueControl
+from act_ci.queue_policy import (
+    DRAIN_WAIT_REASON,
+    MAX_ACTIVE_RUNS_LIMIT,
+    PRIORITY_MAX,
+    PRIORITY_MIN,
+    QueueControl,
+)
 from act_ci.security import (
     SecretBox,
     SecretMasker,
@@ -373,6 +379,59 @@ class CiService:
     def revoke_token(self, token_id: int) -> bool:
         return self.db.revoke_token(token_id)
 
+    # ---- Admin: fair queue settings (active run limits and priorities) ----
+
+    @staticmethod
+    def clean_queue_limits(max_active_runs: Any, queue_priority: Any) -> tuple[int | None, int]:
+        """Validate a max active runs value (blank means no limit) and a priority."""
+        clean_max: int | None = None
+        if max_active_runs is not None and str(max_active_runs).strip() != "":
+            if isinstance(max_active_runs, (bool, float)):
+                raise ValidationApiError("Max active runs must be a whole number")
+            try:
+                clean_max = int(str(max_active_runs).strip())
+            except ValueError as exc:
+                raise ValidationApiError("Max active runs must be a whole number") from exc
+            if not 1 <= clean_max <= MAX_ACTIVE_RUNS_LIMIT:
+                raise ValidationApiError(
+                    f"Max active runs must be between 1 and {MAX_ACTIVE_RUNS_LIMIT}, or blank for no limit"
+                )
+        clean_priority = 0
+        if queue_priority is not None and str(queue_priority).strip() != "":
+            if isinstance(queue_priority, (bool, float)):
+                raise ValidationApiError("Priority must be a whole number")
+            try:
+                clean_priority = int(str(queue_priority).strip())
+            except ValueError as exc:
+                raise ValidationApiError("Priority must be a whole number") from exc
+            if not PRIORITY_MIN <= clean_priority <= PRIORITY_MAX:
+                raise ValidationApiError(
+                    f"Priority must be between {PRIORITY_MIN} and {PRIORITY_MAX}"
+                )
+        return clean_max, clean_priority
+
+    def set_repo_queue_limits_admin(
+        self, repo_id: int, *, max_active_runs: Any, queue_priority: Any
+    ) -> None:
+        clean_max, clean_priority = self.clean_queue_limits(max_active_runs, queue_priority)
+        if not self.db.set_repo_queue_limits(
+            repo_id, max_active_runs=clean_max, queue_priority=clean_priority
+        ):
+            raise NotFoundError(f"Repository id={repo_id} not found")
+        if self.on_run_enqueued:
+            self.on_run_enqueued()  # a higher limit may let queued runs start now
+
+    def set_token_queue_limits_admin(
+        self, token_id: int, *, max_active_runs: Any, queue_priority: Any
+    ) -> None:
+        clean_max, clean_priority = self.clean_queue_limits(max_active_runs, queue_priority)
+        if not self.db.set_token_queue_limits(
+            token_id, max_active_runs=clean_max, queue_priority=clean_priority
+        ):
+            raise NotFoundError(f"Token id={token_id} not found")
+        if self.on_run_enqueued:
+            self.on_run_enqueued()
+
     # ---- Admin: Repos Management ----
 
     def _validate_git_url(self, git_url: str) -> str:
@@ -687,6 +746,8 @@ class CiService:
             allow_dind=bool(self.settings.allow_dind_jobs and row.get("allow_dind")),
             default_ram_mb=row.get("default_ram_mb"),
             default_cpus=row.get("default_cpus"),
+            max_active_runs=row.get("max_active_runs"),
+            queue_priority=int(row.get("queue_priority") or 0),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -1077,6 +1138,7 @@ class CiService:
             ram_limit_source=ram_limit_source,
             cpu_limit_source=cpu_limit_source,
             allow_dind=effective_allow_dind,
+            token_id=principal.token_id,
         )
 
         self._audit(

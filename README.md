@@ -78,6 +78,7 @@ Optional environment variables for standalone Linux / classic Docker deployments
    - **Default Runner Image:** Container image mapped to `ubuntu-latest` / `ubuntu-24.04` / `ubuntu-22.04` / `ubuntu-20.04` (defaults to `catthehacker/ubuntu:act-22.04`).
    - **Per-Run Timeout:** Maximum run wall-clock duration in seconds before overdue containers are terminated (`timed_out`).
    - **Workflow Secrets:** Optional `KEY=VALUE` lines passed to `act`.
+   - **Max Active Runs** and **Queue Priority:** optional, see [Sharing the queue fairly](#sharing-the-queue-fairly).
 3. Click **Add Repository**.
    - Clone credentials and workflow secrets are encrypted at rest with Fernet (`AES-128-CBC` + `HMAC-SHA256`), never returned by any API or UI response, and automatically masked (`***`) in run logs.
 4. Click **Run** next to any repository to queue an immediate run from `HEAD`, or use the **Runs** page to specify a branch, tag, commit SHA, or workflow file.
@@ -98,6 +99,22 @@ Optional environment variables for standalone Linux / classic Docker deployments
    - The plaintext token is shown **once**; only its `SHA-256` hash is stored in SQLite.
    - Every API and MCP request (reads and denials included) is recorded in the append-only **Activity** audit log.
    - Click **Revoke** at any time to immediately invalidate a token.
+
+---
+
+## Sharing the Queue Fairly
+
+By default, queued runs start oldest first. Two optional settings share the queue between agents and repositories. Without them, the queue works as before.
+
+| Setting | Where | Default | Effect |
+| --- | --- | --- | --- |
+| **Max active runs** | Each repository (Repos page) and each operator token (Tokens page) | blank (no limit) | Most runs of that repository, or started with that token, that run at the same time. Other runs wait and runs from others go first. |
+| **Queue priority** | Each repository and each operator token | `0` | A whole number from -10 to 10. A run's priority is its repository's plus its token's. Each point lets a run go ahead of runs queued up to 10 minutes earlier. |
+
+- Priority is a head start, not a strict order, so low priority runs still reach the front. A large run that has waited `ACT_CI_MAX_SKIP_WAIT_SECONDS` still gets space saved for it, as before.
+- Only runs that are running count toward a limit, so cancelled runs, slots waiting for a failed cleanup, and runs failed by a restart never use it up. Runs started from the admin UI have no token, so only their repository's limit applies.
+- Queued runs show why they wait in `wait_reason`, for example "Waiting for this repository's limit of 2 active runs". Reasons never name other runs that a viewer may not see.
+- `GET /api/v1/repos` and the MCP `list_repos` tool show each repository's `max_active_runs` and `queue_priority`. Change them on the Repos page.
 
 ---
 

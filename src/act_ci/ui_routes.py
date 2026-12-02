@@ -797,6 +797,8 @@ async def ui_repos_page(
             "default_image": r["default_image"],
             "timeout_seconds": r["timeout_seconds"],
             "allow_dind": bool(cfg.allow_dind_jobs and r.get("allow_dind")),
+            "max_active_runs": r.get("max_active_runs"),
+            "queue_priority": int(r.get("queue_priority") or 0),
             "secret_keys": sec_keys,
             "updated_at": r["updated_at"],
         }
@@ -857,13 +859,16 @@ async def ui_create_repo(
     timeout_seconds: int = Form(default=DEFAULT_TIMEOUT_SECONDS),
     allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
         secrets_dict = _parse_dotenv_secrets(secrets_text)
-        svc.create_repo_admin(
+        svc.clean_queue_limits(max_active_runs, queue_priority)
+        created = svc.create_repo_admin(
             name=name,
             git_url=git_url,
             credential_type=credential_type,
@@ -872,6 +877,9 @@ async def ui_create_repo(
             timeout_seconds=timeout_seconds,
             allow_dind=bool(allow_dind),
             secrets_dict=secrets_dict,
+        )
+        svc.set_repo_queue_limits_admin(
+            created["id"], max_active_runs=max_active_runs, queue_priority=queue_priority
         )
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
     except ApiError as exc:
@@ -896,12 +904,15 @@ async def ui_update_repo(
     allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
     clear_secrets: str | None = Form(default=None),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
         secrets_updates = _parse_dotenv_secrets(secrets_text)
+        svc.clean_queue_limits(max_active_runs, queue_priority)
         svc.update_repo_admin(
             repo_id,
             name=name,
@@ -914,6 +925,9 @@ async def ui_update_repo(
             allow_dind=bool(allow_dind),
             secrets_updates=secrets_updates,
             replace_secrets=bool(clear_secrets),
+        )
+        svc.set_repo_queue_limits_admin(
+            repo_id, max_active_runs=max_active_runs, queue_priority=queue_priority
         )
         return RedirectResponse(url="/repos?flash=Repository+updated", status_code=303)
     except ApiError as exc:
@@ -949,7 +963,7 @@ async def ui_tokens_page(
 ) -> HTMLResponse:
     _require_admin_ui(request)
     svc: CiService = request.app.state.service
-    tokens = svc.list_tokens()
+    tokens = _tokens_with_queue_limits(svc)
     return _render_template(
         request,
         "tokens.html",
@@ -968,12 +982,18 @@ async def ui_create_token(
     csrf_token: str = Form(default=""),
     name: str = Form(...),
     role: str = Form(...),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
+        svc.clean_queue_limits(max_active_runs, queue_priority)
         meta, raw_token = svc.create_token(name=name, role=role)
+        svc.set_token_queue_limits_admin(
+            meta["id"], max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
     except ApiError as exc:
         from urllib.parse import quote_plus
 
@@ -982,7 +1002,7 @@ async def ui_create_token(
         )
 
     # Render directly in response to POST (never put raw token in URL query string or DB!)
-    tokens = svc.list_tokens()
+    tokens = _tokens_with_queue_limits(svc)
     return _render_template(
         request,
         "tokens.html",
@@ -1007,6 +1027,34 @@ async def ui_revoke_token(
     svc: CiService = request.app.state.service
     svc.revoke_token(token_id)
     return RedirectResponse(url="/tokens?flash=Token+revoked", status_code=303)
+
+
+def _tokens_with_queue_limits(svc: CiService) -> list[dict[str, Any]]:
+    limits = svc.db.list_token_queue_limits()
+    return [
+        {**t, **limits.get(int(t["id"]), {"max_active_runs": None, "queue_priority": 0})}
+        for t in svc.list_tokens()
+    ]
+
+
+@ui_router.post("/tokens/{token_id}/queue")
+async def ui_set_token_queue_limits(
+    token_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    try:
+        svc.set_token_queue_limits_admin(
+            token_id, max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"/tokens?error={quote_plus(exc.detail)}", status_code=303)
+    return RedirectResponse(url="/tokens?flash=Queue+settings+saved", status_code=303)
 
 
 # ---- Audit Activity Page ----

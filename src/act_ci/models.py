@@ -124,6 +124,12 @@ class RepoPublicView(BaseModel):
     allow_dind: bool = False
     default_ram_mb: int | None = None
     default_cpus: float | None = Field(default=None, allow_inf_nan=False)
+    max_active_runs: int | None = Field(
+        default=None, description="Most runs of this repository that run at once (null: no limit)."
+    )
+    queue_priority: int = Field(
+        default=0, description="Added to the token's priority; each point is 10 minutes of waiting."
+    )
     created_at: str
     updated_at: str
 

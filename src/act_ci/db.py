@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
+from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
+
 VALID_ROLES = ("operator", "viewer")
 VALID_CREDENTIAL_TYPES = ("global", "none", "token", "deploy_key")
 VALID_GLOBAL_CREDENTIAL_TYPES = ("none", "token", "deploy_key")
@@ -52,7 +54,9 @@ CREATE TABLE IF NOT EXISTS repos (
     encrypted_secrets TEXT NOT NULL DEFAULT '',
     secret_keys_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    max_active_runs INTEGER,
+    queue_priority INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS global_settings (
@@ -71,7 +75,9 @@ CREATE TABLE IF NOT EXISTS tokens (
     token_prefix TEXT NOT NULL,
     created_at TEXT NOT NULL,
     last_used_at TEXT,
-    revoked_at TEXT
+    revoked_at TEXT,
+    max_active_runs INTEGER,
+    queue_priority INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -97,7 +103,8 @@ CREATE TABLE IF NOT EXISTS runs (
     replaced_by_run_id TEXT,
     created_at TEXT NOT NULL,
     started_at TEXT,
-    finished_at TEXT
+    finished_at TEXT,
+    token_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
@@ -186,6 +193,24 @@ BEGIN
     SELECT RAISE(ABORT, 'audit_logs is append-only: DELETE is forbidden');
 END;
 """
+
+
+# Columns the scheduler reads for limits and priorities (repos AS rp, tokens AS tk).
+QUEUE_RULE_COLUMNS_SQL = """
+                       rp.max_active_runs AS repo_max_active_runs,
+                       rp.queue_priority AS repo_priority,
+                       tk.max_active_runs AS token_max_active_runs,
+                       tk.queue_priority AS token_priority
+"""
+
+# (table, column, definition) added by migration 8.
+MIGRATION_8_COLUMNS = (
+    ("runs", "token_id", "INTEGER"),
+    ("tokens", "max_active_runs", "INTEGER"),
+    ("tokens", "queue_priority", "INTEGER NOT NULL DEFAULT 0"),
+    ("repos", "max_active_runs", "INTEGER"),
+    ("repos", "queue_priority", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 
 class Database:
@@ -522,6 +547,31 @@ class Database:
                         "CREATE INDEX IF NOT EXISTS idx_run_resources_reservation "
                         "ON run_resources(reservation_active, slot_id)"
                     )
+
+                # Migration 8: fair queue (active run limits, priorities, the token of each run)
+                cur8 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 8"
+                ).fetchone()
+                if not cur8:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        for table, column, definition in MIGRATION_8_COLUMNS:
+                            cols = {
+                                r["name"]
+                                for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
+                            }
+                            if column not in cols:
+                                conn.execute(
+                                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                                )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
             finally:
                 conn.close()
 
@@ -926,6 +976,7 @@ class Database:
         ram_limit_source: str | None = None,
         cpu_limit_source: str | None = None,
         allow_dind: bool = False,
+        token_id: int | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Queue a new run and optionally cancel older runs in the same (repo, group) atomically."""
         run_id = f"run_{uuid.uuid4().hex[:16]}"
@@ -937,8 +988,8 @@ class Database:
                 INSERT INTO runs (
                     id, repo_id, repo_name, requested_ref, workflow_path, event_name,
                     is_private, has_overlay, has_replacement_workflow, encrypted_payload,
-                    callback_url, status, triggered_by, run_group, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
+                    callback_url, status, triggered_by, run_group, created_at, token_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -955,6 +1006,7 @@ class Database:
                     triggered_by,
                     run_group,
                     now,
+                    token_id,
                 ),
             )
             if (
@@ -1149,21 +1201,31 @@ class Database:
             free_cpu = (float(cpu_budget) - used_cpu) if budgets_enabled else None
 
             queued_rows = conn.execute(
-                """
+                f"""
                 SELECT r.*,
                        rr.requested_ram_mb AS rr_ram_mb,
                        rr.requested_cpus AS rr_cpus,
                        rr.ram_limit_source AS rr_ram_source,
                        rr.cpu_limit_source AS rr_cpu_source,
                        rr.allow_dind AS rr_allow_dind,
-                       rp.allow_dind AS repo_allow_dind
+                       rp.allow_dind AS repo_allow_dind,
+                       {QUEUE_RULE_COLUMNS_SQL}
                 FROM runs r
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
                 LEFT JOIN repos rp ON rp.id = r.repo_id
+                LEFT JOIN tokens tk ON tk.id = r.token_id
                 WHERE r.status = 'queued'
                 ORDER BY r.created_at ASC, r.rowid ASC
                 """
             ).fetchall()
+            queued_rows = order_queued_runs(
+                queued_rows, now=now_obj, parse_ts=self._parse_iso_dt
+            )
+            limits = ActiveRunLimits(
+                conn.execute(
+                    "SELECT repo_id, token_id FROM runs WHERE status = 'running'"
+                ).fetchall()
+            )
 
             for row in queued_rows:
                 run_id = row["id"]
@@ -1178,6 +1240,10 @@ class Database:
                         """,
                         (now, now, run_id),
                     )
+                    continue
+                if limits.blocked_reason(row) is not None:
+                    # Over its repository's or token's limit: let other runs go first,
+                    # and don't save space for it.
                     continue
 
                 req_ram = (
@@ -1373,22 +1439,32 @@ class Database:
                 """
             ).fetchall()
             queued_rows = conn.execute(
-                """
-                SELECT r.id, r.created_at, r.is_private,
+                f"""
+                SELECT r.id, r.created_at, r.is_private, r.repo_id, r.token_id,
                        rr.requested_ram_mb AS rr_ram_mb,
                        rr.requested_cpus AS rr_cpus,
                        rr.allow_dind AS rr_allow_dind,
-                       rp.allow_dind AS repo_allow_dind
+                       rp.allow_dind AS repo_allow_dind,
+                       {QUEUE_RULE_COLUMNS_SQL}
                 FROM runs r
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
                 LEFT JOIN repos rp ON rp.id = r.repo_id
+                LEFT JOIN tokens tk ON tk.id = r.token_id
                 WHERE r.status = 'queued' AND r.cancel_requested = 0
                 ORDER BY r.created_at ASC, r.rowid ASC
                 """
             ).fetchall()
+            limits = ActiveRunLimits(
+                conn.execute(
+                    "SELECT repo_id, token_id FROM runs WHERE status = 'running'"
+                ).fetchall()
+            )
 
         if not queued_rows:
             return {}
+        queued_rows = order_queued_runs(
+            queued_rows, now=now_obj, parse_ts=self._parse_iso_dt
+        )
 
         busy_slots = {str(r["slot_id"]) for r in active_rows if r["slot_id"]}
         free_slots = [s for s in healthy_list if s not in busy_slots]
@@ -1415,6 +1491,10 @@ class Database:
 
         for row in queued_rows:
             run_id = str(row["id"])
+            limit_reason = limits.blocked_reason(row)
+            if limit_reason is not None:
+                reasons[run_id] = limit_reason
+                continue
             if not free_slots:
                 reasons[run_id] = "No free slot"
                 continue
@@ -1976,6 +2056,41 @@ class Database:
                 conn.execute("VACUUM;")
             finally:
                 conn.close()
+
+    # ---- Fair queue settings (active run limits and priorities) ----
+
+    def set_repo_queue_limits(
+        self, repo_id: int, *, max_active_runs: int | None, queue_priority: int
+    ) -> bool:
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET max_active_runs = ?, queue_priority = ?, updated_at = ? WHERE id = ?",
+                (max_active_runs, queue_priority, utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
+
+    def set_token_queue_limits(
+        self, token_id: int, *, max_active_runs: int | None, queue_priority: int
+    ) -> bool:
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE tokens SET max_active_runs = ?, queue_priority = ? WHERE id = ?",
+                (max_active_runs, queue_priority, token_id),
+            )
+            return cur.rowcount > 0
+
+    def list_token_queue_limits(self) -> dict[int, dict[str, Any]]:
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                "SELECT id, max_active_runs, queue_priority FROM tokens"
+            ).fetchall()
+        return {
+            int(r["id"]): {
+                "max_active_runs": r["max_active_runs"],
+                "queue_priority": int(r["queue_priority"] or 0),
+            }
+            for r in rows
+        }
 
     # ---- Queue status (drain mode) ----
 
