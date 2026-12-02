@@ -24,6 +24,16 @@ def parse_remote_refs(remote_refs: str) -> dict[str, str]:
     return refs
 
 
+def is_branch_head(remote_refs: str, commit_sha: str) -> bool:
+    """True if ``commit_sha`` is the latest commit of a branch (``refs/heads/*``) on the Git
+    server, such as a fork pull request commit after a fast-forward merge."""
+    sha = commit_sha.strip().lower()
+    return bool(SHA_RE.fullmatch(sha)) and any(
+        name.startswith("refs/heads/") and value == sha
+        for name, value in parse_remote_refs(remote_refs).items()
+    )
+
+
 def default_branch_sha(remote_refs: str) -> str | None:
     """The commit the Git server's HEAD (its default branch) points to, or None."""
     return parse_remote_refs(remote_refs).get("HEAD")

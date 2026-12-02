@@ -117,8 +117,12 @@ def test_pull_refs_still_work_without_the_github_integration(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 async def test_runner_refuses_a_fork_commit_it_checked_out_by_hand(tmp_path: Path) -> None:
+    from tests.test_github_fork_approval import _commit
+
     repo_dir = tmp_path / "origin"
     head = init_local_git_fixture(repo_dir, {".github/workflows/ci.yml": "jobs: {}\n"})
+    # The fork commit isn't the head of any branch of this repository.
+    _commit(repo_dir, {"later.txt": "x"})
     stub, out = _stub_act(tmp_path)
     app = make_app(tmp_path, FakeGitHub(), act_binary=str(stub), enable_worker=True)
     repo = app.state.service.create_repo_admin(
@@ -787,3 +791,37 @@ def test_default_branch_setting_follows_git_ref_rules(tmp_path: Path) -> None:
         with pytest.raises(ValidationApiError):
             app.state.service.clean_branch_rules(bad)
     assert app.state.service.clean_branch_rules("refs/heads/trunk") == "trunk"
+
+
+
+@pytest.mark.asyncio
+async def test_a_merged_fork_commit_at_a_branch_head_runs_normally(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "origin"
+    # The fork's commit was fast-forward merged: it's now the head of main.
+    head = init_local_git_fixture(repo_dir, {".github/workflows/ci.yml": "jobs: {}\n"})
+    stub, out = _stub_act(tmp_path)
+    app = make_app(tmp_path, FakeGitHub(), act_binary=str(stub), enable_worker=True)
+    repo = app.state.service.create_repo_admin(name="app", git_url=str(repo_dir))
+    store.add_pr_commit(
+        app.state.db, repo_id=repo["id"], pr_number=9, head_sha=head, head_ref="evil",
+        base_ref="main", head_repo="stranger/app", is_fork=True, state="closed", source="poll",
+    )
+    run = app.state.service.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="main"))
+    await app.state.worker.start()
+    try:
+        row = await _wait_finished(app, run.id)
+    finally:
+        await app.state.worker.stop()
+    assert row["status"] == "passed", row
+    assert row["commit_sha"] == head
+    assert out.exists()
+
+
+def test_branch_heads_come_from_refs_heads_only() -> None:
+    from act_ci.git_refs import is_branch_head
+
+    a, b = "a" * 40, "b" * 40
+    refs = f"{a}\tHEAD\n{a}\trefs/heads/main\n{b}\trefs/tags/v1\n{b}\trefs/pull/9/head\n"
+    assert is_branch_head(refs, a)
+    assert not is_branch_head(refs, b)
+    assert not is_branch_head("", a)

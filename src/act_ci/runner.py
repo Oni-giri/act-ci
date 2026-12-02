@@ -27,6 +27,7 @@ import httpx
 from act_ci import __version__ as ACT_CI_VERSION
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
 from act_ci import github_store
+from act_ci.git_refs import is_branch_head
 from act_ci.cache_proxy import read_address as read_cache_proxy_address
 from act_ci.cache_proxy import socket_path as cache_socket_path
 from act_ci.cache_server import CacheServer
@@ -1148,13 +1149,18 @@ class RunnerWorker:
                 deadline=deadline,
                 slot_state=slot_state,
                 read_remote_refs=bool(default_branch_only) and not changed,
+                fork_check_repo_id=None if pr_commit is not None else int(repo_row["id"]),
             )
             self.db.set_run_commit_sha(run_id, commit_sha)
-            if pr_commit is None and github_store.is_fork_head_sha(
-                self.db, int(repo_row["id"]), commit_sha
+            if (
+                pr_commit is None
+                and github_store.is_fork_head_sha(self.db, int(repo_row["id"]), commit_sha)
+                and not is_branch_head(slot_state.remote_refs, commit_sha)
             ):
                 # Asked for by hand (for example with a pull request ref): it isn't linked to
-                # an approved commit, so it would run fork code with secrets (ACT-3).
+                # an approved commit, so it would run fork code with secrets (ACT-3). Once the
+                # pull request is merged (fast-forward), the commit is the head of a branch of
+                # this repository on the Git server, and then it's trusted code.
                 raise _CloneFailed(
                     1,
                     f"Commit {commit_sha} is from a fork pull request. Fork pull request code "
@@ -1615,6 +1621,7 @@ class RunnerWorker:
         deadline: float,
         slot_state: SlotState | None = None,
         read_remote_refs: bool = False,
+        fork_check_repo_id: int | None = None,
     ) -> str:
         git_env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -1790,6 +1797,10 @@ class RunnerWorker:
             run_id,
             slot_state,
         )
+        if fork_check_repo_id is not None and github_store.is_fork_head_sha(
+            self.db, fork_check_repo_id, commit_sha
+        ):
+            read_remote_refs = True  # to see if a branch of this repository has it (ACT-3)
         if slot_state is not None and (read_remote_refs or self.dep_cache.enabled):
             # Read after checkout, so a push in between can only make the checks stricter. If
             # this fails, the run just doesn't get the secrets that need it, or the cache.
