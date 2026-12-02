@@ -96,6 +96,13 @@ class TriggerRunRequest(BaseModel):
             "also run. The run is marked partial, so its result is not a full pass."
         ),
     )
+    reuse: bool = Field(
+        default=True,
+        description=(
+            "Only matters if the repository reuses recent passing results (off by default). "
+            "Set to false to always run, for example for anything that deploys."
+        ),
+    )
 
 
 class RegisterRepoRequest(BaseModel):
@@ -132,6 +139,7 @@ class RepoPublicView(BaseModel):
     allow_dind: bool = False
     default_ram_mb: int | None = None
     default_cpus: float | None = Field(default=None, allow_inf_nan=False)
+    reuse_max_age_hours: int = 0
     created_at: str
     updated_at: str
 
@@ -182,6 +190,11 @@ class RunPublicView(BaseModel):
         default=False,
         description="True when only some jobs ran (a job was chosen), so a pass is not a full pass.",
     )
+    reused: bool = Field(
+        default=False,
+        description="True when nothing ran: the result was copied from an identical recent pass.",
+    )
+    reused_from_run_id: str | None = None
 
 
 class StepLogView(BaseModel):

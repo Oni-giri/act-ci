@@ -128,6 +128,7 @@
             <td>
               {{ status_glyph(run.status) }}
               {% if run.partial %}<span class="om-mark om-m-adv om-mk-hollow" title="Only some jobs ran{% if run.job %}: {{ run.job }} and the jobs it needs{% endif %}">Partial{% if run.job %} · <span class="om-mono">{{ run.job }}</span>{% endif %}</span>{% endif %}
+              {% if run.reused %}<span class="om-mark om-l-feat" title="Nothing ran: the result of an identical recent pass was reused">Reused</span>{% endif %}
               {% if run.status == 'queued' and run.wait_reason and run.wait_reason != 'Ready to start' %}
                 <div style="font-size:11.5px;color:var(--ink-subtle);margin-top:2px">{{ run.wait_reason }}</div>
               {% endif %}

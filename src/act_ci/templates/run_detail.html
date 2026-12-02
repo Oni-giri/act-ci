@@ -50,6 +50,7 @@
       {% if run.has_overlay %}<span class="om-mark om-l-feat">overlay</span>{% endif %}
       {% if run.has_replacement_workflow %}<span class="om-mark om-m-adv om-mk-hollow">Replacement workflow</span>{% endif %}
       {% if run.partial %}<span class="om-mark om-m-adv om-mk-hollow">Partial run</span>{% endif %}
+      {% if run.reused %}<span class="om-mark om-l-feat">Reused result</span>{% endif %}
       <span id="run-header-ratio" class="om-tline">
         <span class="om-ratio" style="width:90px" aria-hidden="true">
           {% if ns.total > 0 and ns.passed > 0 %}<span class="om-r-pass" style="width:{{ (ns.passed * 100) // ns.total }}%"></span>{% endif %}
@@ -102,6 +103,23 @@
       </div>
     </div>
   </div>
+
+  {% if run.reused %}
+  <div id="run-reused-card" class="om-card" style="padding:14px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:12px">
+    <div style="flex:1;display:flex;flex-direction:column;gap:4px;min-width:240px">
+      <strong style="font-weight:600">Reused result: nothing ran</strong>
+      <span style="color:var(--ink-2)">
+        {% if run.reused_from_run_id %}Run <a href="/runs/{{ run.reused_from_run_id|urlencode }}" class="om-mono">{{ run.reused_from_run_id }}</a>{% else %}An earlier run{% endif %}
+        passed recently with the same commit, workflow, settings, secrets, runner image and act version.
+        Actions such as <span class="om-mono">@v4</span> and outside services can change even when the commit doesn't.
+      </span>
+    </div>
+    <form method="post" action="/runs/{{ run.id|urlencode }}/run-again" style="margin:0">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="om-btn om-btn-p om-btn-sm">Run again</button>
+    </form>
+  </div>
+  {% endif %}
 
   {% if run.partial %}
   <div class="om-card" style="padding:14px 18px;display:flex;flex-direction:column;gap:4px">
@@ -254,6 +272,12 @@
         <span class="om-prop-k">Workflow</span>
         <span class="om-mono" style="font-size:12px">{{ run.workflow or '.github/workflows' }}</span>
       </div>
+      {% if run.reused %}
+      <div class="om-prop">
+        <span class="om-prop-k">Reused from</span>
+        <span class="om-mono" style="font-size:12px">{% if run.reused_from_run_id %}<a href="/runs/{{ run.reused_from_run_id|urlencode }}">{{ run.reused_from_run_id }}</a>{% else %}—{% endif %}</span>
+      </div>
+      {% endif %}
       {% if run.partial %}
       <div class="om-prop">
         <span class="om-prop-k">Jobs</span>
@@ -573,6 +597,11 @@
       }
 
       if (r.status !== "queued" && r.status !== "running") {
+        if (r.reused) {
+          // Show the reused result's link and Run again button.
+          window.location.reload();
+          return true;
+        }
         document.getElementById("cancel-bar-wrap").style.display = "none";
         const cl = document.getElementById("cleanup-lifecycle-step");
         if (cl) {

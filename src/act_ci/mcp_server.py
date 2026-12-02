@@ -243,6 +243,14 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                             "The run is marked partial: a pass only covers that job."
                         ),
                     },
+                    "reuse": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": (
+                            "Only matters if the repository reuses recent passing results (off by "
+                            "default). Set to false to always run, e.g. for anything that deploys."
+                        ),
+                    },
                 },
                 "required": ["repo"],
                 "additionalProperties": False,

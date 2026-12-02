@@ -208,6 +208,27 @@ A job ID starts with a letter or `_` and uses only letters, digits, `-` and `_` 
 
 These runs are **partial**: the API, MCP, callback and UI show `"partial": true` and the job, so a pass only means that job passed. A partial pass doesn't clear **Needs you**.
 
+### Reuse a recent passing result (opt-in)
+
+This is **off by default**. To turn it on for a repository, edit it on the **Repos** page and set **Reuse a recent passing result** to a number of hours (1 to 168; 0 turns it off).
+
+When it's on, Act-CI checks each run **after checkout and before `act` starts**, because a branch or tag only becomes a commit then. If an identical run passed within that many hours, the new run doesn't run anything. It ends as `passed` with `"reused": true` and `"reused_from_run_id"` pointing to the original (the callback also includes `reused_from_run_id`). The run page links to the original and has a **Run again** button that always runs.
+
+Everything below must match. It's kept as one keyed hash (HMAC-SHA256 with a key derived from the master key), so secrets, overlays and workflow text are never stored in clear:
+
+- repository and clone URL, commit, workflow path, event and chosen job
+- overlay files and the replacement workflow
+- the repository's workflow secrets
+- the runner image name and its image ID on the slot's Docker, and the `act` and Act-CI versions
+- RAM and CPU limits, Docker-in-jobs, concurrent jobs, the artifact server setting and the timeout
+- the privacy setting: private runs only reuse private runs, and standard runs only standard ones
+
+Only runs that really ran and passed are reused, never a reused result. If the runner image isn't on the slot yet, or `act --version` can't be read, the run just runs.
+
+**Never for deployments.** A run always runs if its event is `deployment`, `deployment_status` or `release`, if a workflow it uses has an `environment:` key, or if a workflow's file name or `name:` mentions deploy, release or publish. Act-CI can't spot every deployment, so pass `"reuse": false` (API and MCP) for anything else that changes the outside world, or leave reuse off for that repository.
+
+> **The same commit doesn't always give the same result.** Actions referenced by tag, such as `actions/checkout@v4`, can change without your commit changing, and so can other container images a workflow uses (`container:`, `services:`, `docker://` steps), downloaded packages and any outside service a workflow calls. Reuse assumes none of this changed. Pin actions to a commit SHA, or leave reuse off when that matters.
+
 ### Poll status, fetch logs, or cancel
 
 ```bash
