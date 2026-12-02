@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from act_ci.admin_access import parse_login_proxies
+from act_ci.job_network import parse_networks
 
 DEFAULT_RUNNER_IMAGE = "catthehacker/ubuntu:act-22.04"
 DEFAULT_TIMEOUT_SECONDS = 1800
@@ -106,6 +107,13 @@ def validate_scheduler_settings(settings: "Settings") -> None:
         )
 
 
+def _load_job_allowed_networks() -> tuple[str, ...]:
+    try:
+        return tuple(parse_networks(os.environ.get("ACT_CI_JOB_ALLOWED_NETWORKS", "")))
+    except ValueError as exc:
+        raise RuntimeError(f"ACT_CI_JOB_ALLOWED_NETWORKS: {exc}") from exc
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path
@@ -138,6 +146,7 @@ class Settings:
     live_ram_headroom_mb: int = DEFAULT_LIVE_RAM_HEADROOM_MB
     check_live_host_ram: bool = True
     login_proxies: tuple[str, ...] = ()
+    job_allowed_networks: tuple[str, ...] = ()
 
     def effective_docker_hosts(self) -> tuple[str, ...]:
         if self.docker_hosts:
@@ -296,4 +305,5 @@ def load_settings() -> Settings:
         live_ram_headroom_mb=live_ram_headroom_mb,
         check_live_host_ram=check_live_host_ram,
         login_proxies=parse_login_proxies(os.environ.get("ACT_CI_LOGIN_PROXIES", "")),
+        job_allowed_networks=_load_job_allowed_networks(),
     )

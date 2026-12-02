@@ -41,6 +41,7 @@ from act_ci.image_cleanup import (
     save_first_seen,
     update_first_seen,
 )
+from act_ci.job_network import MAX_NETWORKS, apply_allowed_networks, parse_networks
 from act_ci.metrics import (
     MEASUREMENT_SOURCE_SAMPLED,
     DockerStatsSampler,
@@ -787,6 +788,22 @@ class RunnerWorker:
                 raise RuntimeError(
                     "The slot's Docker could not be cleaned, so the run was not started"
                 )
+            # Jobs can reach only the private networks this run is allowed: see job_network.py.
+            allowed_networks = self._job_allowed_networks(repo_row)
+            if await apply_allowed_networks(slot.docker_host, allowed_networks) and (
+                allowed_networks
+            ):
+                self._append_system_step(
+                    run_id,
+                    step_id="network",
+                    step_name="Network",
+                    status="passed",
+                    exit_code=0,
+                    text=(
+                        "Jobs may also reach these private networks: "
+                        f"{', '.join(allowed_networks)}\n"
+                    ),
+                )
 
             # Step 1: Clone & checkout exact commit
             self._append_system_step(
@@ -1050,6 +1067,16 @@ class RunnerWorker:
             await self._deliver_callback(
                 run_row.get("callback_url"), run_id, final_status
             )
+
+    def _job_allowed_networks(self, repo_row: dict[str, Any]) -> list[str]:
+        """The server's allowed networks plus the repository's own."""
+        return parse_networks(
+            [
+                *self.settings.job_allowed_networks,
+                *str(repo_row.get("job_allowed_networks") or "").split(),
+            ],
+            limit=2 * MAX_NETWORKS,
+        )
 
     def _is_cancelled(
         self, run_id: str, slot_state: SlotState | None = None

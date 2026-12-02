@@ -182,6 +182,16 @@
           {% endif %}
         </div>
 
+        <div class="om-field-stack">
+          <input type="hidden" name="job_networks_shown" value="1">
+          <label for="job-networks" class="om-label">Private networks jobs may reach</label>
+          <textarea id="job-networks" name="job_allowed_networks" rows="2" class="om-fld om-mono" placeholder="192.168.1.20&#10;10.0.5.0/24">{{ edit_repo.job_allowed_networks | join('\n') if edit_repo else '' }}</textarea>
+          <span class="om-hint">
+            With the included Compose files, jobs can't reach private networks, the tailnet, link-local or cloud metadata addresses{% if server_job_networks %}, except <span class="om-mono">{{ server_job_networks | join(', ') }}</span> for every repository{% endif %}.
+            List IP addresses or networks this repository's jobs need, such as a private package server, one per line. Leave empty if unsure.
+          </span>
+        </div>
+
         {% if allow_dind_jobs %}
         {% set cur_dind = (edit_repo and edit_repo.allow_dind) %}
         <div class="om-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
@@ -189,7 +199,7 @@
             <span class="om-label">Allow Docker inside workflow jobs <span class="om-mark om-m-block" style="margin-left:6px">risky</span></span>
             <span class="om-hint">Exposes the isolated sidecar Docker daemon and shared temp mounts to workflow steps.</span>
             <span class="om-hint" id="dind-risk" style="color:var(--text-danger)">
-              Anyone who can push a branch of this repository can probably take over the server: the Docker sidecar is privileged, so a job can reach Act-CI's master key, its database and every repository's secrets.
+              Anyone who can push a branch of this repository can probably take over the server: the Docker sidecar is privileged, so a job can reach Act-CI's master key, its database and every repository's secrets, and get past the block on private networks.
               Only turn this on for a repository whose every branch you trust, on a server that holds nothing else.
             </span>
           </div>

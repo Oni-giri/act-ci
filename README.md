@@ -60,8 +60,27 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_LOGIN_PROXIES` | unset | Only used without a password. Proxies that **check logins themselves**, as a comma-separated list of IP addresses, networks such as `10.0.0.0/24`, or `gateway` for the container's default gateway. **Every request from these addresses can open the admin pages**, so never include an address that jobs can use. If the proxy runs on this computer, make sure jobs can't reach Act-CI through another one there. |
 | `ACT_CI_PUBLISHED_HOST` | `ACT_CI_LISTEN_HOST` (`127.0.0.1`) in Compose / unset on Umbrel | Host address published by Compose. If set to a non-loopback address without `ACT_CI_ADMIN_PASSWORD`, Act-CI refuses to start. |
 | `ACT_CI_ALLOW_DIND_JOBS` | `0` in `docker-compose.vps.yml` and when unset / `1` in `docker-compose.yml` and `docker-compose.multi.yml` | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). **Jobs of a repository with it on can probably take over the server**, including the master key, the database and every repository's secrets, because the sidecar is privileged. Only allow it for repositories you fully trust. Disabled (`0`) when omitted on Umbrel. |
+| `ACT_CI_JOB_ALLOWED_NETWORKS` | unset | Private IP addresses or networks that **every** repository's jobs may reach, separated by commas, such as `192.168.1.20, 10.0.5.0/24`. See [What jobs can reach on the network](#what-jobs-can-reach-on-the-network). |
 | `ACT_CI_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
 | `ACT_CI_CONCURRENT_JOBS` | `1` | Maximum concurrent jobs `act` runs within a workflow run. |
+
+### What jobs can reach on the network
+
+Each Docker sidecar in the included Compose files has a firewall for jobs. Jobs can use DNS and the internet, but not:
+
+- private networks: `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`, which includes this server through its Docker networks
+- the tailnet and carrier-grade NAT: `100.64.0.0/10`
+- link-local addresses, including cloud metadata: `169.254.0.0/16` (`169.254.169.254`) and `fe80::/10`
+- IPv6 unique local addresses: `fc00::/7`, including `fd00:ec2::254` and Tailscale's IPv6 addresses
+
+If a workflow needs a private service, such as a package server on your LAN, list its address in the repository's **Private networks jobs may reach** field on the Repos page. Use `ACT_CI_JOB_ALLOWED_NETWORKS` for addresses every repository may reach, such as a private registry mirror. Before each run, Act-CI tells the sidecar which networks that run may reach. If the sidecar doesn't confirm within 20 seconds, the run fails without starting.
+
+Limits:
+
+- Jobs can still reach this server's public IP addresses, like anything else on the internet.
+- Jobs of a repository allowed to use Docker inside workflow jobs can turn the firewall off.
+- If the sidecar can't set up its firewall, it stops, and Compose restarts it. If only IPv6 rules fail, it turns IPv6 off for jobs.
+- If you use your own Compose file, copy the sidecar's start-up script, including the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`. Without it, jobs aren't blocked. The umbrelOS app needs the same change in its own Compose file.
 
 ---
 
