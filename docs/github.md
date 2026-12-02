@@ -194,6 +194,8 @@ What gets posted:
 - The status name (context) is `act-ci/<workflow file>`, or `act-ci/all` when the run runs every
   workflow. Pull request runs use `act-ci/pr/<workflow file>`, so a PR run and a branch run of
   the same commit don't overwrite each other. Use these names in branch protection rules.
+- A run of only one job adds the job: `act-ci/<workflow file>/<job>`. It never changes the
+  status of the whole workflow, so a passing job can't hide a failing workflow.
 - `pending` is posted as soon as the commit is known: when a PR run is queued, or when a branch
   run has checked out its commit.
 - Only runs created after you tick **Post results** are posted. Private runs and runs with

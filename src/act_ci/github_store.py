@@ -362,7 +362,8 @@ def list_status_candidates(db: Database, limit: int = 100) -> list[dict[str, Any
     with db.connection() as conn:
         rows = conn.execute(
             """
-            SELECT r.id, r.repo_id, r.status, r.commit_sha, r.workflow_path, r.created_at,
+            SELECT r.id, r.repo_id, r.status, r.commit_sha, r.workflow_path, r.job_filter,
+                   r.created_at,
                    r.started_at, r.finished_at, r.exit_code, r.replaced_by_run_id,
                    p.head_sha AS pr_head_sha, p.pr_number AS pr_number,
                    cs.posted_state AS posted_state, cs.attempts AS attempts,

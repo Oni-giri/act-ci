@@ -70,9 +70,13 @@ def _is_run_of_pr(db: Database, run_id: str, repo_id: int, pr_number: int) -> bo
 
 def status_context(run: dict[str, Any], is_pr: bool) -> str:
     """``act-ci/<workflow>``, with ``pr/`` for PR runs so a PR run and a branch run of the
-    same commit don't overwrite each other's result."""
+    same commit don't overwrite each other's result. A run of one job (ACT-26) reports as
+    ``act-ci/<workflow>/<job>``, so it never replaces the whole workflow's result."""
     workflow = run.get("workflow_path")
     name = posixpath.basename(workflow) if workflow else "all"
+    job = run.get("job_filter")
+    if job:
+        name = f"{name}/{job}"
     return f"act-ci/pr/{name}" if is_pr else f"act-ci/{name}"
 
 

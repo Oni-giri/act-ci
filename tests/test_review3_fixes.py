@@ -385,3 +385,27 @@ async def test_docker_off_runs_check_the_replacement_workflow(tmp_path: Path, al
         assert len(calls) == 1, "act must not start for the refused workflow"
         logs = svc.get_run_logs(ADMIN, bad.id).raw_log
         assert "Not running this workflow" in logs
+
+
+# ---- 4. A run of one job posts its own status (ACT-5) ----
+
+
+@pytest.mark.asyncio
+async def test_partial_run_never_overwrites_the_full_run_status(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    app = make_app(tmp_path, fake)
+    add_github_repo(app, statuses=True)
+    app.state.github.save_tokens_admin(status_token="github_pat_STATUS_only_0123456789", public_base_url="")
+    svc, db, gh = app.state.service, app.state.db, app.state.github
+    full = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="main", workflow=WF))
+    db.set_run_commit_sha(full.id, sha("c"))
+    db.finish_run(full.id, status="failed", exit_code=1)
+    await gh.publish_statuses_once()
+    part = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="main", workflow=WF, job="lint"))
+    db.set_run_commit_sha(part.id, sha("c"))
+    db.finish_run(part.id, status="passed", exit_code=0)
+    await gh.publish_statuses_once()
+    final = {}
+    for s in fake.statuses:
+        final[s["context"]] = s["state"]
+    assert final == {"act-ci/ci.yml": "failure", "act-ci/ci.yml/lint": "success"}
