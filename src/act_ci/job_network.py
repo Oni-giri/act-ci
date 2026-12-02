@@ -12,6 +12,7 @@ without the admin allowing a whole private network.
 
 The folder is ``egress`` next to the sidecar's Docker socket. If it doesn't exist, the sidecar has
 no firewall (an older Compose file, or a Docker host that isn't a sidecar), and nothing is applied.
+Fork pull request runs (ACT-3) then fail without starting: they only run behind a firewall.
 """
 
 from __future__ import annotations

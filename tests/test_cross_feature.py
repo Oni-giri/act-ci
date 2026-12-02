@@ -385,6 +385,11 @@ async def test_fork_runs_never_reuse_or_get_reused(
     env = _reuse_env(tmp_path, monkeypatch)
     github = env.app.state.github
 
+    async def firewall_confirmed(*args: Any, **kwargs: Any) -> bool:
+        return True  # fork runs need a confirmed job firewall
+
+    monkeypatch.setattr("act_ci.runner.apply_allowed_networks", firewall_confirmed)
+
     def queue(fork: bool, number: int) -> str:
         def claim(conn: Any, run_row: dict[str, Any]) -> None:
             store.insert_pr_commit(

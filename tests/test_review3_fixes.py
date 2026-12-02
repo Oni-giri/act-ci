@@ -535,3 +535,31 @@ def test_act_restricts_workflow_container_options_when_docker_is_off(tmp_path: P
     )
     policy = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--container-options-policy"]
     assert policy == ([] if allow_dind else ["restrict"])
+
+
+# ---- 8. Fork runs never start without a confirmed job firewall (ACT-30) ----
+
+
+@pytest.mark.asyncio
+async def test_fork_runs_fail_when_the_sidecar_has_no_firewall(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "origin"
+    head = init_local_git_fixture(repo_dir, {".github/workflows/ci.yml": JOB + "    steps: []\n"})
+    stub, out = _stub_act(tmp_path)
+    app = make_app(tmp_path, FakeGitHub(), act_binary=str(stub), enable_worker=True)
+    repo = app.state.service.create_repo_admin(name="app", git_url=str(repo_dir))
+    store.add_pr_commit(
+        app.state.db, repo_id=repo["id"], pr_number=5, head_sha=head, head_ref="evil",
+        base_ref="main", head_repo="stranger/app", is_fork=True,
+        state="awaiting_approval", source="poll",
+    )
+    commit = [c for c in store.list_pr_commits(app.state.db) if c["head_sha"] == head][0]
+    run = app.state.github.approve_commit_admin(commit["id"], "Alice")
+    # The slot's Docker host has no egress folder next to it: no firewall.
+    await app.state.worker.start()
+    try:
+        row = await _wait_finished(app, run["id"])
+    finally:
+        await app.state.worker.stop()
+    assert row["status"] == "failed"
+    assert "no job firewall" in row["error_message"]
+    assert not out.exists(), "act must not start"

@@ -1109,6 +1109,12 @@ class RunnerWorker:
             # Fork pull request code gets no exceptions at all, not even the server's (ACT-3).
             allowed_networks = [] if untrusted else self._job_allowed_networks(repo_row)
             has_firewall = await apply_allowed_networks(slot.docker_host, allowed_networks)
+            if untrusted and not has_firewall:
+                raise RuntimeError(
+                    "Not running this fork pull request: the slot's Docker sidecar has no job "
+                    "firewall (no egress folder next to its Docker socket), so its jobs could "
+                    "reach private networks. Use the Compose files' sidecars."
+                )
             if has_firewall and allowed_networks:
                 self._append_system_step(
                     run_id,

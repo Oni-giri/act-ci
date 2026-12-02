@@ -307,7 +307,16 @@ async def _wait_finished(app, run_id: str) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_approved_fork_runs_get_no_secrets_credentials_or_docker(tmp_path: Path) -> None:
+async def test_approved_fork_runs_get_no_secrets_credentials_or_docker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firewall_calls: list[list[str]] = []
+
+    async def firewall_confirmed(docker_host: str, networks: list[str], **kwargs) -> bool:
+        firewall_calls.append(list(networks))
+        return True  # fork runs need a confirmed job firewall
+
+    monkeypatch.setattr("act_ci.runner.apply_allowed_networks", firewall_confirmed)
     repo_dir = tmp_path / "origin"
     good_sha = init_local_git_fixture(
         repo_dir,
@@ -388,6 +397,7 @@ async def test_approved_fork_runs_get_no_secrets_credentials_or_docker(tmp_path:
     ):
         assert secret not in dumped
     assert clone_calls[0] == {"credential_type": "none", "credential": ""}
+    assert firewall_calls and all(n == [] for n in firewall_calls)
 
     assert bad_row["status"] == "failed"
     logs = svc.get_run_logs(

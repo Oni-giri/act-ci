@@ -98,7 +98,7 @@ Limits:
   - Flags in the repository's `.actrc` other than `-P`/`--platform` (not `-self-hosted`), `--env`, `--var`, `--input`, `--defaultbranch`, `--container-architecture`, `--matrix`, `--remote-name` and a few output flags such as `-v` and `--json`.
   - YAML that act could read differently from Act-CI, such as YAML tags (`!!binary`), merge keys (`<<`) and repeated keys.
 - If the sidecar can't set up its firewall, it stops, and Compose restarts it. If only IPv6 rules fail, it turns IPv6 off for jobs.
-- If you use your own Compose file, copy the sidecar's start-up script, including the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`. Without it, jobs aren't blocked. The umbrelOS app needs the same change in its own Compose file.
+- If you use your own Compose file, copy the sidecar's start-up script, including the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`. Without it, jobs aren't blocked, and approved fork pull request runs fail without starting. The umbrelOS app needs the same change in its own Compose file.
 
 ### Dependency cache
 
