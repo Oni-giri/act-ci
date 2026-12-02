@@ -975,6 +975,8 @@ async def ui_create_repo(
             allow_dind=bool(allow_dind),
             secrets_dict=secrets_dict,
             reuse_max_age_hours=reuse_hours.strip() or 0,
+            # Saved with the secrets, so no run sees them unmarked (ACT-32).
+            default_branch_secret_keys=default_branch_secrets,
         )
         svc.set_repo_queue_limits_admin(
             created["id"], max_active_runs=max_active_runs, queue_priority=queue_priority
@@ -984,8 +986,6 @@ async def ui_create_repo(
             cancel_outdated_branches=bool(cancel_outdated_branches),
             default_branch=default_branch,
         )
-        if default_branch_secrets:
-            svc.set_default_branch_secret_keys_admin(created["id"], default_branch_secrets)
         if allowed_networks:
             svc.set_job_allowed_networks_admin(created["id"], job_allowed_networks)
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
@@ -1040,6 +1040,7 @@ async def ui_update_repo(
             if default_branch_marks_shown
             else (default_branch_only_keys(existing) if existing else set())
         )
+        marked |= set(new_default_branch_secrets)
         svc.update_repo_admin(
             repo_id,
             name=name,
@@ -1053,6 +1054,8 @@ async def ui_update_repo(
             secrets_updates=secrets_updates,
             replace_secrets=bool(clear_secrets),
             reuse_max_age_hours=reuse_hours.strip() or 0,
+            # Saved with the secrets, so no run sees a new one unmarked (ACT-32).
+            default_branch_secret_keys=marked,
         )
         svc.set_repo_queue_limits_admin(
             repo_id, max_active_runs=max_active_runs, queue_priority=queue_priority
@@ -1062,8 +1065,6 @@ async def ui_update_repo(
             cancel_outdated_branches=bool(cancel_outdated_branches),
             default_branch=default_branch,
         )
-        marked |= set(new_default_branch_secrets)
-        svc.set_default_branch_secret_keys_admin(repo_id, marked)
         if job_networks_shown:
             svc.set_job_allowed_networks_admin(repo_id, job_allowed_networks)
         return RedirectResponse(url="/repos?flash=Repository+updated", status_code=303)

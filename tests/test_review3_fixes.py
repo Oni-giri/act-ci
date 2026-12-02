@@ -600,3 +600,37 @@ def test_status_candidates_only_look_at_recent_or_active_runs(tmp_path: Path) ->
             )
         )
     assert "idx_runs_repo_id_created" in plan, plan
+
+
+# ---- 13. A default-branch-only secret is never saved unmarked (ACT-32) ----
+
+
+def test_default_branch_secrets_are_marked_when_saved(tmp_path: Path) -> None:
+    app = make_app(tmp_path, FakeGitHub())
+    db = app.state.db
+    seen: list[tuple[str, str]] = []
+
+    def after_each_write(original):
+        def wrapper(*args, **kwargs):
+            row = original(*args, **kwargs)
+            # What a run claimed right after this write would see.
+            fresh = db.get_repo_by_id(row["id"])
+            seen.append((fresh["secret_keys_json"], fresh["default_branch_secret_keys_json"]))
+            return row
+        return wrapper
+
+    db.create_repo = after_each_write(db.create_repo)
+    db.update_repo = after_each_write(db.update_repo)
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000)) as client:
+        csrf = _csrf(client.get("/repos").text)
+        base = {
+            "csrf_token": csrf, "name": "app", "git_url": "https://github.com/example/app.git",
+            "credential_type": "none", "default_image": "img", "timeout_seconds": "600",
+        }
+        client.post("/repos", data={**base, "default_branch_secrets_text": "DEPLOY=x\n"})
+        repo = db.get_repo_by_name("app")
+        client.post(f"/repos/{repo['id']}/edit", data={**base, "default_branch_secrets_text": "PUBLISH=y\n"})
+    assert seen == [
+        ('["DEPLOY"]', '["DEPLOY"]'),
+        ('["DEPLOY", "PUBLISH"]', '["DEPLOY", "PUBLISH"]'),
+    ]

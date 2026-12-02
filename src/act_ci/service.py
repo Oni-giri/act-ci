@@ -584,6 +584,7 @@ class CiService:
         default_cpus: float | None = None,
         secrets_dict: dict[str, str] | None = None,
         reuse_max_age_hours: Any = 0,
+        default_branch_secret_keys: Any = None,
     ) -> dict[str, Any]:
         clean_name = name.strip()
         if not REPO_NAME_RE.match(clean_name):
@@ -630,6 +631,9 @@ class CiService:
             allow_dind=effective_dind,
             default_ram_mb=clean_ram,
             default_cpus=clean_cpus,
+            default_branch_secret_keys=self._secret_marks(
+                default_branch_secret_keys, json.loads(secret_keys_json)
+            ),
         )
         if clean_reuse_hours:
             self.db.set_repo_reuse_max_age_hours(created["id"], clean_reuse_hours)
@@ -655,6 +659,7 @@ class CiService:
         replace_secrets: bool = False,
         remove_secret_keys: list[str] | None = None,
         reuse_max_age_hours: Any = None,
+        default_branch_secret_keys: Any = None,
     ) -> dict[str, Any]:
         existing = self.db.get_repo_by_id(repo_id)
         if not existing:
@@ -735,6 +740,9 @@ class CiService:
             allow_dind=effective_dind,
             default_ram_mb=clean_ram,
             default_cpus=clean_cpus,
+            default_branch_secret_keys=self._secret_marks(
+                default_branch_secret_keys, merged_secrets.keys()
+            ),
         )
         if not updated:
             raise NotFoundError(f"Repository id={repo_id} not found")
@@ -749,6 +757,25 @@ class CiService:
             return validate_reuse_hours(value)
         except ValueError as exc:
             raise ValidationApiError(str(exc)) from exc
+
+    @staticmethod
+    def _secret_marks(keys: Any, stored: Any) -> list[str] | None:
+        """Checked "default branch only" marks for secrets that exist, or None to keep the
+        repository's marks as they are."""
+        if keys is None:
+            return None
+        clean: list[str] = []
+        for raw in keys:
+            key = str(raw).strip()
+            if not key:
+                continue
+            if not SECRET_KEY_RE.match(key):
+                raise ValidationApiError(
+                    f"Invalid secret name '{key}': must match ^[A-Za-z_][A-Za-z0-9_]*$"
+                )
+            clean.append(key)
+        existing = set(stored)
+        return [k for k in clean if k in existing]
 
     def set_default_branch_secret_keys_admin(self, repo_id: int, keys: Any) -> None:
         """Mark which secrets only runs of the default branch's latest commit get."""

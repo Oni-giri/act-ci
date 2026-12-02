@@ -1078,6 +1078,7 @@ class Database:
         allow_dind: bool = False,
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
+        default_branch_secret_keys: list[str] | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
@@ -1107,6 +1108,11 @@ class Database:
                     now,
                 ),
             )
+            if default_branch_secret_keys is not None:
+                # Same transaction: a secret is never saved without its mark (ACT-32).
+                self._set_default_branch_secret_keys(
+                    conn, int(cur.lastrowid), default_branch_secret_keys
+                )
             row = conn.execute(
                 "SELECT * FROM repos WHERE id = ?", (cur.lastrowid,)
             ).fetchone()
@@ -1127,6 +1133,7 @@ class Database:
         allow_dind: bool = False,
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
+        default_branch_secret_keys: list[str] | None = None,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
@@ -1165,6 +1172,9 @@ class Database:
             )
             if cur.rowcount == 0:
                 return None
+            if default_branch_secret_keys is not None:
+                # Same transaction: a secret is never saved without its mark (ACT-32).
+                self._set_default_branch_secret_keys(conn, repo_id, default_branch_secret_keys)
             # Keep denormalized repo_name on existing runs consistent
             conn.execute(
                 "UPDATE runs SET repo_name = ? WHERE repo_id = ?",
@@ -1200,6 +1210,15 @@ class Database:
                 (json.dumps(sorted(set(keys))), utc_now_iso(), repo_id),
             )
             return cur.rowcount > 0
+
+    @staticmethod
+    def _set_default_branch_secret_keys(
+        conn: sqlite3.Connection, repo_id: int, keys: list[str]
+    ) -> None:
+        conn.execute(
+            "UPDATE repos SET default_branch_secret_keys_json = ? WHERE id = ?",
+            (json.dumps(sorted(set(keys))), repo_id),
+        )
 
     def set_repo_job_allowed_networks(self, repo_id: int, networks: list[str]) -> bool:
         """Store the private networks this repository's jobs may reach, one per line."""
