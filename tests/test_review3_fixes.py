@@ -140,3 +140,85 @@ async def test_runner_refuses_a_fork_commit_it_checked_out_by_hand(tmp_path: Pat
     assert row["status"] == "failed"
     assert "fork pull request" in row["error_message"]
     assert not out.exists(), "act must not start"
+
+
+# ---- 2. Workflow YAML act could read differently from the fork check (ACT-3) ----
+
+
+def _ws(tmp_path: Path, files: dict[str, str]) -> Path:
+    ws = tmp_path / "ws"
+    for rel, text in files.items():
+        p = ws / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    return ws
+
+
+def _ci(text: str) -> dict[str, str]:
+    return {".github/workflows/ci.yml": text}
+
+
+JOB = "on: pull_request\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
+
+
+@pytest.mark.parametrize(
+    "files,reason",
+    [
+        # base64("options") and base64("jobs"): yaml.v3 reads them as those keys.
+        (_ci(JOB + "    container:\n      image: alpine\n      !!binary b3B0aW9ucw==: --privileged\n"), "tag"),
+        (_ci("on: pull_request\n!!binary am9icw==:\n  a:\n    container: {image: x, options: --privileged}\n"), "tag"),
+        (_ci(JOB + "    container:\n      image: alpine\n      !!str options: --privileged\n"), "tag"),
+        (_ci(JOB + "    container:\n      image: alpine\n      ! options: --privileged\n"), "tag"),
+        (_ci("%TAG !e! tag:yaml.org,2002:\n---\n" + JOB + "    container: {image: x, !e!binary b3B0aW9ucw==: x}\n"), "tag"),
+        (_ci(JOB + "    container: !!map {image: x}\n"), "tag"),
+        (_ci(JOB + "    container:\n      image: x\n      <<: {options: --privileged}\n"), "merge key"),
+        (_ci(JOB + "    container:\n      ? [options]\n      : --privileged\n"), "isn't text"),
+        (_ci(JOB + "    container:\n      image: x\n      ${{ 'options' }}: --privileged\n"), "expression as a key"),
+        (_ci(JOB + "    container:\n      image: x\n      ${{ insert }}: ${{ fromJSON('{}') }}\n"), "expression as a key"),
+        (_ci(JOB + "    container: {image: x}\n    container: {image: y, options: --privileged}\n"), "repeats"),
+        (_ci(JOB + "    steps: []\n\u2028    container: {image: x}\n"), "line break"),
+        (_ci(JOB + "---\njobs: {b: {container: {image: x, options: --privileged}}}\n"), "valid YAML"),
+        (_ci("a: &a [*a]\n"), "nested"),
+        (_ci("a: &x [1, 2]\nb: &y [*x, *x, *x, *x, *x, *x, *x, *x, *x, *x]\n"
+             "c: &z [*y, *y, *y, *y, *y, *y, *y, *y, *y, *y]\nd: &w [*z, *z, *z, *z, *z, *z, *z, *z, *z, *z]\n"
+             "e: &v [*w, *w, *w, *w, *w, *w, *w, *w, *w, *w]\nf: [*v, *v, *v, *v, *v, *v, *v, *v, *v, *v]\n"),
+         "too many"),
+        # act reads exactly the path in uses:, so it must be a checked workflow file.
+        ({
+            ".github/workflows/ci.yml": JOB.replace("    runs-on: ubuntu-latest\n", "") + "    uses: ./.github/workflows/inner.yml@v1\n",
+            ".github/workflows/inner.yml@v1": "on: workflow_call\njobs:\n  b:\n    container: {image: x, options: --privileged}\n",
+        }, "isn't a workflow file Act-CI checked"),
+        (_ci("jobs:\n  a:\n    uses: ./.github/workflows/missing.yml\n"), "isn't a workflow file Act-CI checked"),
+        (_ci("jobs:\n  a:\n    uses: ./.github/workflows//ci.yml\n"), "isn't a workflow file Act-CI checked"),
+    ],
+)
+def test_fork_workflows_read_differently_by_act_are_refused(tmp_path: Path, files, reason) -> None:
+    from act_ci.untrusted import UntrustedCodeRefused, prepare_untrusted_workspace
+
+    ws = _ws(tmp_path, files)
+    with pytest.raises(UntrustedCodeRefused, match=re.escape(reason)):
+        prepare_untrusted_workspace(ws)
+
+
+def test_fork_workflows_with_anchors_and_local_reusable_workflows_still_run(tmp_path: Path) -> None:
+    from act_ci.untrusted import prepare_untrusted_workspace
+
+    ws = _ws(tmp_path, {
+        ".github/workflows/ci.yml": (
+            "on: [push, pull_request]\n"
+            "env: &env {A: '1'}\n"
+            "jobs:\n"
+            "  a:\n    runs-on: ubuntu-latest\n    env: *env\n    container: {image: 'node:20'}\n"
+            "    steps:\n      - run: echo on\n"
+            "  b:\n    uses: ./.github/workflows/inner.yml\n"
+        ),
+        ".github/workflows/inner.yml": "on: workflow_call\njobs:\n  c:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    })
+    prepare_untrusted_workspace(ws)
+
+
+def test_workflow_keys_keep_their_text() -> None:
+    from act_ci.workflow_yaml import load_workflow_yaml
+
+    doc = load_workflow_yaml("on: push\n'1': yes\njobs:\n  a: ~\n  b:\n")
+    assert doc == {"on": "push", "1": "yes", "jobs": {"a": None, "b": None}}

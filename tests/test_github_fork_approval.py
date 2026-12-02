@@ -196,6 +196,7 @@ jobs:
 
 def test_a_normal_workflow_and_internal_links_are_allowed(tmp_path: Path) -> None:
     ws = _workspace(tmp_path, SAFE_WORKFLOW)
+    (ws / ".github" / "workflows" / "other.yml").write_text("on: workflow_call\njobs: {}\n")
     (ws / "docs").mkdir()
     (ws / "docs" / "README.md").write_text("hi")
     os.symlink("docs/README.md", ws / "README.md")
@@ -218,7 +219,7 @@ def test_a_normal_workflow_and_internal_links_are_allowed(tmp_path: Path) -> Non
         ("jobs:\n  a:\n    uses: ./.github/workflows/../../x.yml\n", "reusable"),
         ("jobs:\n  a:\n    container: {image: x}\n  a:\n    container: {image: y, options: --privileged}\n", "repeats"),
         ("jobs: [1, 2]\n", "unexpected"),
-        ("jobs:\n  a: !!python/object:os.system x\n", "valid YAML"),
+        ("jobs:\n  a: !!python/object:os.system x\n", "tag"),
         ("jobs:\n  a: [unclosed\n", "valid YAML"),
     ],
 )
