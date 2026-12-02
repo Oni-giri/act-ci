@@ -78,7 +78,8 @@ def test_webhook_is_off_by_default_and_needs_a_secret(tmp_path: Path) -> None:
         resp = _post(client, body)
         assert resp.status_code == 404
         assert resp.json() == {"detail": "Not Found"}
-        assert app.state.db.count_audit_logs() == before + 1
+        # Not audited while off: anyone could fill the audit log (ACT-4).
+        assert app.state.db.count_audit_logs() == before
     assert pr_runs(app) == []
 
     with pytest.raises(ValidationApiError):
@@ -92,7 +93,13 @@ def test_webhook_is_off_by_default_and_needs_a_secret(tmp_path: Path) -> None:
         assert _post(client, body).status_code == 404
 
 
-def test_bad_signatures_are_refused_and_audited(tmp_path: Path) -> None:
+def test_bad_signatures_are_refused_and_audited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from act_ci import github_routes
+
+    clock = [1000.0]
+    monkeypatch.setattr(github_routes.time, "monotonic", lambda: clock[0])
     app = _enabled_app(tmp_path)
     body = _event("opened", sha("a"))
     with TestClient(app) as client:
@@ -100,9 +107,15 @@ def test_bad_signatures_are_refused_and_audited(tmp_path: Path) -> None:
         assert _post(client, body, secret="wrong-secret-0123456789").status_code == 401
         tampered = body.replace(b'"opened"', b'"reopened"')
         assert _post(client, tampered, signature=sign(SECRET, body)).status_code == 401
+        # Refused requests are audited at most once a minute, with how many more there were.
+        clock[0] += 61
+        assert _post(client, body, signature="").status_code == 401
     assert pr_runs(app) == []
     results = [e["result"] for e in app.state.db.list_audit_logs() if e["action"] == "github.webhook"]
-    assert results.count("unauthorized:bad_signature") == 3
+    assert sorted(results) == [
+        "unauthorized:bad_signature",
+        "unauthorized:bad_signature (+2 more not logged)",
+    ]
 
 
 def test_signed_events_start_runs_once(tmp_path: Path) -> None:

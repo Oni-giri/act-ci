@@ -313,8 +313,10 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
     },
     {
         # The GitHub webhook ignores bearer tokens. It's off by default, so it answers 404 to
-        # everyone (and still records an audit row) until an admin turns it on.
+        # everyone until an admin turns it on. It isn't audited while off, so requests from
+        # anyone can't fill the audit log (ACT-4).
         "id": "POST /api/v1/github/webhook (off by default)",
+        "audited": False,
         "method": "POST",
         "route_template": "/api/v1/github/webhook",
         "path": lambda w: "/api/v1/github/webhook",
@@ -564,7 +566,7 @@ def test_api_permission_matrix(
 
     # Every single API call (including reads, 401s, and 403s) MUST produce an audit row!
     audit_after = app_instance.state.db.count_audit_logs()
-    assert audit_after == audit_before + 1
+    assert audit_after == audit_before + (1 if case.get("audited", True) else 0)
 
 
 @pytest.mark.parametrize(

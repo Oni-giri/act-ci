@@ -109,8 +109,10 @@ both runs only once. The same rules apply, including fork approvals.
 
 Act-CI checks the `X-Hub-Signature-256` signature of every request and refuses requests that
 don't match. GitHub's redeliveries of the same event are ignored. The webhook answers only
-`{"ok": true, "result": ...}` and never returns run details. Every request is recorded in the
-**Activity** log as `github-webhook`.
+`{"ok": true, "result": ...}` and never returns run details. Accepted requests are recorded in
+the **Activity** log as `github-webhook`. Refused ones (bad signature, too large) are recorded at
+most once a minute per reason, with how many more there were, so anyone sending requests can't
+fill the log. Requests while the webhook is off aren't recorded.
 
 ### Expose only the webhook address
 
