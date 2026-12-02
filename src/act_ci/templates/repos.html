@@ -168,6 +168,38 @@
         </div>
 
         <div class="om-field-stack">
+          <label for="default-branch-secrets-text" class="om-label">Default branch only secrets</label>
+          <textarea id="default-branch-secrets-text" name="default_branch_secrets_text" rows="2" class="om-fld om-mono" placeholder="DEPLOY_TOKEN=..."></textarea>
+          <span class="om-hint">
+            Same format. Use this for deploy keys and anything a branch must not read.
+            Only runs of the latest commit on the default branch get these, as the Git server reports it.
+            Runs of other branches, tags or older commits, and runs with an overlay or replacement workflow, don't.
+          </span>
+          {% if edit_repo and edit_repo.secret_keys %}
+          <input type="hidden" name="default_branch_marks_shown" value="1">
+          <div style="display:flex;flex-wrap:wrap;gap:6px 16px" role="group" aria-label="Stored secrets that are default branch only">
+            {% for key in edit_repo.secret_keys %}
+            <label style="display:inline-flex;align-items:center;gap:6px">
+              <input type="checkbox" name="default_branch_secrets" value="{{ key }}" {% if key in edit_repo.default_branch_secret_keys %}checked{% endif %}>
+              <span class="om-mono">{{ key }}</span>
+            </label>
+            {% endfor %}
+          </div>
+          <span class="om-hint">Ticked stored secrets are default branch only.</span>
+          {% endif %}
+        </div>
+
+        <div class="om-field-stack">
+          <input type="hidden" name="job_networks_shown" value="1">
+          <label for="job-networks" class="om-label">Private networks jobs may reach</label>
+          <textarea id="job-networks" name="job_allowed_networks" rows="2" class="om-fld om-mono" placeholder="192.168.1.20&#10;10.0.5.0/24">{{ edit_repo.job_allowed_networks | join('\n') if edit_repo else '' }}</textarea>
+          <span class="om-hint">
+            With the included Compose files, jobs can't reach private networks, the tailnet, link-local or cloud metadata addresses{% if server_job_networks %}, except <span class="om-mono">{{ server_job_networks | join(', ') }}</span> for every repository{% endif %}.
+            List IP addresses or networks this repository's jobs need, such as a private package server, one per line. Leave empty if unsure.
+          </span>
+        </div>
+
+        <div class="om-field-stack">
           <label for="reuse-hours" class="om-label">Reuse a recent passing result (hours, 0 = off)</label>
           <input id="reuse-hours" type="number" name="reuse_hours" min="0" max="168" class="om-fld om-mono" value="{{ edit_repo.reuse_max_age_hours if edit_repo else 0 }}">
           <span class="om-hint">
@@ -211,8 +243,12 @@
         {% set cur_dind = (edit_repo and edit_repo.allow_dind) %}
         <div class="om-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
           <div style="display:flex;flex-direction:column;gap:2px">
-            <span class="om-label">Allow Docker inside workflow jobs</span>
-            <span class="om-hint">Exposes the isolated sidecar Docker daemon and shared temp mounts to workflow steps. Leave off for untrusted repositories.</span>
+            <span class="om-label">Allow Docker inside workflow jobs <span class="om-mark om-m-block" style="margin-left:6px">risky</span></span>
+            <span class="om-hint">Exposes the isolated sidecar Docker daemon and shared temp mounts to workflow steps.</span>
+            <span class="om-hint" id="dind-risk" style="color:var(--text-danger)">
+              Anyone who can push a branch of this repository can probably take over the server: the Docker sidecar is privileged, so a job can reach Act-CI's master key, its database and every repository's secrets, and get past the block on private networks.
+              Only turn this on for a repository whose every branch you trust, on a server that holds nothing else.
+            </span>
           </div>
           <input id="allow-dind-input" type="hidden" name="allow_dind" value="1" {% if not cur_dind %}disabled{% endif %}>
           <button type="button" role="switch" aria-checked="{{ 'true' if cur_dind else 'false' }}" aria-label="Allow Docker inside workflow jobs" class="om-switch" data-om-switch="allow-dind-input"></button>
@@ -287,7 +323,7 @@
             </td>
             <td style="font-variant-numeric:tabular-nums;color:var(--ink-2)">
               {% if r.secret_keys %}
-                {{ r.secret_keys|length }} key(s)
+                {{ r.secret_keys|length }} key(s){% if r.default_branch_secret_keys %} · {{ r.default_branch_secret_keys|length }} default branch only{% endif %}
               {% else %}
                 <span style="color:var(--ink-subtle)">0 keys</span>
               {% endif %}

@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 _UNSET: Any = object()
 
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
+from act_ci.job_network import parse_networks
 from act_ci.db import (
     LOG_CLEARED_PREFIX,
     VALID_CREDENTIAL_TYPES,
@@ -71,6 +72,13 @@ JOB_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")
 # Choices offered by "Clear old logs" in the admin UI, in days.
 LOG_RETENTION_CHOICES_DAYS = (7, 30, 90, 180, 365)
 MAX_LOG_RETENTION_DAYS = 3650
+
+
+def validate_job_allowed_networks(text: str) -> list[str]:
+    try:
+        return parse_networks(text)
+    except ValueError as exc:
+        raise ValidationApiError(f"Allowed private networks: {exc}") from exc
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -719,6 +727,34 @@ class CiService:
             return validate_reuse_hours(value)
         except ValueError as exc:
             raise ValidationApiError(str(exc)) from exc
+
+    def set_default_branch_secret_keys_admin(self, repo_id: int, keys: Any) -> None:
+        """Mark which secrets only runs of the default branch's latest commit get."""
+        clean: list[str] = []
+        for raw in keys:
+            key = str(raw).strip()
+            if not key:
+                continue
+            if not SECRET_KEY_RE.match(key):
+                raise ValidationApiError(
+                    f"Invalid secret name '{key}': must match ^[A-Za-z_][A-Za-z0-9_]*$"
+                )
+            clean.append(key)
+        repo = self.db.get_repo_by_id(repo_id)
+        if not repo:
+            raise NotFoundError(f"Repository id={repo_id} not found")
+        # Only keep marks for secrets that exist, so a secret added later isn't marked by surprise.
+        stored = set(json.loads(repo.get("secret_keys_json") or "[]"))
+        self.db.set_repo_default_branch_secret_keys(
+            repo_id, [k for k in clean if k in stored]
+        )
+
+    def set_job_allowed_networks_admin(self, repo_id: int, text: str) -> list[str]:
+        """Set the private networks this repository's jobs may reach, besides the server's."""
+        networks = validate_job_allowed_networks(text)
+        if not self.db.set_repo_job_allowed_networks(repo_id, networks):
+            raise NotFoundError(f"Repository id={repo_id} not found")
+        return networks
 
     def set_workflow_resource_limit_admin(
         self,

@@ -28,11 +28,19 @@ ACT_CI_LISTEN_PORT=8755
 # Required whenever ACT_CI_LISTEN_HOST is not loopback, and recommended even behind a proxy.
 ACT_CI_ADMIN_PASSWORD=replace-with-a-long-random-password
 
+# Docker inside workflow jobs is off. Turning it on lets jobs of the repositories you
+# allow it for control the privileged Docker sidecar, which probably means root on
+# this server, including the master key, the database and every secret. Set it to 1
+# only if a repository you fully trust needs Docker in its jobs.
+ACT_CI_ALLOW_DIND_JOBS=0
+
 # Optional: pin a specific release digest (defaults to the version in docker-compose.vps.yml)
 # ACT_CI_IMAGE=ghcr.io/oni-giri/act-ci:0.2.1@sha256:dd94abe288c193c776bd80af19c06f4feb2a8085e47f298a52ce380b95cb1a37
 EOF
 chmod 600 .env
 ```
+
+`ACT_CI_ALLOW_DIND_JOBS` defaults to `0` in `docker-compose.vps.yml`. Versions up to 0.2.1 set it to `1`, so check this when you update. If a repository needs Docker in its jobs, set `ACT_CI_ALLOW_DIND_JOBS=1` in `.env`, then turn on **Allow Docker inside workflow jobs** for that repository only. Every other repository keeps it off.
 
 Start the stack:
 
@@ -54,7 +62,7 @@ tailscale serve --bg http://127.0.0.1:8755
 tailscale serve status
 ```
 
-Your browser UI, `/api/v1/*`, and `/mcp` are now reachable at `https://<your-host>.<your-tailnet>.ts.net` only to devices on your tailnet. **Keep `ACT_CI_ADMIN_PASSWORD` set.** Jobs on the server may be able to reach this address too, and without a password Act-CI refuses to open the admin pages through a proxy. With it, browser UI routes require sign-in, while `/api/*` and `/mcp` continue using bearer tokens.
+Your browser UI, `/api/v1/*`, and `/mcp` are now reachable at `https://<your-host>.<your-tailnet>.ts.net` only to devices on your tailnet. **Keep `ACT_CI_ADMIN_PASSWORD` set.** Jobs are blocked from the tailnet by default (see [What jobs can reach on the network](../README.md#what-jobs-can-reach-on-the-network)), but a repository you allow it for, or one allowed to use Docker inside jobs, may reach this address too, and without a password Act-CI refuses to open the admin pages through a proxy. With it, browser UI routes require sign-in, while `/api/*` and `/mcp` continue using bearer tokens.
 
 ### Option B: Caddy (HTTPS reverse proxy)
 

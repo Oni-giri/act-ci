@@ -41,7 +41,8 @@ from act_ci.security import (
     CsrfSigner,
     LoginRateLimiter,
 )
-from act_ci.service import CiService, validate_relative_workspace_path
+from act_ci.branch_secrets import default_branch_only_keys
+from act_ci.service import CiService, validate_job_allowed_networks, validate_relative_workspace_path
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -852,7 +853,11 @@ async def ui_repos_page(
             "cancel_outdated_branches": bool(r.get("cancel_outdated_branches")),
             "default_branch": r.get("default_branch") or "",
             "secret_keys": sec_keys,
+            "default_branch_secret_keys": sorted(
+                default_branch_only_keys(r) & set(sec_keys)
+            ),
             "updated_at": r["updated_at"],
+            "job_allowed_networks": str(r.get("job_allowed_networks") or "").split(),
         }
         repo_items.append(item)
         if edit is not None and r["id"] == edit:
@@ -867,6 +872,7 @@ async def ui_repos_page(
         default_image=cfg.default_runner_image,
         default_timeout=DEFAULT_TIMEOUT_SECONDS,
         allow_dind_jobs=cfg.allow_dind_jobs,
+        server_job_networks=cfg.job_allowed_networks,
         global_credential=svc.get_global_git_credential_status(),
         slot_statuses=request.app.state.worker.slot_statuses(),
         flash=flash,
@@ -917,14 +923,19 @@ async def ui_create_repo(
     queue_priority: str = Form(default="0"),
     cancel_outdated_branches: str | None = Form(default=None),
     default_branch: str = Form(default=""),
+    default_branch_secrets_text: str = Form(default=""),
+    job_allowed_networks: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
+        allowed_networks = validate_job_allowed_networks(job_allowed_networks)
         secrets_dict = _parse_dotenv_secrets(secrets_text)
         svc.clean_queue_limits(max_active_runs, queue_priority)
         svc.clean_branch_rules(default_branch)
+        default_branch_secrets = _parse_dotenv_secrets(default_branch_secrets_text)
+        secrets_dict.update(default_branch_secrets)
         created = svc.create_repo_admin(
             name=name,
             git_url=git_url,
@@ -944,6 +955,10 @@ async def ui_create_repo(
             cancel_outdated_branches=bool(cancel_outdated_branches),
             default_branch=default_branch,
         )
+        if default_branch_secrets:
+            svc.set_default_branch_secret_keys_admin(created["id"], default_branch_secrets)
+        if allowed_networks:
+            svc.set_job_allowed_networks_admin(created["id"], job_allowed_networks)
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
     except ApiError as exc:
         from urllib.parse import quote_plus
@@ -972,14 +987,30 @@ async def ui_update_repo(
     queue_priority: str = Form(default="0"),
     cancel_outdated_branches: str | None = Form(default=None),
     default_branch: str = Form(default=""),
+    default_branch_secrets_text: str = Form(default=""),
+    default_branch_secrets: list[str] = Form(default=[]),
+    default_branch_marks_shown: str | None = Form(default=None),
+    job_allowed_networks: str = Form(default=""),
+    job_networks_shown: str | None = Form(default=None),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
+        if job_networks_shown:
+            validate_job_allowed_networks(job_allowed_networks)
         secrets_updates = _parse_dotenv_secrets(secrets_text)
         svc.clean_queue_limits(max_active_runs, queue_priority)
         svc.clean_branch_rules(default_branch)
+        new_default_branch_secrets = _parse_dotenv_secrets(default_branch_secrets_text)
+        secrets_updates.update(new_default_branch_secrets)
+        existing = svc.db.get_repo_by_id(repo_id)
+        # Without the tick boxes on the form, keep the marks the repository already has.
+        marked = (
+            set(default_branch_secrets)
+            if default_branch_marks_shown
+            else (default_branch_only_keys(existing) if existing else set())
+        )
         svc.update_repo_admin(
             repo_id,
             name=name,
@@ -1002,6 +1033,10 @@ async def ui_update_repo(
             cancel_outdated_branches=bool(cancel_outdated_branches),
             default_branch=default_branch,
         )
+        marked |= set(new_default_branch_secrets)
+        svc.set_default_branch_secret_keys_admin(repo_id, marked)
+        if job_networks_shown:
+            svc.set_job_allowed_networks_admin(repo_id, job_allowed_networks)
         return RedirectResponse(url="/repos?flash=Repository+updated", status_code=303)
     except ApiError as exc:
         from urllib.parse import quote_plus

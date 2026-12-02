@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 import httpx
 
 from act_ci import __version__ as ACT_CI_VERSION
+from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
 from act_ci.cgroup_ctl import (
     MEASUREMENT_SOURCE_CGROUP_V2,
     CgroupCtlClient,
@@ -51,6 +52,7 @@ from act_ci.reuse import (
     read_workflow_texts,
     reuse_cutoff_iso,
 )
+from act_ci.job_network import MAX_NETWORKS, apply_allowed_networks, parse_networks
 from act_ci.metrics import (
     MEASUREMENT_SOURCE_SAMPLED,
     DockerStatsSampler,
@@ -128,6 +130,7 @@ class SlotState:
     unhealthy_reason: str | None = None
     stuck_run_id: str | None = None
     pruning: bool = False
+    remote_refs: str = ""  # the Git server's refs, read just after checkout
 
 
 def parse_act_json_line(line: str) -> dict[str, Any] | None:
@@ -854,6 +857,8 @@ class RunnerWorker:
             credential_type = global_type if (global_value and global_type != "none") else "none"
         secrets_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
         masker = SecretMasker([credential, *secrets_dict.values()])
+        default_branch_only = default_branch_only_keys(repo_row) & secrets_dict.keys()
+        changed = bool(run_row.get("has_overlay") or run_row.get("has_replacement_workflow"))
 
         workspace_dir = slot.workspace_root / f"ws-{run_id}"
         run_tmp_dir = slot.temp_root / f"tmp-{run_id}"
@@ -872,6 +877,8 @@ class RunnerWorker:
         image_watcher: ImageUseWatcher | None = None
 
         try:
+            # Never let this run use the previous run's refs.
+            slot_state.remote_refs = ""
             slot.ensure_dirs()
             if workspace_dir.exists():
                 self._rmtree_force(workspace_dir)
@@ -884,6 +891,22 @@ class RunnerWorker:
             if not await self._cleanup_slot_daemon_containers(slot=slot, ignore_errors=False):
                 raise RuntimeError(
                     "The slot's Docker could not be cleaned, so the run was not started"
+                )
+            # Jobs can reach only the private networks this run is allowed: see job_network.py.
+            allowed_networks = self._job_allowed_networks(repo_row)
+            if await apply_allowed_networks(slot.docker_host, allowed_networks) and (
+                allowed_networks
+            ):
+                self._append_system_step(
+                    run_id,
+                    step_id="network",
+                    step_name="Network",
+                    status="passed",
+                    exit_code=0,
+                    text=(
+                        "Jobs may also reach these private networks: "
+                        f"{', '.join(allowed_networks)}\n"
+                    ),
                 )
 
             # Step 1: Clone & checkout exact commit
@@ -905,6 +928,7 @@ class RunnerWorker:
                 masker=masker,
                 deadline=deadline,
                 slot_state=slot_state,
+                read_remote_refs=bool(default_branch_only) and not changed,
             )
             self.db.set_run_commit_sha(run_id, commit_sha)
             self._append_system_step(
@@ -915,6 +939,25 @@ class RunnerWorker:
                 exit_code=0,
                 text=f"Checked out commit {commit_sha}\n",
             )
+            run_secrets = choose_run_secrets(
+                secrets_dict,
+                default_branch_only,
+                remote_refs=slot_state.remote_refs,
+                commit_sha=commit_sha,
+                changed=changed,
+            )
+            if run_secrets.withheld:
+                self._append_system_step(
+                    run_id,
+                    step_id="secrets",
+                    step_name="Secrets",
+                    status="passed",
+                    exit_code=0,
+                    text=(
+                        "Not giving this run the secrets marked default branch only ("
+                        f"{', '.join(run_secrets.withheld)}), because {run_secrets.reason}.\n"
+                    ),
+                )
 
             if self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()
@@ -965,7 +1008,7 @@ class RunnerWorker:
                     run_id=run_id,
                     repo_row=repo_row,
                     run_row=run_row,
-                    secrets_dict=secrets_dict,
+                    secrets_dict=run_secrets.given,
                     workspace_dir=workspace_dir,
                     run_tmp_dir=run_tmp_dir,
                     workflow_arg=workflow_arg,
@@ -1111,6 +1154,7 @@ class RunnerWorker:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
+            slot_state.remote_refs = ""
             try:
                 if image_watcher is not None:
                     await self._record_image_use(slot, image_watcher.refs)
@@ -1176,6 +1220,16 @@ class RunnerWorker:
                 run_row.get("callback_url"), run_id, final_status
             )
 
+    def _job_allowed_networks(self, repo_row: dict[str, Any]) -> list[str]:
+        """The server's allowed networks plus the repository's own."""
+        return parse_networks(
+            [
+                *self.settings.job_allowed_networks,
+                *str(repo_row.get("job_allowed_networks") or "").split(),
+            ],
+            limit=2 * MAX_NETWORKS,
+        )
+
     def _is_cancelled(
         self, run_id: str, slot_state: SlotState | None = None
     ) -> bool:
@@ -1223,6 +1277,7 @@ class RunnerWorker:
         masker: SecretMasker,
         deadline: float,
         slot_state: SlotState | None = None,
+        read_remote_refs: bool = False,
     ) -> str:
         git_env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -1398,6 +1453,18 @@ class RunnerWorker:
             run_id,
             slot_state,
         )
+        if read_remote_refs and slot_state is not None:
+            # Read after checkout, so a push in between can only make the check stricter. If
+            # this fails, the run just doesn't get the secrets that need it.
+            refs_rc, refs_out = await self._exec_git_allow_fail(
+                [git, "ls-remote", "origin", "HEAD", "refs/heads/*", "refs/tags/*"],
+                workspace_dir,
+                git_env,
+                deadline,
+                run_id,
+                slot_state,
+            )
+            slot_state.remote_refs = refs_out if refs_rc == 0 else ""
         # Wipe credentials from run_tmp_dir immediately after git clone completes!
         for p in run_tmp_dir.iterdir():
             if p.is_file():

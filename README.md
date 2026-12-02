@@ -59,7 +59,8 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_ADMIN_PASSWORD` | unset | **Recommended.** Requires a password to open the admin pages. `/api/*` and `/mcp` still use bearer tokens, and `/healthz` stays open. Without a password, see [Who can open the admin pages](#who-can-open-the-admin-pages). |
 | `ACT_CI_LOGIN_PROXIES` | unset | Only used without a password. Proxies that **check logins themselves**, as a comma-separated list of IP addresses, networks such as `10.0.0.0/24`, or `gateway` for the container's default gateway. **Every request from these addresses can open the admin pages**, so never include an address that jobs can use. If the proxy runs on this computer, make sure jobs can't reach Act-CI through another one there. |
 | `ACT_CI_PUBLISHED_HOST` | `ACT_CI_LISTEN_HOST` (`127.0.0.1`) in Compose / unset on Umbrel | Host address published by Compose. If set to a non-loopback address without `ACT_CI_ADMIN_PASSWORD`, Act-CI refuses to start. |
-| `ACT_CI_ALLOW_DIND_JOBS` | `1` in Compose / `0` when unset | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). Disabled (`0`) when omitted on Umbrel. |
+| `ACT_CI_ALLOW_DIND_JOBS` | `0` in `docker-compose.vps.yml` and when unset / `1` in `docker-compose.yml` and `docker-compose.multi.yml` | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). **Jobs of a repository with it on can probably take over the server**, including the master key, the database and every repository's secrets, because the sidecar is privileged. Only allow it for repositories you fully trust. Disabled (`0`) when omitted on Umbrel. |
+| `ACT_CI_JOB_ALLOWED_NETWORKS` | unset | Private IP addresses or networks that **every** repository's jobs may reach, separated by commas, such as `192.168.1.20, 10.0.5.0/24`. See [What jobs can reach on the network](#what-jobs-can-reach-on-the-network). |
 | `ACT_CI_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
 | `ACT_CI_CONCURRENT_JOBS` | `1` | How many jobs of one run `act` runs at the same time. Each extra job needs its own RAM, so measure first: see [Running a run's jobs in parallel](#running-a-runs-jobs-in-parallel). |
 | `ACT_CI_PRUNE_UNTIL` | `168h` | How long an image can go unused before image cleanup (every 6 hours) deletes it from a slot's Docker. An image counts as used when a run creates a container from it, so an image used at least once a week is never deleted. An image no run has used yet counts from when Act-CI first saw it. Images in use are never deleted. Unused build cache older than this is also deleted. |
@@ -67,6 +68,24 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_CPU_BUDGET` | unset | CPU cores that all running runs may share. |
 | `ACT_CI_DEFAULT_RUN_RAM_MB` | `4096` | RAM limit for a run when nothing else sets one (only with a budget). |
 | `ACT_CI_DEFAULT_RUN_CPUS` | `2` | CPU limit for a run when nothing else sets one (only with a budget). |
+
+### What jobs can reach on the network
+
+Each Docker sidecar in the included Compose files has a firewall for jobs. Jobs can use DNS and the internet, but not:
+
+- private networks: `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`, which includes this server through its Docker networks
+- the tailnet and carrier-grade NAT: `100.64.0.0/10`
+- link-local addresses, including cloud metadata: `169.254.0.0/16` (`169.254.169.254`) and `fe80::/10`
+- IPv6 unique local addresses: `fc00::/7`, including `fd00:ec2::254` and Tailscale's IPv6 addresses
+
+If a workflow needs a private service, such as a package server on your LAN, list its address in the repository's **Private networks jobs may reach** field on the Repos page. Use `ACT_CI_JOB_ALLOWED_NETWORKS` for addresses every repository may reach, such as a private registry mirror. Before each run, Act-CI tells the sidecar which networks that run may reach. If the sidecar doesn't confirm within 20 seconds, the run fails without starting.
+
+Limits:
+
+- Jobs can still reach this server's public IP addresses, like anything else on the internet.
+- Jobs of a repository allowed to use Docker inside workflow jobs can turn the firewall off.
+- If the sidecar can't set up its firewall, it stops, and Compose restarts it. If only IPv6 rules fail, it turns IPv6 off for jobs.
+- If you use your own Compose file, copy the sidecar's start-up script, including the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`. Without it, jobs aren't blocked. The umbrelOS app needs the same change in its own Compose file.
 
 ---
 
@@ -85,9 +104,16 @@ Optional environment variables for standalone Linux / classic Docker deployments
    - **Workflow Secrets:** Optional `KEY=VALUE` lines passed to `act`.
    - **Max Active Runs** and **Queue Priority:** optional, see [Sharing the queue fairly](#sharing-the-queue-fairly).
    - **Cancel Outdated Branch Runs** and **Default Branch:** optional, off by default, see [Cancel outdated branch runs by default](#cancel-outdated-branch-runs-by-default-per-repository).
+   - **Default branch only secrets:** The same, for deploy keys and anything a branch must not read. See [Secrets only for the default branch](#secrets-only-for-the-default-branch).
 3. Click **Add Repository**.
    - Clone credentials and workflow secrets are encrypted at rest with Fernet (`AES-128-CBC` + `HMAC-SHA256`), never returned by any API or UI response, and automatically masked (`***`) in run logs.
 4. Click **Run** next to any repository to queue an immediate run from `HEAD`, or use the **Runs** page to specify a branch, tag, commit SHA, or workflow file.
+
+### Secrets only for the default branch
+
+Every run of a repository gets its secrets, whatever branch it runs. Anyone who can push a branch, or trigger a run with an `operator` token, can read them. For deploy keys and other secrets a branch must not read, put them in **Default branch only secrets**, or tick them under that box when editing the repository.
+
+A run gets these secrets only if the commit it checked out is the latest commit on the repository's default branch. Act-CI asks the Git server (`git ls-remote`) just after checkout; the ref someone asked for doesn't count. Runs of other branches, tags and older commits don't get them, and neither do runs with an overlay or a replacement workflow. The run's log says which secrets it didn't get and why. Other secrets work as before.
 
 ---
 

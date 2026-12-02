@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import uuid
@@ -56,6 +57,8 @@ CREATE TABLE IF NOT EXISTS repos (
     reuse_max_age_hours INTEGER NOT NULL DEFAULT 0,
     encrypted_secrets TEXT NOT NULL DEFAULT '',
     secret_keys_json TEXT NOT NULL DEFAULT '[]',
+    default_branch_secret_keys_json TEXT NOT NULL DEFAULT '[]',
+    job_allowed_networks TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     max_active_runs INTEGER,
@@ -697,6 +700,37 @@ class Database:
                         conn.execute("ROLLBACK;")
                         raise
 
+                # Migration 12: secrets only for the default branch (ACT-32), and the private
+                # networks each repository's jobs may reach (ACT-30).
+                cur12 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 12"
+                ).fetchone()
+                if not cur12:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        repo_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(repos)").fetchall()
+                        }
+                        if "default_branch_secret_keys_json" not in repo_cols:
+                            conn.execute(
+                                "ALTER TABLE repos ADD COLUMN default_branch_secret_keys_json "
+                                "TEXT NOT NULL DEFAULT '[]'"
+                            )
+                        if "job_allowed_networks" not in repo_cols:
+                            conn.execute(
+                                "ALTER TABLE repos ADD COLUMN job_allowed_networks "
+                                "TEXT NOT NULL DEFAULT ''"
+                            )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (12, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
                 # Migration 15: move step logs into run_step_log_chunks (ACT-7)
                 cur15 = conn.execute(
                     "SELECT 1 FROM schema_migrations WHERE version = 15"
@@ -1057,6 +1091,25 @@ class Database:
                 return None
             row = conn.execute("SELECT * FROM repos WHERE id = ?", (repo_id,)).fetchone()
             return dict(row)
+
+    def set_repo_default_branch_secret_keys(self, repo_id: int, keys: list[str]) -> bool:
+        """Store which of a repository's secrets only default branch runs get."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET default_branch_secret_keys_json = ?, updated_at = ? "
+                "WHERE id = ?",
+                (json.dumps(sorted(set(keys))), utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
+
+    def set_repo_job_allowed_networks(self, repo_id: int, networks: list[str]) -> bool:
+        """Store the private networks this repository's jobs may reach, one per line."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET job_allowed_networks = ?, updated_at = ? WHERE id = ?",
+                ("\n".join(networks), utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
 
     # ---- Workflow Resource Limits ----
 
