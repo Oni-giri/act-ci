@@ -2013,9 +2013,10 @@ class RunnerWorker:
         )
         if cache_url is not None:
             cmd.extend(["--env", f"ACTIONS_CACHE_URL={cache_url}"])
-        # Raw sockets could send packets the job firewall doesn't expect (ACT-30).
-        cmd.extend(["--container-cap-drop", "NET_RAW"])
         if not allow_dind:
+            # Raw sockets could send packets the job firewall doesn't expect (ACT-30). Jobs
+            # allowed Docker can turn the firewall off anyway, and may need ping.
+            cmd.extend(["--container-cap-drop", "NET_RAW"])
             # act restricts workflow container options and host folder volumes itself when
             # it has no Docker socket ("auto"); say so explicitly, so nothing can turn it off.
             cmd.extend(["--container-options-policy", "restrict"])

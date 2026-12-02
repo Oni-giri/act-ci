@@ -486,14 +486,15 @@ def test_replaced_by_is_kept_only_for_cancelled_runs(tmp_path: Path, final: str)
 
 
 @pytest.mark.parametrize("allow_dind", [False, True])
-def test_act_drops_net_raw_for_every_job(tmp_path: Path, allow_dind: bool) -> None:
+def test_act_drops_net_raw_unless_docker_is_allowed(tmp_path: Path, allow_dind: bool) -> None:
     app = make_app(tmp_path, FakeGitHub())
     cmd = app.state.worker.build_act_command(
         default_image="img", event_name="push", workflow_arg=None,
         workspace_dir=Path("/tmp/ws"), secret_file=Path("/tmp/s"), allow_dind=allow_dind,
     )
     drops = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--container-cap-drop"]
-    assert drops == ["NET_RAW"]
+    # Jobs allowed Docker can turn the firewall off anyway, and may need ping.
+    assert drops == ([] if allow_dind else ["NET_RAW"])
 
 
 @pytest.mark.parametrize("allow_dind", [False, True])
