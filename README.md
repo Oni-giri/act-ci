@@ -88,7 +88,14 @@ Limits:
 
 - Jobs can still reach this server's public IP addresses, like anything else on the internet.
 - When a run uses the [dependency cache](#dependency-cache), Act-CI also lets its jobs reach the cache's address on its one TCP port (usually the slot's cache proxy). You don't need to add an exception for it. Everything else on that network stays blocked.
-- Jobs of a repository allowed to use Docker inside workflow jobs can turn the firewall off.
+- Jobs of a repository allowed to use Docker inside workflow jobs can turn the firewall off. None of the checks below apply to them.
+- For every other run, Act-CI checks what act will read (after overlay files and a replacement workflow are written) and refuses the run before act starts if it asks for more access:
+  - `options` of a job `container` or a service: only `--shm-size`, `--memory`/`-m`, `--memory-swap`, `--memory-reservation`, `--memory-swappiness`, `--cpus`, `--cpu-shares`/`-c`, `--cpuset-cpus`, `--cpuset-mems`, `--cpu-period`, `--cpu-quota`, `--blkio-weight`, `--pids-limit`, `--ulimit`, `-e`/`--env`, `--user`/`-u`, `--workdir`/`-w`, `--hostname`/`-h`, `--domainname`, `--tmpfs` (not over `/`, `/proc`, `/sys`, `/dev`, `/run` or `/var/run`), `--label`/`-l`, `--entrypoint`, the `--health-*` options, `--stop-signal`, `--stop-timeout`, `--add-host`, `--dns*`, `--expose`, `--platform`, `--init`, `--read-only` and `--no-healthcheck`. Everything else, such as `--privileged`, `--cap-add`, `--network`, `--pid`, `--device`, `--security-opt`, `--userns`, `-v` and `--mount`, is refused.
+  - `volumes` of a job `container` or a service: only named volumes (`name:/path`) and anonymous ones (`/path`). Folders of the Docker host, such as its Docker socket, are refused.
+  - Expressions in `options`, `volumes` or keys, and a `container` or service set by one expression (such as `container: ${{ matrix.container }}`; write `container: {image: ${{ matrix.image }}}` instead).
+  - Reusable workflows from other repositories, which Act-CI can't check. Local ones (`./.github/workflows/...`) are checked.
+  - Flags in the repository's `.actrc` other than `-P`/`--platform` (not `-self-hosted`), `--env`, `--var`, `--input`, `--defaultbranch`, `--container-architecture`, `--matrix`, `--remote-name` and a few output flags such as `-v` and `--json`.
+  - YAML that act could read differently from Act-CI, such as YAML tags (`!!binary`), merge keys (`<<`) and repeated keys.
 - If the sidecar can't set up its firewall, it stops, and Compose restarts it. If only IPv6 rules fail, it turns IPv6 off for jobs.
 - If you use your own Compose file, copy the sidecar's start-up script, including the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`. Without it, jobs aren't blocked. The umbrelOS app needs the same change in its own Compose file.
 

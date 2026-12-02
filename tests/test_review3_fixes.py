@@ -222,3 +222,166 @@ def test_workflow_keys_keep_their_text() -> None:
 
     doc = load_workflow_yaml("on: push\n'1': yes\njobs:\n  a: ~\n  b:\n")
     assert doc == {"on": "push", "1": "yes", "jobs": {"a": None, "b": None}}
+
+
+# ---- 3. Jobs without Docker access can't ask act for it (ACT-31) ----
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "--privileged", "--cap-add SYS_ADMIN", "--cap-add=NET_ADMIN", "--network host",
+        "--net=host", "--pid host", "--ipc=host", "--uts host", "--userns host",
+        "--device /dev/kmsg", "--security-opt seccomp=unconfined", "-v /var/run/docker.sock:/s",
+        "--volume=/:/host", "--mount type=bind,src=/,dst=/h", "--volumes-from x",
+        "--env-file /etc/passwd", "--cgroupns host", "--runtime runc", "-it", "-p 80:80",
+        "--memory 1g --privileged", "-e A=1 -vb", "--tmpfs /proc", "--tmpfs=/sys/fs",
+        "--tmpfs /", "-e ${{ matrix.x }}", "image-name", "--memory", "--init=yes",
+        "'--privileged", "-- --privileged",
+    ],
+)
+def test_dangerous_container_options_are_refused(options: str) -> None:
+    from act_ci.docker_off import container_options_problem
+
+    assert container_options_problem(options) is not None
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "", "--shm-size 2g", "--memory=4g --cpus 2", "-m 1g", "-e FOO=bar --env=BAZ=1",
+        "-eFOO=bar", "--user 1001", "-u root", "--tmpfs /tmp:rw,size=64m", "--tmpfs=/cache",
+        "--init", "--read-only=true", "--health-cmd 'pg_isready -U x' --health-interval 10s",
+        "--hostname db --add-host a.test:1.2.3.4", "--ulimit nofile=1024:2048",
+    ],
+)
+def test_harmless_container_options_are_allowed(options: str) -> None:
+    from act_ci.docker_off import container_options_problem
+
+    assert container_options_problem(options) is None
+
+
+@pytest.mark.parametrize(
+    "volume,ok",
+    [
+        ("/data", True), ("cache:/cache", True), ("my.vol-1:/x:ro", True),
+        ("/var/run/docker.sock:/var/run/docker.sock", False), ("/var/run/dind:/d", False),
+        ("/:/host", False), ("./src:/src", False), ("~/x:/x", False), ("${{ x }}:/x", False),
+        ("relative", False), (["a"], False),
+    ],
+)
+def test_only_named_and_anonymous_volumes_are_allowed(volume, ok: bool) -> None:
+    from act_ci.docker_off import volume_problem
+
+    assert (volume_problem(volume) is None) is ok
+
+
+@pytest.mark.parametrize(
+    "actrc,ok",
+    [
+        ("-P ubuntu-latest=node:16-bullseye\n--container-architecture linux/amd64\n", True),
+        ("# comment\n-v\n--env FOO=bar\n--var X=1\n", True),
+        ("--privileged\n", False),
+        ("--container-options --privileged\n", False),
+        ("--container-cap-add SYS_ADMIN\n", False),
+        ("--bind\n", False),
+        ("-vb\n", False),
+        ("--network host\n", False),
+        ("--userns host\n", False),
+        ("--env-file /etc/passwd\n", False),
+        ("--local-repository a/b@v1=/etc\n", False),
+        ("--insecure-secrets\n", False),
+        ("-P ubuntu-latest=-self-hosted\n", False),
+        ("$FLAGS\n", False),
+        ("-v push\n", False),
+    ],
+)
+def test_actrc_flags_are_checked(tmp_path: Path, actrc: str, ok: bool) -> None:
+    from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
+
+    ws = _ws(tmp_path, {".actrc": actrc})
+    if ok:
+        check_docker_off_workspace(ws, None)
+    else:
+        with pytest.raises(DockerAccessRefused, match=r"\.actrc"):
+            check_docker_off_workspace(ws, None)
+
+
+DOCKER_OFF_BAD = [
+    JOB + "    container:\n      image: x\n      options: --privileged\n",
+    JOB + "    container:\n      image: x\n      volumes: ['/var/run/docker.sock:/var/run/docker.sock']\n",
+    JOB + "    services:\n      s:\n        image: x\n        options: --network host\n",
+    JOB + "    services:\n      s:\n        image: x\n        volumes: [/var/lib/docker:/d]\n",
+    JOB + "    container: ${{ matrix.c }}\n    strategy:\n      matrix:\n        c: [{image: x, options: --privileged}]\n",
+    JOB + "    container:\n      image: x\n      options: ${{ matrix.o }}\n",
+    JOB + "    container:\n      image: x\n      ${{ 'options' }}: --privileged\n",
+    JOB + "    container:\n      image: x\n      !!binary b3B0aW9ucw==: --privileged\n",
+    "jobs:\n  a:\n    uses: someone/else/.github/workflows/x.yml@main\n",
+]
+
+
+@pytest.mark.parametrize("workflow", DOCKER_OFF_BAD)
+def test_docker_off_workflows_asking_for_docker_access_are_refused(tmp_path: Path, workflow: str) -> None:
+    from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
+
+    ws = _ws(tmp_path, _ci(workflow))
+    with pytest.raises(DockerAccessRefused):
+        check_docker_off_workspace(ws, None)
+    with pytest.raises(DockerAccessRefused):
+        check_docker_off_workspace(ws, WF)
+
+
+def test_docker_off_checks_what_act_reads(tmp_path: Path) -> None:
+    from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
+
+    bad = "on: workflow_call\njobs:\n  b:\n    container: {image: x, options: --privileged}\n"
+    ws = _ws(tmp_path, {
+        "ci/build.yml": JOB + "    container:\n      image: node:20\n      options: --shm-size 1g\n",
+        ".github/workflows/ci.yml": "jobs:\n  a:\n    uses: ./.github/workflows/inner.yml@v1\n",
+        ".github/workflows/inner.yml@v1": bad,
+        "other/x.yml": bad,
+    })
+    # A -W file outside .github/workflows is checked, and other files act won't read aren't.
+    check_docker_off_workspace(ws, "ci/build.yml")
+    check_docker_off_workspace(ws, "other/missing.yml")
+    with pytest.raises(DockerAccessRefused):
+        check_docker_off_workspace(ws, "other")
+    # A local reusable workflow is checked under the exact name act reads.
+    with pytest.raises(DockerAccessRefused, match="inner.yml@v1"):
+        check_docker_off_workspace(ws, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_dind", [False, True])
+async def test_docker_off_runs_check_the_replacement_workflow(tmp_path: Path, allow_dind: bool) -> None:
+    repo_dir = tmp_path / "origin"
+    init_local_git_fixture(repo_dir, {".github/workflows/ci.yml": JOB + "    steps: []\n"})
+    stub, out = _stub_act(tmp_path)
+    app = make_app(
+        tmp_path, FakeGitHub(), act_binary=str(stub), enable_worker=True, allow_dind_jobs=allow_dind
+    )
+    app.state.service.create_repo_admin(name="app", git_url=str(repo_dir), allow_dind=allow_dind)
+    svc = app.state.service
+    good = svc.trigger_run(ADMIN, TriggerRunRequest(
+        repo="app", ref="main", replacement_workflow=JOB + "    container: {image: x, options: --shm-size 1g}\n    steps: []\n",
+    ))
+    bad = svc.trigger_run(ADMIN, TriggerRunRequest(
+        repo="app", ref="main", overlay={".github/workflows/ci.yml": JOB + "    container: {image: x, options: --privileged}\n"},
+        cancel_outdated=False,
+    ))
+    await app.state.worker.start()
+    try:
+        good_row = await _wait_finished(app, good.id)
+        bad_row = await _wait_finished(app, bad.id)
+    finally:
+        await app.state.worker.stop()
+    assert good_row["status"] == "passed", good_row
+    calls = out.read_text().splitlines()
+    if allow_dind:
+        assert bad_row["status"] == "passed" and len(calls) == 2
+    else:
+        assert bad_row["status"] == "failed"
+        assert "--privileged" in bad_row["error_message"]
+        assert len(calls) == 1, "act must not start for the refused workflow"
+        logs = svc.get_run_logs(ADMIN, bad.id).raw_log
+        assert "Not running this workflow" in logs

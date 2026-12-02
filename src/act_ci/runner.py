@@ -83,6 +83,7 @@ from act_ci.service import (
 )
 from act_ci.security import SecretBox, SecretMasker
 from act_ci.untrusted import UntrustedCodeRefused, prepare_untrusted_workspace
+from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
 
 logger = logging.getLogger("act_ci.runner")
 
@@ -1208,6 +1209,16 @@ class RunnerWorker:
                 run_tmp_dir=run_tmp_dir,
             )
 
+            if not (self.settings.allow_dind_jobs and repo_row.get("allow_dind")):
+                # Jobs without Docker access mustn't ask act for it (ACT-31): checked after
+                # overlay files and a replacement workflow are written.
+                try:
+                    await asyncio.to_thread(
+                        check_docker_off_workspace, workspace_dir, workflow_arg
+                    )
+                except DockerAccessRefused as exc:
+                    raise _WorkflowRefused(str(exc)) from None
+
             # Reuse a recent identical pass if the repository allows it (raises _ResultReused).
             reuse_args: dict[str, Any] = dict(
                 run_row=run_row,
@@ -1386,6 +1397,23 @@ class RunnerWorker:
                 step_name="Run timed out",
                 status="cancelled",
                 text=f"Run killed after exceeding timeout ({timeout_seconds}s).\n",
+            )
+        except _WorkflowRefused as exc:
+            final_status = "failed"
+            final_exit_code = 1
+            final_error = masker.mask(f"Not running this workflow: {exc}")
+            self._append_system_step(
+                run_id,
+                step_id="workflow-check",
+                step_name="Workflow check",
+                status="failed",
+                exit_code=1,
+                text=masker.mask(
+                    f"Not running this workflow: {exc}\n"
+                    "This repository isn't allowed to use Docker inside workflow jobs, so "
+                    "workflows can't ask for more access. See \"What jobs can reach on the "
+                    "network\" in the README.\n"
+                ),
             )
         except _CloneFailed as exc:
             final_status = "failed"
@@ -2628,6 +2656,10 @@ class _RunCancelled(Exception):
 
 class _RunTimedOut(Exception):
     pass
+
+
+class _WorkflowRefused(Exception):
+    """The workflow asks for Docker access the run doesn't have."""
 
 
 class _CloneFailed(Exception):
