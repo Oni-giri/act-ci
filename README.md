@@ -209,6 +209,8 @@ curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
   "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/cancel"
 ```
 
+**Where time and RAM go.** Each step in the logs has `duration_seconds` (empty while it runs; `act` reports whole seconds). In a run's `resources`, `sampled_peak_ram_bytes` is the most RAM the run's containers used at once, as `docker stats` shows it (without page cache the kernel can free). It's sampled every `ACT_CI_METRICS_SAMPLE_INTERVAL_SECONDS` (default 2), so very short spikes can be missed. When `measurement_source` is `cgroup_v2`, `peak_ram_bytes` is the cgroup's peak, which also counts page cache, so it's usually higher than the RAM the run needs. Single-run details also list `containers`, each with its sampled peak RAM and CPU. The run page shows the same figures.
+
 ---
 
 ## Connecting Coding Agents via MCP

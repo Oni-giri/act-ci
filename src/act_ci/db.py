@@ -156,7 +156,19 @@ CREATE TABLE IF NOT EXISTS run_resources (
     cpu_limit_source TEXT,
     reservation_active INTEGER NOT NULL DEFAULT 0 CHECK (reservation_active IN (0, 1)),
     allow_dind INTEGER NOT NULL DEFAULT 0 CHECK (allow_dind IN (0, 1)),
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    sampled_peak_ram_bytes INTEGER
+);
+
+-- Sampled peak RAM and CPU of each container that ran during a run (Docker's working-set RAM).
+CREATE TABLE IF NOT EXISTS run_container_peaks (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    container_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    image TEXT NOT NULL DEFAULT '',
+    peak_ram_bytes INTEGER NOT NULL DEFAULT 0,
+    peak_cpu_percent REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (run_id, container_id)
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -522,6 +534,43 @@ class Database:
                         "CREATE INDEX IF NOT EXISTS idx_run_resources_reservation "
                         "ON run_resources(reservation_active, slot_id)"
                     )
+
+                # Migration 10: sampled peak RAM kept apart from the cgroup peak, and per container
+                cur10 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 10"
+                ).fetchone()
+                if not cur10:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        rr_cols10 = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(run_resources)").fetchall()
+                        }
+                        if "sampled_peak_ram_bytes" not in rr_cols10:
+                            conn.execute(
+                                "ALTER TABLE run_resources ADD COLUMN sampled_peak_ram_bytes INTEGER"
+                            )
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS run_container_peaks (
+                                run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                                container_id TEXT NOT NULL,
+                                name TEXT NOT NULL DEFAULT '',
+                                image TEXT NOT NULL DEFAULT '',
+                                peak_ram_bytes INTEGER NOT NULL DEFAULT 0,
+                                peak_cpu_percent REAL NOT NULL DEFAULT 0,
+                                PRIMARY KEY (run_id, container_id)
+                            )
+                            """
+                        )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (10, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
             finally:
                 conn.close()
 
@@ -1740,6 +1789,68 @@ class Database:
                 run_ids,
             ).fetchall()
         return {r["run_id"]: dict(r) for r in rows}
+
+    def record_sampled_peaks(
+        self,
+        run_id: str,
+        *,
+        sampled_peak_ram_bytes: int | None,
+        containers: Sequence[dict[str, Any]] = (),
+    ) -> None:
+        """Keep the highest sampled RAM for the run and for each container.
+
+        ``containers`` items have ``container_id``, ``name``, ``image``, ``peak_ram_bytes`` and
+        ``peak_cpu_percent``. The run must already have a ``run_resources`` row.
+        """
+        with self.connection(write=True) as conn:
+            if sampled_peak_ram_bytes is not None:
+                conn.execute(
+                    """
+                    UPDATE run_resources
+                    SET sampled_peak_ram_bytes = MAX(COALESCE(sampled_peak_ram_bytes, 0), ?)
+                    WHERE run_id = ?
+                    """,
+                    (int(sampled_peak_ram_bytes), run_id),
+                )
+            for c in containers:
+                conn.execute(
+                    """
+                    INSERT INTO run_container_peaks (
+                        run_id, container_id, name, image, peak_ram_bytes, peak_cpu_percent
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id, container_id) DO UPDATE SET
+                        name = CASE WHEN excluded.name != '' THEN excluded.name
+                                    ELSE run_container_peaks.name END,
+                        image = CASE WHEN excluded.image != '' THEN excluded.image
+                                     ELSE run_container_peaks.image END,
+                        peak_ram_bytes = MAX(run_container_peaks.peak_ram_bytes,
+                                             excluded.peak_ram_bytes),
+                        peak_cpu_percent = MAX(run_container_peaks.peak_cpu_percent,
+                                               excluded.peak_cpu_percent)
+                    """,
+                    (
+                        run_id,
+                        str(c["container_id"]),
+                        str(c.get("name") or ""),
+                        str(c.get("image") or ""),
+                        max(0, int(c.get("peak_ram_bytes") or 0)),
+                        max(0.0, float(c.get("peak_cpu_percent") or 0.0)),
+                    ),
+                )
+
+    def list_run_container_peaks(self, run_id: str) -> list[dict[str, Any]]:
+        """Containers sampled during a run, highest peak RAM first."""
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT container_id, name, image, peak_ram_bytes, peak_cpu_percent
+                FROM run_container_peaks
+                WHERE run_id = ?
+                ORDER BY peak_ram_bytes DESC, name ASC
+                """,
+                (run_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def upsert_step_log(
         self,

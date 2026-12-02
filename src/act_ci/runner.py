@@ -685,6 +685,20 @@ class RunnerWorker:
                 measurement_source=m.measurement_source,
                 oom_killed=m.oom_killed,
             )
+            self.db.record_sampled_peaks(
+                run_id,
+                sampled_peak_ram_bytes=m.peak_ram_bytes,
+                containers=[
+                    {
+                        "container_id": c.container_id,
+                        "name": c.name,
+                        "image": c.image,
+                        "peak_ram_bytes": c.peak_ram_bytes,
+                        "peak_cpu_percent": c.peak_cpu_percent,
+                    }
+                    for c in m.containers.values()
+                ],
+            )
 
         return DockerStatsSampler(
             target_slot.docker_host,

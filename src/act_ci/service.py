@@ -23,6 +23,7 @@ from act_ci.db import (
 )
 from act_ci.models import (
     ApiError,
+    ContainerPeakView,
     ForbiddenError,
     JobLogGroupView,
     NotFoundError,
@@ -1142,6 +1143,7 @@ class CiService:
                 requested_cpus=resources_row.get("requested_cpus"),
                 ram_limit_source=resources_row.get("ram_limit_source"),
                 cpu_limit_source=resources_row.get("cpu_limit_source"),
+                sampled_peak_ram_bytes=resources_row.get("sampled_peak_ram_bytes"),
             )
 
         return RunPublicView(
@@ -1246,9 +1248,25 @@ class CiService:
             repo_name=row["repo_name"],
             run_id=row["id"],
         )
-        return self._serialize_run(
+        view = self._serialize_run(
             row, principal, masker, resources_row, wait_reason=wait_reason
         )
+        if view.resources is not None:
+            view.resources.containers = self._container_peak_views(row["id"], masker)
+        return view
+
+    def _container_peak_views(
+        self, run_id: str, masker: SecretMasker
+    ) -> list[ContainerPeakView]:
+        return [
+            ContainerPeakView(
+                name=masker.mask(c["name"] or c["container_id"][:12]),
+                image=masker.mask(c["image"] or ""),
+                peak_ram_bytes=int(c["peak_ram_bytes"] or 0),
+                peak_cpu_percent=float(c["peak_cpu_percent"] or 0.0),
+            )
+            for c in self.db.list_run_container_peaks(run_id)
+        ]
 
     def get_run_logs(self, principal: Principal, run_id: str) -> RunLogsResponse:
         self._require_role(
@@ -1304,6 +1322,7 @@ class CiService:
                 exit_code=s["exit_code"],
                 started_at=s["started_at"],
                 finished_at=s["finished_at"],
+                duration_seconds=compute_duration_seconds(s["started_at"], s["finished_at"]),
                 log=masked_log,
             )
             jobs_map[jid].steps.append(step_view)

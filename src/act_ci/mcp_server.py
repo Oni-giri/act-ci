@@ -132,7 +132,7 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         "min_roles": ("operator", "viewer"),
         "definition": {
             "name": "get_run_status",
-            "description": "Get the current status, queue wait_reason, commit SHA, exit code, timestamps, and resource limits/usage (slot, RAM/CPU, OOM status) of a CI run.",
+            "description": "Get the current status, queue wait_reason, commit SHA, exit code, timestamps, and resource limits/usage (slot, RAM/CPU, OOM status, sampled peak RAM per container) of a CI run.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -151,7 +151,7 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         "min_roles": ("operator", "viewer"),
         "definition": {
             "name": "get_run_log",
-            "description": "Get structured job and step logs for a CI run. Viewers can read logs of non-private runs only.",
+            "description": "Get structured job and step logs, with each step's duration_seconds, for a CI run. Viewers can read logs of non-private runs only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
