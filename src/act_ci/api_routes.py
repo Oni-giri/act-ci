@@ -7,10 +7,12 @@ from fastapi import APIRouter, Query, Request, Response
 from act_ci.log_reads import json_response
 from act_ci.models import (
     Principal,
+    QueueStatusView,
     RegisterRepoRequest,
     RepoPublicView,
     RunLogsResponse,
     RunPublicView,
+    SetDrainRequest,
     TriggerRunRequest,
 )
 from act_ci.service import CiService
@@ -119,3 +121,25 @@ async def api_cancel_run(run_id: str, request: Request) -> RunPublicView:
         run_id=run_id,
     )
     return svc.cancel_run(principal, run_id)
+
+
+@api_router.get("/queue", response_model=QueueStatusView)
+async def api_queue_status(request: Request) -> QueueStatusView:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="queue.status",
+    )
+    return svc.queue_status(principal)
+
+
+@api_router.post("/queue/drain", response_model=QueueStatusView)
+async def api_set_drain_mode(payload: SetDrainRequest, request: Request) -> QueueStatusView:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="queue.drain",
+    )
+    return svc.set_drain_mode(principal, payload.draining)

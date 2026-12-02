@@ -1976,3 +1976,20 @@ class Database:
                 conn.execute("VACUUM;")
             finally:
                 conn.close()
+
+    # ---- Queue status (drain mode) ----
+
+    def count_active_and_queued_runs(self) -> dict[str, int]:
+        """Number of running and queued runs."""
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT status, COUNT(*) AS cnt FROM runs
+                WHERE status IN ('running', 'queued')
+                GROUP BY status
+                """
+            ).fetchall()
+        counts = {"running": 0, "queued": 0}
+        for r in rows:
+            counts[str(r["status"])] = int(r["cnt"])
+        return counts

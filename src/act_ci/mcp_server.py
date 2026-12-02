@@ -14,6 +14,7 @@ from act_ci.models import (
     ApiError,
     Principal,
     RegisterRepoRequest,
+    SetDrainRequest,
     TriggerRunRequest,
 )
 from act_ci.service import CiService
@@ -259,6 +260,44 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             },
         },
     },
+    {
+        "name": "get_queue_status",
+        "min_roles": ("operator", "viewer"),
+        "definition": {
+            "name": "get_queue_status",
+            "description": (
+                "Show whether Act-CI is draining, how many runs are active and queued, and "
+                "whether it's safe to restart (draining and no active runs)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "name": "set_drain_mode",
+        "min_roles": ("operator",),
+        "definition": {
+            "name": "set_drain_mode",
+            "description": (
+                "Turn drain mode on or off. While draining, no new runs start, active runs "
+                "finish and queued runs stay queued. A restart also ends drain mode."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "draining": {
+                        "type": "boolean",
+                        "description": "True to stop starting new runs, false to continue the queue.",
+                    }
+                },
+                "required": ["draining"],
+                "additionalProperties": False,
+            },
+        },
+    },
 )
 
 ALL_MCP_TOOL_NAMES: tuple[str, ...] = tuple(t["name"] for t in MCP_TOOLS_SPEC)
@@ -338,6 +377,17 @@ def _dispatch_tool_call(
             raise ApiError(422, "run_id is required", "invalid_request")
         run = svc.cancel_run(principal, run_id)
         return run.model_dump(exclude_none=True)
+
+    if tool_name == "get_queue_status":
+        return svc.queue_status(principal).model_dump()
+
+    if tool_name == "set_drain_mode":
+        try:
+            drain_req = SetDrainRequest(**arguments)
+        except Exception as exc:
+            svc.record_protocol_call(principal, "queue.drain", "invalid_request:schema")
+            raise ApiError(422, f"Invalid set_drain_mode arguments: {exc}", "invalid_request") from exc
+        return svc.set_drain_mode(principal, drain_req.draining).model_dump()
 
     svc.record_protocol_call(principal, f"mcp.tools.unknown:{tool_name}", "not_found")
     raise ApiError(404, f"Unknown MCP tool '{tool_name}'", "not_found")

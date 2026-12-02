@@ -10,12 +10,47 @@
       {{ icon_search(15) }}Search or jump to page…<kbd class="om-kbd" style="margin-left:auto">⌘K</kbd>
     </button>
     <button type="button" class="om-btn om-btn-g" onclick="window.__omOpenModal('om-clear-logs-modal')">Clear old logs</button>
+    {% if not queue_status.draining %}
+    <form method="post" action="/queue/drain" style="margin:0" title="Stop starting new runs so Act-CI can restart without failing any">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="draining" value="1">
+      <button type="submit" class="om-btn om-btn-g">Drain</button>
+    </form>
+    {% endif %}
     {% if repos %}
       <button type="button" class="om-btn om-btn-p" onclick="window.__omOpenModal('om-trigger-modal')">Run workflow</button>
     {% else %}
       <a href="/repos" class="om-btn om-btn-p">Add repository</a>
     {% endif %}
   </header>
+
+  {% if queue_status.draining %}
+  <section class="om-card" aria-label="Drain mode">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Draining</h2>
+      {% if queue_status.safe_to_restart %}
+        <span class="om-st om-st-ok">Safe to restart</span>
+      {% else %}
+        <span class="om-st om-st-prog">{{ queue_status.active_runs }} active {{ 'run' if queue_status.active_runs == 1 else 'runs' }}</span>
+      {% endif %}
+    </div>
+    <div class="om-card-b" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <p style="margin:0;color:var(--ink-2);flex:1;min-width:240px">
+        {% if queue_status.safe_to_restart %}
+          No runs are active, so you can restart Act-CI now without failing any.
+        {% else %}
+          No new runs start. Wait for active runs to finish before you restart; reload this page to check again.
+        {% endif %}
+        {{ queue_status.queued_runs }} queued {{ 'run waits' if queue_status.queued_runs == 1 else 'runs wait' }} and will start after the restart, or when you stop draining.
+      </p>
+      <form method="post" action="/queue/drain" style="margin:0">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="draining" value="0">
+        <button type="submit" class="om-btn om-btn-g">Stop draining</button>
+      </form>
+    </div>
+  </section>
+  {% endif %}
 
   <section class="om-card" aria-label="Runs list" style="overflow:hidden">
     <div class="om-tabs" role="tablist" aria-label="Filter runs by status">

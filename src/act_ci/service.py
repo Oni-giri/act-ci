@@ -27,6 +27,7 @@ from act_ci.models import (
     JobLogGroupView,
     NotFoundError,
     Principal,
+    QueueStatusView,
     RegisterRepoRequest,
     RepoPublicView,
     RunLogsResponse,
@@ -37,6 +38,7 @@ from act_ci.models import (
     UnauthorizedError,
     ValidationApiError,
 )
+from act_ci.queue_policy import DRAIN_WAIT_REASON, QueueControl
 from act_ci.security import (
     SecretBox,
     SecretMasker,
@@ -161,6 +163,17 @@ def validate_callback_url(
     return cleaned
 
 
+class _SameReasonForEveryRun(dict):  # type: ignore[type-arg]
+    """Wait reasons when every queued run waits for the same thing."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__()
+        self.reason = reason
+
+    def get(self, key: Any, default: Any = None) -> str:  # type: ignore[override]
+        return self.reason
+
+
 class CiService:
     """Single source of truth for RBAC, audit logging, repos, tokens, and runs."""
 
@@ -174,6 +187,8 @@ class CiService:
         on_run_cancelled_immediately: Callable[[str | None, str, str], None] | None = None,
         get_healthy_slots: Callable[[], list[str]] | None = None,
         get_live_available_ram_mb: Callable[[], int | None] | None = None,
+        queue_control: QueueControl | None = None,
+        get_busy_slot_count: Callable[[], int] | None = None,
     ) -> None:
         self.db = db
         self.secret_box = secret_box
@@ -183,6 +198,8 @@ class CiService:
         self.on_run_cancelled_immediately = on_run_cancelled_immediately
         self.get_healthy_slots = get_healthy_slots
         self.get_live_available_ram_mb = get_live_available_ram_mb
+        self.queue_control = queue_control or QueueControl()
+        self.get_busy_slot_count = get_busy_slot_count
 
     # ---- Authentication & Audit ----
 
@@ -870,6 +887,8 @@ class CiService:
             else None
         )
         redact_private = principal is not None and principal.role not in ("admin", "operator")
+        if self.queue_control.draining:
+            return self._drain_wait_reasons()
         return self.db.explain_queued_runs(
             healthy_slots=healthy_slots,
             ram_budget_mb=self.settings.ram_budget_mb,
@@ -881,6 +900,43 @@ class CiService:
             allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
             redact_private_blockers=redact_private,
         )
+
+    @staticmethod
+    def _drain_wait_reasons() -> dict[str, str]:
+        # Every queued run waits for the same reason; only queued runs show a reason.
+        return _SameReasonForEveryRun(DRAIN_WAIT_REASON)
+
+    # ---- Drain mode ----
+
+    def queue_status(self, principal: Principal) -> QueueStatusView:
+        self._require_role(
+            principal, ("admin", "operator", "viewer"), action="queue.status"
+        )
+        view = self.current_queue_status()
+        self._audit(principal, "queue.status", "ok")
+        return view
+
+    def current_queue_status(self) -> QueueStatusView:
+        drain = self.queue_control.snapshot()
+        counts = self.db.count_active_and_queued_runs()
+        busy_slots = self.get_busy_slot_count() if self.get_busy_slot_count else 0
+        active = max(counts["running"], busy_slots)
+        return QueueStatusView(
+            draining=drain["draining"],
+            drain_started_at=drain["since"],
+            active_runs=active,
+            queued_runs=counts["queued"],
+            safe_to_restart=bool(drain["draining"] and active == 0),
+        )
+
+    def set_drain_mode(self, principal: Principal, draining: bool) -> QueueStatusView:
+        action = "queue.drain_on" if draining else "queue.drain_off"
+        self._require_role(principal, ("admin", "operator"), action=action)
+        changed = self.queue_control.set_draining(draining, by=principal.token_name)
+        if changed and not draining and self.on_run_enqueued:
+            self.on_run_enqueued()
+        self._audit(principal, action, "ok" if changed else "noop:unchanged")
+        return self.current_queue_status()
 
     def trigger_run(
         self,

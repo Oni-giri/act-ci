@@ -198,3 +198,23 @@ class RunLogsResponse(BaseModel):
     private: bool
     jobs: list[JobLogGroupView]
     raw_log: str
+
+
+class SetDrainRequest(BaseModel):
+    draining: bool = Field(
+        ...,
+        description=(
+            "True stops new runs from starting while active runs finish; queued runs stay "
+            "queued. False lets the queue continue."
+        ),
+    )
+
+
+class QueueStatusView(BaseModel):
+    draining: bool
+    drain_started_at: str | None = None
+    active_runs: int
+    queued_runs: int
+    safe_to_restart: bool = Field(
+        description="True while draining once no run is active, so a restart fails no run."
+    )

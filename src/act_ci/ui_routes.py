@@ -613,6 +613,7 @@ def ui_runs_list(  # sync on purpose: FastAPI runs it in a worker thread, off th
         attention_has_failed=attention_has_failed,
         step_summaries=step_summaries,
         log_retention=svc.log_retention_summary_admin(),
+        queue_status=svc.current_queue_status(),
         flash=flash,
     )
 
@@ -694,6 +695,25 @@ async def ui_clear_old_logs(
         )
     else:
         msg = f"No logs older than {days} days to clear"
+    return RedirectResponse(url=f"/runs?flash={quote_plus(msg)}", status_code=303)
+
+
+@ui_router.post("/queue/drain")
+async def ui_set_drain_mode(
+    request: Request,
+    csrf_token: str = Form(default=""),
+    draining: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    on = draining == "1"
+    svc.set_drain_mode(ADMIN_PRINCIPAL, on)
+    msg = (
+        "Drain mode on: no new runs start, active runs finish"
+        if on
+        else "Drain mode off: queued runs start again"
+    )
     return RedirectResponse(url=f"/runs?flash={quote_plus(msg)}", status_code=303)
 
 

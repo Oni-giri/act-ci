@@ -45,6 +45,7 @@ from act_ci.metrics import (
     DockerStatsSampler,
     SampledRunMetrics,
 )
+from act_ci.queue_policy import QueueControl
 from act_ci.service import (
     compute_duration_seconds,
     is_disallowed_callback_ip,
@@ -236,6 +237,8 @@ class RunnerWorker:
         self._callback_tasks: set[asyncio.Task[None]] = set()
         self._inflight_callback_runs: set[str] = set()
         self._callback_semaphore = asyncio.Semaphore(5)
+        # Set by create_app; while it says "draining", no new runs start.
+        self.queue_control: QueueControl | None = None
 
     @property
     def slot(self) -> Slot:
@@ -250,6 +253,25 @@ class RunnerWorker:
             for st in self.slots
             if st.healthy and st.task is None and st.active_run_id is None and not st.pruning
         ]
+
+    def busy_slot_count(self) -> int:
+        """Slots still running or cleaning up after a run."""
+        return sum(1 for st in self.slots if st.task is not None or st.active_run_id is not None)
+
+    def _claim_next(self, avail_ids: list[str]) -> dict[str, Any] | None:
+        """Claim the next run for a free slot, unless drain mode is on."""
+        if self.queue_control is not None and self.queue_control.draining:
+            return None
+        return self.db.claim_next_run(
+            healthy_slots=avail_ids,
+            ram_budget_mb=self.settings.ram_budget_mb,
+            cpu_budget=self.settings.cpu_budget,
+            default_run_ram_mb=self.settings.default_run_ram_mb,
+            default_run_cpus=self.settings.default_run_cpus,
+            max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
+            live_available_ram_mb=self.get_live_available_ram_mb(),
+            allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
+        )
 
     def get_live_available_ram_mb(self) -> int | None:
         if not self.settings.budgets_enabled or not self.settings.check_live_host_ram:
@@ -483,17 +505,7 @@ class RunnerWorker:
                     avail_ids = self.available_healthy_slot_ids()
                     if not avail_ids:
                         break
-                    live_ram = self.get_live_available_ram_mb()
-                    run_row = self.db.claim_next_run(
-                        healthy_slots=avail_ids,
-                        ram_budget_mb=self.settings.ram_budget_mb,
-                        cpu_budget=self.settings.cpu_budget,
-                        default_run_ram_mb=self.settings.default_run_ram_mb,
-                        default_run_cpus=self.settings.default_run_cpus,
-                        max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
-                        live_available_ram_mb=live_ram,
-                        allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
-                    )
+                    run_row = self._claim_next(avail_ids)
                     if run_row is None:
                         break
                     slot_id = str(run_row.get("assigned_slot") or "")

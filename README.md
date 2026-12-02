@@ -209,6 +209,27 @@ curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
   "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/cancel"
 ```
 
+### Drain before a restart
+
+Restarting Act-CI fails every active run. To update without failing any, turn on **drain mode** first: no new runs start, active runs finish, and queued runs stay queued.
+
+- **UI:** click **Drain** on the Runs page. The page shows how many runs are still active, then **Safe to restart**.
+- **API:** `POST /api/v1/queue/drain` with `{"draining": true}` (operator tokens), and `GET /api/v1/queue` to see `active_runs`, `queued_runs` and `safe_to_restart` (any token).
+- **MCP:** `set_drain_mode` and `get_queue_status`.
+- **Signal:** `SIGUSR1` turns drain mode on and `SIGUSR2` turns it off, for example `docker compose kill -s SIGUSR1 web`.
+
+```bash
+curl -sS -X POST "$ACT_CI_URL/api/v1/queue/drain" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"draining": true}'
+
+# Wait until "safe_to_restart" is true, then restart or update Act-CI
+curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" "$ACT_CI_URL/api/v1/queue"
+```
+
+While draining, queued runs show the `wait_reason` "Act-CI is draining". Drain mode is **not kept across a restart**: after the restart, queued runs start as normal, so a forgotten drain can't leave the queue stopped. Turning drain mode off also lets the queue continue.
+
 ---
 
 ## Connecting Coding Agents via MCP
@@ -222,6 +243,8 @@ Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer toke
 - `get_run_log` *(viewer: non-private runs only; operator: all runs)*
 - `trigger_run` *(operator)*
 - `cancel_run` *(operator)*
+- `get_queue_status` *(viewer, operator)*
+- `set_drain_mode` *(operator)*
 
 ### Example MCP Client Configuration
 
