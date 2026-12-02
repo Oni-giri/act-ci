@@ -79,6 +79,7 @@ Optional environment variables for standalone Linux / classic Docker deployments
    - **Per-Run Timeout:** Maximum run wall-clock duration in seconds before overdue containers are terminated (`timed_out`).
    - **Workflow Secrets:** Optional `KEY=VALUE` lines passed to `act`.
    - **Max Active Runs** and **Queue Priority:** optional, see [Sharing the queue fairly](#sharing-the-queue-fairly).
+   - **Cancel Outdated Branch Runs** and **Default Branch:** optional, off by default, see [Cancel outdated branch runs by default](#cancel-outdated-branch-runs-by-default-per-repository).
 3. Click **Add Repository**.
    - Clone credentials and workflow secrets are encrypted at rest with Fernet (`AES-128-CBC` + `HMAC-SHA256`), never returned by any API or UI response, and automatically masked (`***`) in run logs.
 4. Click **Run** next to any repository to queue an immediate run from `HEAD`, or use the **Runs** page to specify a branch, tag, commit SHA, or workflow file.
@@ -209,6 +210,17 @@ curl -sS -X POST "$ACT_CI_URL/api/v1/runs" \
 Replaced runs end with status `cancelled`, record `replaced_by_run_id` and `error_message: "Replaced by run_..."`, and still deliver their `callback_url` notification. Both `group` and `cancel_outdated` are also supported by the MCP `trigger_run` tool.
 
 > **Do not use `cancel_outdated` for deployments or release workflows.** Cancelling a running job stops its containers immediately and does **not** roll back side effects it already performed.
+
+### Cancel outdated branch runs by default (per repository)
+
+Turn on **Cancel outdated branch runs** for a repository on the Repos page (off by default). Then, without the request asking:
+
+- A run on a branch gets the branch name as its `group`, and replaces older queued or running runs of the **same branch, workflow and event**. Runs of other workflows, branches and repositories are left alone.
+- An identical request (same repository, ref, workflow, event, group, `private`, `callback_url` and limits, with no overlay or replacement workflow) **merges** into the run already waiting in the queue: the response is that run, with `"merged_into_existing": true`. Queued runs fetch the branch when they start, so they test the newest commit either way.
+- Runs on `HEAD`, `main`, `master`, the repository's **Default branch** setting, tags and commit SHAs are **never cancelled**, because they may deploy. Act-CI can't tell a tag from a branch by its name alone, so it treats `refs/tags/...`, `refs/pull/...`, names that look like versions (`v1.2`, `2.0.1`) and hex commit SHAs as "not a branch". Write a branch as `refs/heads/NAME` to make it clear.
+- A request with its own `group` cancels older runs in that group, except runs on the refs above.
+
+A request can still choose: send `"cancel_outdated": false` or `"group": ""` to turn all of this off for one run, its own `group`, or `"cancel_outdated": true` to cancel as before. `GET /api/v1/repos` and the MCP `list_repos` tool show `cancel_outdated_branches` and `default_branch` for each repository.
 
 ### Poll status, fetch logs, or cancel
 

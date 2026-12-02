@@ -212,15 +212,19 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     },
                     "group": {
                         "type": "string",
-                        "description": "Optional per-repository concurrency group name (e.g. 'pr-42').",
+                        "description": (
+                            "Optional per-repository concurrency group name (e.g. 'pr-42'). If the "
+                            "repository cancels outdated branch runs, it defaults to the branch name; "
+                            "an empty string turns that off for this run."
+                        ),
                     },
                     "cancel_outdated": {
                         "type": "boolean",
-                        "default": False,
                         "description": (
                             "When true (requires group), cancels older queued or running runs in the same "
                             "repository and group. Not for deployments: cancelling does not undo side effects "
-                            "already performed."
+                            "already performed. Defaults to false, or to true on branches of repositories "
+                            "that cancel outdated branch runs; false turns that off for this run."
                         ),
                     },
                     "ram_mb": {

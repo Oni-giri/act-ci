@@ -646,15 +646,19 @@ async def ui_trigger_run(
             parsed_cpus = float(cpus.strip())
         except ValueError as exc:
             raise ValidationApiError("cpus must be a number") from exc
+    optional: dict[str, Any] = {}
+    if group.strip():
+        # Leave it unset when blank, so the repository's default group still applies.
+        optional["group"] = group.strip()
     req = TriggerRunRequest(
         repo=repo.strip(),
         ref=ref.strip() or "HEAD",
         workflow=workflow.strip() or None,
         event=event.strip() or None,
         private=bool(private),
-        group=group.strip() or None,
         ram_mb=parsed_ram,
         cpus=parsed_cpus,
+        **optional,
     )
     run = svc.trigger_run(ADMIN_PRINCIPAL, req)
     return RedirectResponse(url=f"/runs/{run.id}", status_code=303)
@@ -799,6 +803,8 @@ async def ui_repos_page(
             "allow_dind": bool(cfg.allow_dind_jobs and r.get("allow_dind")),
             "max_active_runs": r.get("max_active_runs"),
             "queue_priority": int(r.get("queue_priority") or 0),
+            "cancel_outdated_branches": bool(r.get("cancel_outdated_branches")),
+            "default_branch": r.get("default_branch") or "",
             "secret_keys": sec_keys,
             "updated_at": r["updated_at"],
         }
@@ -861,6 +867,8 @@ async def ui_create_repo(
     secrets_text: str = Form(default=""),
     max_active_runs: str = Form(default=""),
     queue_priority: str = Form(default="0"),
+    cancel_outdated_branches: str | None = Form(default=None),
+    default_branch: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
@@ -868,6 +876,7 @@ async def ui_create_repo(
     try:
         secrets_dict = _parse_dotenv_secrets(secrets_text)
         svc.clean_queue_limits(max_active_runs, queue_priority)
+        svc.clean_branch_rules(default_branch)
         created = svc.create_repo_admin(
             name=name,
             git_url=git_url,
@@ -880,6 +889,11 @@ async def ui_create_repo(
         )
         svc.set_repo_queue_limits_admin(
             created["id"], max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
+        svc.set_repo_branch_rules_admin(
+            created["id"],
+            cancel_outdated_branches=bool(cancel_outdated_branches),
+            default_branch=default_branch,
         )
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
     except ApiError as exc:
@@ -906,6 +920,8 @@ async def ui_update_repo(
     clear_secrets: str | None = Form(default=None),
     max_active_runs: str = Form(default=""),
     queue_priority: str = Form(default="0"),
+    cancel_outdated_branches: str | None = Form(default=None),
+    default_branch: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
@@ -913,6 +929,7 @@ async def ui_update_repo(
     try:
         secrets_updates = _parse_dotenv_secrets(secrets_text)
         svc.clean_queue_limits(max_active_runs, queue_priority)
+        svc.clean_branch_rules(default_branch)
         svc.update_repo_admin(
             repo_id,
             name=name,
@@ -928,6 +945,11 @@ async def ui_update_repo(
         )
         svc.set_repo_queue_limits_admin(
             repo_id, max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
+        svc.set_repo_branch_rules_admin(
+            repo_id,
+            cancel_outdated_branches=bool(cancel_outdated_branches),
+            default_branch=default_branch,
         )
         return RedirectResponse(url="/repos?flash=Repository+updated", status_code=303)
     except ApiError as exc:

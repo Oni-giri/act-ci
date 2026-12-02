@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from act_ci.app import create_app
 from act_ci.config import load_settings
-from act_ci.db import Database
+from act_ci.db import MIGRATION_8_COLUMNS, Database
 from act_ci.models import Principal, TriggerRunRequest, ValidationApiError
 from act_ci.queue_policy import PRIORITY_STEP_SECONDS
 from act_ci.ui_routes import ADMIN_PRINCIPAL
@@ -397,13 +397,7 @@ def test_migration8_adds_queue_columns_to_existing_database(tmp_path: Path) -> N
         encrypted_payload="", callback_url=None, triggered_by="admin-ui",
     )
     conn = sqlite3.connect(str(path))
-    for table, column in (
-        ("runs", "token_id"),
-        ("tokens", "max_active_runs"),
-        ("tokens", "queue_priority"),
-        ("repos", "max_active_runs"),
-        ("repos", "queue_priority"),
-    ):
+    for table, column, _ in MIGRATION_8_COLUMNS:
         conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
     conn.execute("DELETE FROM schema_migrations WHERE version >= 8")
     conn.commit()
@@ -412,6 +406,7 @@ def test_migration8_adds_queue_columns_to_existing_database(tmp_path: Path) -> N
     upgraded = Database(path)
     repo = upgraded.get_repo_by_name("legacy")
     assert repo["max_active_runs"] is None and repo["queue_priority"] == 0
+    assert repo["cancel_outdated_branches"] == 0 and repo["default_branch"] == ""
     assert upgraded.get_run(run["id"])["token_id"] is None
     claimed = upgraded.claim_next_queued_run()
     assert claimed is not None and claimed["id"] == run["id"]

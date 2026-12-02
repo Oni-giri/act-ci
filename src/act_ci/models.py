@@ -72,7 +72,8 @@ class TriggerRunRequest(BaseModel):
         description=(
             "When true (requires group), cancels older queued or running runs in the same "
             "repository and group. Do not use for deployments: cancelling does not undo work "
-            "already performed."
+            "already performed. Send false to turn off the repository's 'cancel outdated "
+            "branch runs' setting for this run."
         ),
     )
     ram_mb: int | None = Field(
@@ -130,6 +131,17 @@ class RepoPublicView(BaseModel):
     queue_priority: int = Field(
         default=0, description="Added to the token's priority; each point is 10 minutes of waiting."
     )
+    cancel_outdated_branches: bool = Field(
+        default=False,
+        description=(
+            "A newer run on a branch replaces older queued or running runs of the same "
+            "workflow on that branch, and identical queued runs are merged. Never for HEAD, "
+            "main, master, default_branch, tags or commit SHAs."
+        ),
+    )
+    default_branch: str | None = Field(
+        default=None, description="Default branch protected from cancelling (main and master always are)."
+    )
     created_at: str
     updated_at: str
 
@@ -175,6 +187,10 @@ class RunPublicView(BaseModel):
     group: str | None = None
     replaced_by_run_id: str | None = None
     resources: RunResourceMetricsView | None = None
+    merged_into_existing: bool | None = Field(
+        default=None,
+        description="Set on a trigger response when an identical queued run was returned instead of a new one.",
+    )
 
 
 class StepLogView(BaseModel):

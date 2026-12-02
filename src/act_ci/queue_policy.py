@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from collections import Counter
 from datetime import datetime, timezone
@@ -18,6 +19,12 @@ MAX_ACTIVE_RUNS_LIMIT = 1000
 DRAIN_WAIT_REASON = (
     "Act-CI is draining: new runs start after a restart or when drain mode is turned off"
 )
+
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+# Bare names that may be version tags (v1, 1.2.3, v2.0.0-rc1) are treated as tags.
+_VERSION_TAG_RE = re.compile(r"^[vV]?[0-9]")
+_BRANCH_NAME_RE = re.compile(r"^[^\x00-\x20\x7f~^:?*\[\\]{1,255}$")
+DEFAULT_BRANCH_FALLBACKS = ("main", "master")
 
 
 class QueueControl:
@@ -116,3 +123,43 @@ class ActiveRunLimits:
         ):
             return f"Waiting for this token's limit of {int(token_limit)} active runs"
         return None
+
+
+def normalize_default_branch(value: str | None) -> str:
+    cleaned = (value or "").strip()
+    if cleaned.startswith("refs/heads/"):
+        cleaned = cleaned[len("refs/heads/") :]
+    return cleaned
+
+
+def is_valid_branch_name(value: str) -> bool:
+    return bool(_BRANCH_NAME_RE.match(value)) and not value.startswith("-")
+
+
+def outdated_branch_name(ref: str | None, default_branch: str | None) -> str | None:
+    """The branch name if ``ref`` is a branch whose older runs may be cancelled.
+
+    Returns None for HEAD, main, master, the repository's default branch, tags, commit SHAs
+    and anything that may be one of these, because those runs may deploy. When in doubt, it
+    says "not a branch".
+    """
+    if not ref:
+        return None
+    cleaned = ref.strip()
+    if cleaned.startswith("refs/heads/"):
+        name = cleaned[len("refs/heads/") :]
+    elif cleaned.startswith("refs/") or cleaned.startswith("origin/"):
+        return None
+    else:
+        name = cleaned
+        if _SHA_RE.match(name) or _VERSION_TAG_RE.match(name):
+            return None
+    if not name or name == "HEAD" or not is_valid_branch_name(name):
+        return None
+    protected = set(DEFAULT_BRANCH_FALLBACKS)
+    default = normalize_default_branch(default_branch)
+    if default:
+        protected.add(default)
+    if name in protected:
+        return None
+    return name
