@@ -8,7 +8,9 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
+
+from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
 
 VALID_ROLES = ("operator", "viewer")
 VALID_CREDENTIAL_TYPES = ("global", "none", "token", "deploy_key")
@@ -55,7 +57,11 @@ CREATE TABLE IF NOT EXISTS repos (
     encrypted_secrets TEXT NOT NULL DEFAULT '',
     secret_keys_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    max_active_runs INTEGER,
+    queue_priority INTEGER NOT NULL DEFAULT 0,
+    cancel_outdated_branches INTEGER NOT NULL DEFAULT 0 CHECK (cancel_outdated_branches IN (0, 1)),
+    default_branch TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS global_settings (
@@ -74,7 +80,9 @@ CREATE TABLE IF NOT EXISTS tokens (
     token_prefix TEXT NOT NULL,
     created_at TEXT NOT NULL,
     last_used_at TEXT,
-    revoked_at TEXT
+    revoked_at TEXT,
+    max_active_runs INTEGER,
+    queue_priority INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -104,7 +112,8 @@ CREATE TABLE IF NOT EXISTS runs (
     skip_reuse INTEGER NOT NULL DEFAULT 0 CHECK (skip_reuse IN (0, 1)),
     created_at TEXT NOT NULL,
     started_at TEXT,
-    finished_at TEXT
+    finished_at TEXT,
+    token_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
@@ -229,6 +238,30 @@ BEGIN
     SELECT RAISE(ABORT, 'audit_logs is append-only: DELETE is forbidden');
 END;
 """
+
+
+# Columns the scheduler reads for limits and priorities (repos AS rp, tokens AS tk).
+QUEUE_RULE_COLUMNS_SQL = """
+                       rp.max_active_runs AS repo_max_active_runs,
+                       rp.queue_priority AS repo_priority,
+                       tk.max_active_runs AS token_max_active_runs,
+                       tk.queue_priority AS token_priority
+"""
+
+# (table, column, definition) added by migration 8.
+MIGRATION_8_COLUMNS = (
+    ("runs", "token_id", "INTEGER"),
+    ("tokens", "max_active_runs", "INTEGER"),
+    ("tokens", "queue_priority", "INTEGER NOT NULL DEFAULT 0"),
+    ("repos", "max_active_runs", "INTEGER"),
+    ("repos", "queue_priority", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        "repos",
+        "cancel_outdated_branches",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (cancel_outdated_branches IN (0, 1))",
+    ),
+    ("repos", "default_branch", "TEXT NOT NULL DEFAULT ''"),
+)
 
 
 class Database:
@@ -565,6 +598,32 @@ class Database:
                         "CREATE INDEX IF NOT EXISTS idx_run_resources_reservation "
                         "ON run_resources(reservation_active, slot_id)"
                     )
+
+                # Migration 8: fair queue (active run limits, priorities, the token of each run)
+                # and cancelling outdated branch runs by default
+                cur8 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 8"
+                ).fetchone()
+                if not cur8:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        for table, column, definition in MIGRATION_8_COLUMNS:
+                            cols = {
+                                r["name"]
+                                for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
+                            }
+                            if column not in cols:
+                                conn.execute(
+                                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                                )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
 
                 self._migrate_run_options(conn, now)
 
@@ -1132,20 +1191,46 @@ class Database:
         allow_dind: bool = False,
         job_filter: str | None = None,
         skip_reuse: bool = False,
+        token_id: int | None = None,
+        may_cancel: Callable[[dict[str, Any]], bool] | None = None,
+        merge_identical: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Queue a new run and optionally cancel older runs in the same (repo, group) atomically."""
+        """Queue a new run and optionally cancel older runs in the same (repo, group) atomically.
+
+        ``may_cancel`` limits which older runs in the group are cancelled. With
+        ``merge_identical``, an identical queued run is returned instead of a new one; its
+        row then has ``merged_into_existing`` set.
+        """
         run_id = f"run_{uuid.uuid4().hex[:16]}"
         now = utc_now_iso()
         replaced_rows: list[dict[str, Any]] = []
         with self.connection(write=True) as conn:
+            if merge_identical and not has_overlay and not has_replacement_workflow:
+                twin = self._find_identical_queued_run(
+                    conn,
+                    repo_id=repo_id,
+                    requested_ref=requested_ref,
+                    workflow_path=workflow_path,
+                    event_name=event_name,
+                    is_private=is_private,
+                    callback_url=callback_url,
+                    run_group=run_group,
+                    requested_ram_mb=requested_ram_mb,
+                    requested_cpus=requested_cpus,
+                    allow_dind=allow_dind,
+                    job_filter=job_filter,
+                    skip_reuse=skip_reuse,
+                )
+                if twin is not None:
+                    return {**twin, "merged_into_existing": True}, []
             conn.execute(
                 """
                 INSERT INTO runs (
                     id, repo_id, repo_name, requested_ref, workflow_path, event_name,
                     is_private, has_overlay, has_replacement_workflow, encrypted_payload,
                     callback_url, status, triggered_by, run_group, job_filter, skip_reuse,
-                    created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+                    created_at, token_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -1164,6 +1249,7 @@ class Database:
                     job_filter,
                     1 if skip_reuse else 0,
                     now,
+                    token_id,
                 ),
             )
             if (
@@ -1194,7 +1280,7 @@ class Database:
             if cancel_outdated and run_group:
                 older = conn.execute(
                     """
-                    SELECT id, status FROM runs
+                    SELECT * FROM runs
                     WHERE repo_id = ?
                       AND run_group = ?
                       AND id != ?
@@ -1205,6 +1291,8 @@ class Database:
                 ).fetchall()
                 replacement_msg = f"Replaced by {run_id}"
                 for old in older:
+                    if may_cancel is not None and not may_cancel(dict(old)):
+                        continue
                     old_id = old["id"]
                     if old["status"] == "queued":
                         conn.execute(
@@ -1358,21 +1446,31 @@ class Database:
             free_cpu = (float(cpu_budget) - used_cpu) if budgets_enabled else None
 
             queued_rows = conn.execute(
-                """
+                f"""
                 SELECT r.*,
                        rr.requested_ram_mb AS rr_ram_mb,
                        rr.requested_cpus AS rr_cpus,
                        rr.ram_limit_source AS rr_ram_source,
                        rr.cpu_limit_source AS rr_cpu_source,
                        rr.allow_dind AS rr_allow_dind,
-                       rp.allow_dind AS repo_allow_dind
+                       rp.allow_dind AS repo_allow_dind,
+                       {QUEUE_RULE_COLUMNS_SQL}
                 FROM runs r
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
                 LEFT JOIN repos rp ON rp.id = r.repo_id
+                LEFT JOIN tokens tk ON tk.id = r.token_id
                 WHERE r.status = 'queued'
                 ORDER BY r.created_at ASC, r.rowid ASC
                 """
             ).fetchall()
+            queued_rows = order_queued_runs(
+                queued_rows, now=now_obj, parse_ts=self._parse_iso_dt
+            )
+            limits = ActiveRunLimits(
+                conn.execute(
+                    "SELECT repo_id, token_id FROM runs WHERE status = 'running'"
+                ).fetchall()
+            )
 
             for row in queued_rows:
                 run_id = row["id"]
@@ -1387,6 +1485,10 @@ class Database:
                         """,
                         (now, now, run_id),
                     )
+                    continue
+                if limits.blocked_reason(row) is not None:
+                    # Over its repository's or token's limit: let other runs go first,
+                    # and don't save space for it.
                     continue
 
                 req_ram = (
@@ -1582,22 +1684,32 @@ class Database:
                 """
             ).fetchall()
             queued_rows = conn.execute(
-                """
-                SELECT r.id, r.created_at, r.is_private,
+                f"""
+                SELECT r.id, r.created_at, r.is_private, r.repo_id, r.token_id,
                        rr.requested_ram_mb AS rr_ram_mb,
                        rr.requested_cpus AS rr_cpus,
                        rr.allow_dind AS rr_allow_dind,
-                       rp.allow_dind AS repo_allow_dind
+                       rp.allow_dind AS repo_allow_dind,
+                       {QUEUE_RULE_COLUMNS_SQL}
                 FROM runs r
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
                 LEFT JOIN repos rp ON rp.id = r.repo_id
+                LEFT JOIN tokens tk ON tk.id = r.token_id
                 WHERE r.status = 'queued' AND r.cancel_requested = 0
                 ORDER BY r.created_at ASC, r.rowid ASC
                 """
             ).fetchall()
+            limits = ActiveRunLimits(
+                conn.execute(
+                    "SELECT repo_id, token_id FROM runs WHERE status = 'running'"
+                ).fetchall()
+            )
 
         if not queued_rows:
             return {}
+        queued_rows = order_queued_runs(
+            queued_rows, now=now_obj, parse_ts=self._parse_iso_dt
+        )
 
         busy_slots = {str(r["slot_id"]) for r in active_rows if r["slot_id"]}
         free_slots = [s for s in healthy_list if s not in busy_slots]
@@ -1624,6 +1736,10 @@ class Database:
 
         for row in queued_rows:
             run_id = str(row["id"])
+            limit_reason = limits.blocked_reason(row)
+            if limit_reason is not None:
+                reasons[run_id] = limit_reason
+                continue
             if not free_slots:
                 reasons[run_id] = "No free slot"
                 continue
@@ -2401,3 +2517,117 @@ class Database:
                 conn.execute("VACUUM;")
             finally:
                 conn.close()
+
+    # ---- Fair queue settings (active run limits and priorities) ----
+
+    def set_repo_queue_limits(
+        self, repo_id: int, *, max_active_runs: int | None, queue_priority: int
+    ) -> bool:
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET max_active_runs = ?, queue_priority = ?, updated_at = ? WHERE id = ?",
+                (max_active_runs, queue_priority, utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
+
+    def set_token_queue_limits(
+        self, token_id: int, *, max_active_runs: int | None, queue_priority: int
+    ) -> bool:
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE tokens SET max_active_runs = ?, queue_priority = ? WHERE id = ?",
+                (max_active_runs, queue_priority, token_id),
+            )
+            return cur.rowcount > 0
+
+    def list_token_queue_limits(self) -> dict[int, dict[str, Any]]:
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                "SELECT id, max_active_runs, queue_priority FROM tokens"
+            ).fetchall()
+        return {
+            int(r["id"]): {
+                "max_active_runs": r["max_active_runs"],
+                "queue_priority": int(r["queue_priority"] or 0),
+            }
+            for r in rows
+        }
+
+    @staticmethod
+    def _find_identical_queued_run(
+        conn: sqlite3.Connection,
+        *,
+        repo_id: int,
+        requested_ref: str,
+        workflow_path: str | None,
+        event_name: str | None,
+        is_private: bool,
+        callback_url: str | None,
+        run_group: str | None,
+        requested_ram_mb: int | None,
+        requested_cpus: float | None,
+        allow_dind: bool,
+        job_filter: str | None = None,
+        skip_reuse: bool = False,
+    ) -> dict[str, Any] | None:
+        """An older queued run that would do exactly the same work as a new request."""
+        row = conn.execute(
+            """
+            SELECT r.* FROM runs r
+            LEFT JOIN run_resources rr ON rr.run_id = r.id
+            WHERE r.repo_id = ? AND r.status = 'queued' AND r.cancel_requested = 0
+              AND r.requested_ref = ? AND r.workflow_path IS ? AND r.event_name IS ?
+              AND r.is_private = ? AND r.has_overlay = 0 AND r.has_replacement_workflow = 0
+              AND r.callback_url IS ? AND r.run_group IS ?
+              AND rr.requested_ram_mb IS ? AND rr.requested_cpus IS ?
+              AND COALESCE(rr.allow_dind, 0) = ?
+              AND r.job_filter IS ? AND r.skip_reuse = ?
+            ORDER BY r.created_at ASC, r.rowid ASC
+            LIMIT 1
+            """,
+            (
+                repo_id,
+                requested_ref,
+                workflow_path,
+                event_name,
+                1 if is_private else 0,
+                callback_url,
+                run_group,
+                requested_ram_mb,
+                requested_cpus,
+                1 if allow_dind else 0,
+                job_filter,
+                1 if skip_reuse else 0,
+            ),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def set_repo_branch_rules(
+        self, repo_id: int, *, cancel_outdated_branches: bool, default_branch: str
+    ) -> bool:
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                """
+                UPDATE repos SET cancel_outdated_branches = ?, default_branch = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (1 if cancel_outdated_branches else 0, default_branch, utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
+
+    # ---- Queue status (drain mode) ----
+
+    def count_active_and_queued_runs(self) -> dict[str, int]:
+        """Number of running and queued runs."""
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT status, COUNT(*) AS cnt FROM runs
+                WHERE status IN ('running', 'queued')
+                GROUP BY status
+                """
+            ).fetchall()
+        counts = {"running": 0, "queued": 0}
+        for r in rows:
+            counts[str(r["status"])] = int(r["cnt"])
+        return counts

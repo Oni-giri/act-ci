@@ -15,6 +15,7 @@ from act_ci.models import (
     Principal,
     RegisterRepoRequest,
     SetResourceLimitsRequest,
+    SetDrainRequest,
     TriggerRunRequest,
 )
 from act_ci.service import CiService
@@ -270,15 +271,19 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     },
                     "group": {
                         "type": "string",
-                        "description": "Optional per-repository concurrency group name (e.g. 'pr-42').",
+                        "description": (
+                            "Optional per-repository concurrency group name (e.g. 'pr-42'). If the "
+                            "repository cancels outdated branch runs, it defaults to the branch name; "
+                            "an empty string turns that off for this run."
+                        ),
                     },
                     "cancel_outdated": {
                         "type": "boolean",
-                        "default": False,
                         "description": (
                             "When true (requires group), cancels older queued or running runs in the same "
                             "repository and group. Not for deployments: cancelling does not undo side effects "
-                            "already performed."
+                            "already performed. Defaults to false, or to true on branches of repositories "
+                            "that cancel outdated branch runs; false turns that off for this run."
                         ),
                     },
                     "ram_mb": {
@@ -331,6 +336,44 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     }
                 },
                 "required": ["run_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "name": "get_queue_status",
+        "min_roles": ("operator", "viewer"),
+        "definition": {
+            "name": "get_queue_status",
+            "description": (
+                "Show whether Act-CI is draining, how many runs are active and queued, and "
+                "whether it's safe to restart (draining and no active runs)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "name": "set_drain_mode",
+        "min_roles": ("operator",),
+        "definition": {
+            "name": "set_drain_mode",
+            "description": (
+                "Turn drain mode on or off. While draining, no new runs start, active runs "
+                "finish and queued runs stay queued. A restart also ends drain mode."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "draining": {
+                        "type": "boolean",
+                        "description": "True to stop starting new runs, false to continue the queue.",
+                    }
+                },
+                "required": ["draining"],
                 "additionalProperties": False,
             },
         },
@@ -432,6 +475,17 @@ def _dispatch_tool_call(
             raise ApiError(422, "run_id is required", "invalid_request")
         run = svc.cancel_run(principal, run_id)
         return run.model_dump(exclude_none=True)
+
+    if tool_name == "get_queue_status":
+        return svc.queue_status(principal).model_dump()
+
+    if tool_name == "set_drain_mode":
+        try:
+            drain_req = SetDrainRequest(**arguments)
+        except Exception as exc:
+            svc.record_protocol_call(principal, "queue.drain", "invalid_request:schema")
+            raise ApiError(422, f"Invalid set_drain_mode arguments: {exc}", "invalid_request") from exc
+        return svc.set_drain_mode(principal, drain_req.draining).model_dump()
 
     svc.record_protocol_call(principal, f"mcp.tools.unknown:{tool_name}", "not_found")
     raise ApiError(404, f"Unknown MCP tool '{tool_name}'", "not_found")

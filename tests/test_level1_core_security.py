@@ -285,6 +285,32 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
             "revoked_token": 401,
         },
     },
+    {
+        "id": "GET /api/v1/queue",
+        "method": "GET",
+        "route_template": "/api/v1/queue",
+        "path": lambda w: "/api/v1/queue",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 200,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "POST /api/v1/queue/drain",
+        "method": "POST",
+        "route_template": "/api/v1/queue/drain",
+        "path": lambda w: "/api/v1/queue/drain",
+        "json": {"draining": True},
+        "expected": {
+            "operator": 200,
+            "viewer": 403,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
 ]
 
 # Every MCP tool in MCP_TOOLS_SPEC must have an explicit entry here!
@@ -407,6 +433,28 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
         "id": "mcp:cancel_run",
         "tool": "cancel_run",
         "args": lambda w: {"run_id": w["cancel_run_id"]},
+        "expected": {
+            "operator": "ok",
+            "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:get_queue_status",
+        "tool": "get_queue_status",
+        "args": lambda w: {},
+        "expected": {
+            "operator": "ok",
+            "viewer": "ok",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:set_drain_mode",
+        "tool": "set_drain_mode",
+        "args": lambda w: {"draining": True},
         "expected": {
             "operator": "ok",
             "viewer": "denied",
@@ -578,9 +626,11 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
         "get_run_log",
         "trigger_run",
         "cancel_run",
+        "get_queue_status",
+        "set_drain_mode",
     }
 
-    # Viewer sees only the 4 read tools (trigger_run and cancel_run filtered out)
+    # Viewer sees only the read tools (trigger_run, cancel_run and set_drain_mode filtered out)
     vw_resp = client.post(
         "/mcp",
         json={"jsonrpc": "2.0", "id": 11, "method": "tools/list"},
@@ -594,6 +644,7 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
         "list_recent_runs",
         "get_run_status",
         "get_run_log",
+        "get_queue_status",
     }
 
     # GET /mcp without token -> 401; with token -> 405

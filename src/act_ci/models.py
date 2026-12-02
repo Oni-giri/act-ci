@@ -72,7 +72,8 @@ class TriggerRunRequest(BaseModel):
         description=(
             "When true (requires group), cancels older queued or running runs in the same "
             "repository and group. Do not use for deployments: cancelling does not undo work "
-            "already performed."
+            "already performed. Send false to turn off the repository's 'cancel outdated "
+            "branch runs' setting for this run."
         ),
     )
     ram_mb: int | None = Field(
@@ -140,6 +141,23 @@ class RepoPublicView(BaseModel):
     default_ram_mb: int | None = None
     default_cpus: float | None = Field(default=None, allow_inf_nan=False)
     reuse_max_age_hours: int = 0
+    max_active_runs: int | None = Field(
+        default=None, description="Most runs of this repository that run at once (null: no limit)."
+    )
+    queue_priority: int = Field(
+        default=0, description="Added to the token's priority; each point is 10 minutes of waiting."
+    )
+    cancel_outdated_branches: bool = Field(
+        default=False,
+        description=(
+            "A newer run on a branch replaces older queued or running runs of the same "
+            "workflow on that branch, and identical queued runs are merged. Never for HEAD, "
+            "main, master, default_branch, tags or commit SHAs."
+        ),
+    )
+    default_branch: str | None = Field(
+        default=None, description="Default branch protected from cancelling (main and master always are)."
+    )
     created_at: str
     updated_at: str
 
@@ -217,6 +235,10 @@ class RunPublicView(BaseModel):
         description="True when nothing ran: the result was copied from an identical recent pass.",
     )
     reused_from_run_id: str | None = None
+    merged_into_existing: bool | None = Field(
+        default=None,
+        description="Set on a trigger response when an identical queued run was returned instead of a new one.",
+    )
 
 
 class StepLogView(BaseModel):
@@ -295,3 +317,23 @@ class ResourceLimitsView(BaseModel):
     workflows: list[WorkflowLimitView]
     server: ServerLimitsView
     order: list[str] = ["request", "workflow", "repo", "default"]
+
+
+class SetDrainRequest(BaseModel):
+    draining: bool = Field(
+        ...,
+        description=(
+            "True stops new runs from starting while active runs finish; queued runs stay "
+            "queued. False lets the queue continue."
+        ),
+    )
+
+
+class QueueStatusView(BaseModel):
+    draining: bool
+    drain_started_at: str | None = None
+    active_runs: int
+    queued_runs: int
+    safe_to_restart: bool = Field(
+        description="True while draining once no run is active, so a restart fails no run."
+    )

@@ -177,6 +177,36 @@
           </span>
         </div>
 
+        <div class="om-form-grid-3">
+          <div class="om-field-stack">
+            <label for="repo-max-active" class="om-label">Max active runs</label>
+            <input id="repo-max-active" type="number" name="max_active_runs" min="1" max="1000" class="om-fld om-mono" value="{{ edit_repo.max_active_runs if edit_repo and edit_repo.max_active_runs is not none else '' }}" placeholder="No limit">
+            <span class="om-hint">Most runs of this repository that run at the same time. Others wait, and runs of other repositories go first. Blank means no limit.</span>
+          </div>
+          <div class="om-field-stack">
+            <label for="repo-priority" class="om-label">Queue priority</label>
+            <input id="repo-priority" type="number" name="queue_priority" min="-10" max="10" class="om-fld om-mono" value="{{ edit_repo.queue_priority if edit_repo else 0 }}">
+            <span class="om-hint">From -10 to 10, added to the token's priority. Each point lets a run go ahead of runs queued up to 10 minutes earlier.</span>
+          </div>
+        </div>
+
+        {% set cur_cob = (edit_repo and edit_repo.cancel_outdated_branches) %}
+        <div class="om-panel" style="display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div style="display:flex;flex-direction:column;gap:2px">
+              <span class="om-label">Cancel outdated branch runs</span>
+              <span class="om-hint">A new run on a branch replaces older queued or running runs of the same workflow on that branch, and identical queued runs are merged. Never for HEAD, main, master, the default branch, tags or commit SHAs. Requests can still turn it off.</span>
+            </div>
+            <input id="cob-input" type="hidden" name="cancel_outdated_branches" value="1" {% if not cur_cob %}disabled{% endif %}>
+            <button type="button" role="switch" aria-checked="{{ 'true' if cur_cob else 'false' }}" aria-label="Cancel outdated branch runs" class="om-switch" data-om-switch="cob-input"></button>
+          </div>
+          <div class="om-field-stack om-field-narrow">
+            <label for="repo-default-branch" class="om-label">Default branch</label>
+            <input id="repo-default-branch" type="text" name="default_branch" class="om-fld om-mono" maxlength="255" value="{{ edit_repo.default_branch if edit_repo else '' }}" placeholder="main">
+            <span class="om-hint">Runs on it are never cancelled. <span class="om-mono">main</span> and <span class="om-mono">master</span> never are either.</span>
+          </div>
+        </div>
+
         {% if allow_dind_jobs %}
         {% set cur_dind = (edit_repo and edit_repo.allow_dind) %}
         <div class="om-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
@@ -225,6 +255,7 @@
             <th>Credential</th>
             <th>Runner image</th>
             <th>Timeout</th>
+            <th>Queue</th>
             <th>Secrets</th>
             <th style="text-align:right">Actions</th>
           </tr>
@@ -248,6 +279,12 @@
             </td>
             <td class="om-mono" style="font-size:12px;color:var(--ink-muted)">{{ r.default_image }}{% if allow_dind_jobs and r.allow_dind %} <span class="om-mark om-l-feat" style="margin-left:6px">dind</span>{% endif %}{% if r.reuse_max_age_hours %} <span class="om-mark om-m-all" style="margin-left:6px">reuse {{ r.reuse_max_age_hours }}h</span>{% endif %}</td>
             <td class="om-mono" style="font-size:12.5px;font-variant-numeric:tabular-nums">{{ r.timeout_seconds }} s</td>
+            <td style="font-size:12.5px;color:var(--ink-2);white-space:nowrap">
+              {% if r.max_active_runs is none and not r.queue_priority and not r.cancel_outdated_branches %}<span style="color:var(--ink-subtle)">default</span>{% endif %}
+              {% if r.max_active_runs is not none %}<span class="om-mark om-m-all">max {{ r.max_active_runs }}</span>{% endif %}
+              {% if r.queue_priority %}<span class="om-mark om-l-feat">priority {{ '%+d'|format(r.queue_priority) }}</span>{% endif %}
+              {% if r.cancel_outdated_branches %}<span class="om-mark om-l-feat">cancels outdated</span>{% endif %}
+            </td>
             <td style="font-variant-numeric:tabular-nums;color:var(--ink-2)">
               {% if r.secret_keys %}
                 {{ r.secret_keys|length }} key(s)

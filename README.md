@@ -83,6 +83,8 @@ Optional environment variables for standalone Linux / classic Docker deployments
    - **Default Runner Image:** Container image mapped to `ubuntu-latest` / `ubuntu-24.04` / `ubuntu-22.04` / `ubuntu-20.04` (defaults to `catthehacker/ubuntu:act-22.04`).
    - **Per-Run Timeout:** Maximum run wall-clock duration in seconds before overdue containers are terminated (`timed_out`).
    - **Workflow Secrets:** Optional `KEY=VALUE` lines passed to `act`.
+   - **Max Active Runs** and **Queue Priority:** optional, see [Sharing the queue fairly](#sharing-the-queue-fairly).
+   - **Cancel Outdated Branch Runs** and **Default Branch:** optional, off by default, see [Cancel outdated branch runs by default](#cancel-outdated-branch-runs-by-default-per-repository).
 3. Click **Add Repository**.
    - Clone credentials and workflow secrets are encrypted at rest with Fernet (`AES-128-CBC` + `HMAC-SHA256`), never returned by any API or UI response, and automatically masked (`***`) in run logs.
 4. Click **Run** next to any repository to queue an immediate run from `HEAD`, or use the **Runs** page to specify a branch, tag, commit SHA, or workflow file.
@@ -103,6 +105,22 @@ Optional environment variables for standalone Linux / classic Docker deployments
    - The plaintext token is shown **once**; only its `SHA-256` hash is stored in SQLite.
    - Every API and MCP request (reads and denials included) is recorded in the append-only **Activity** audit log.
    - Click **Revoke** at any time to immediately invalidate a token.
+
+---
+
+## Sharing the Queue Fairly
+
+By default, queued runs start oldest first. Two optional settings share the queue between agents and repositories. Without them, the queue works as before.
+
+| Setting | Where | Default | Effect |
+| --- | --- | --- | --- |
+| **Max active runs** | Each repository (Repos page) and each operator token (Tokens page) | blank (no limit) | Most runs of that repository, or started with that token, that run at the same time. Other runs wait and runs from others go first. |
+| **Queue priority** | Each repository and each operator token | `0` | A whole number from -10 to 10. A run's priority is its repository's plus its token's. Each point lets a run go ahead of runs queued up to 10 minutes earlier. |
+
+- Priority is a head start, not a strict order, so low priority runs still reach the front. A large run that has waited `ACT_CI_MAX_SKIP_WAIT_SECONDS` still gets space saved for it, as before.
+- Only runs that are running count toward a limit, so cancelled runs, slots waiting for a failed cleanup, and runs failed by a restart never use it up. Runs started from the admin UI have no token, so only their repository's limit applies.
+- Queued runs show why they wait in `wait_reason`, for example "Waiting for this repository's limit of 2 active runs". Reasons never name other runs that a viewer may not see.
+- `GET /api/v1/repos` and the MCP `list_repos` tool show each repository's `max_active_runs` and `queue_priority`. Change them on the Repos page.
 
 ---
 
@@ -234,6 +252,17 @@ Only runs that really ran and passed are reused, never a reused result. If the r
 
 > **The same commit doesn't always give the same result.** Actions referenced by tag, such as `actions/checkout@v4`, can change without your commit changing, and so can other container images a workflow uses (`container:`, `services:`, `docker://` steps), downloaded packages and any outside service a workflow calls. Reuse assumes none of this changed. Pin actions to a commit SHA, or leave reuse off when that matters.
 
+### Cancel outdated branch runs by default (per repository)
+
+Turn on **Cancel outdated branch runs** for a repository on the Repos page (off by default). Then, without the request asking:
+
+- A run on a branch gets the branch name as its `group`, and replaces older queued or running runs of the **same branch, workflow and event**. Runs of other workflows, branches and repositories are left alone.
+- An identical request (same repository, ref, workflow, event, group, `private`, `callback_url` and limits, with no overlay or replacement workflow) **merges** into the run already waiting in the queue: the response is that run, with `"merged_into_existing": true`. Queued runs fetch the branch when they start, so they test the newest commit either way.
+- Runs on `HEAD`, `main`, `master`, the repository's **Default branch** setting, tags and commit SHAs are **never cancelled**, because they may deploy. Act-CI can't tell a tag from a branch by its name alone, so it treats `refs/tags/...`, `refs/pull/...`, names that look like versions (`v1.2`, `2.0.1`) and hex commit SHAs as "not a branch". Write a branch as `refs/heads/NAME` to make it clear.
+- A request with its own `group` cancels older runs in that group, except runs on the refs above.
+
+A request can still choose: send `"cancel_outdated": false` or `"group": ""` to turn all of this off for one run, its own `group`, or `"cancel_outdated": true` to cancel as before. `GET /api/v1/repos` and the MCP `list_repos` tool show `cancel_outdated_branches` and `default_branch` for each repository.
+
 ### Poll status, fetch logs, or cancel
 
 ```bash
@@ -253,6 +282,27 @@ curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
 Each step keeps up to 2 MiB of log text. Act-CI stores it in small pieces, so saving new output takes the same time however long the log is. The first start after upgrading from 0.2.1 or older moves existing logs into this format once (about 1 s per 200 MiB of logs).
 
 **Where time and RAM go.** Each step in the logs has `duration_seconds` (empty while it runs; `act` reports whole seconds). In a run's `resources`, `sampled_peak_ram_bytes` is the most RAM the run's containers used at once, as `docker stats` shows it (without page cache the kernel can free). It's sampled every `ACT_CI_METRICS_SAMPLE_INTERVAL_SECONDS` (default 2), so very short spikes can be missed. When `measurement_source` is `cgroup_v2`, `peak_ram_bytes` is the cgroup's peak, which also counts page cache, so it's usually higher than the RAM the run needs. Single-run details also list `containers`, each with its sampled peak RAM and CPU. The run page shows the same figures.
+
+### Drain before a restart
+
+Restarting Act-CI fails every active run. To update without failing any, turn on **drain mode** first: no new runs start, active runs finish, and queued runs stay queued.
+
+- **UI:** click **Drain** on the Runs page. The page shows how many runs are still active, then **Safe to restart**.
+- **API:** `POST /api/v1/queue/drain` with `{"draining": true}` (operator tokens), and `GET /api/v1/queue` to see `active_runs`, `queued_runs` and `safe_to_restart` (any token).
+- **MCP:** `set_drain_mode` and `get_queue_status`.
+- **Signal:** `SIGUSR1` turns drain mode on and `SIGUSR2` turns it off, for example `docker compose kill -s SIGUSR1 web`.
+
+```bash
+curl -sS -X POST "$ACT_CI_URL/api/v1/queue/drain" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"draining": true}'
+
+# Wait until "safe_to_restart" is true, then restart or update Act-CI
+curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" "$ACT_CI_URL/api/v1/queue"
+```
+
+While draining, queued runs show the `wait_reason` "Act-CI is draining". Drain mode is **not kept across a restart**: after the restart, queued runs start as normal, so a forgotten drain can't leave the queue stopped. Turning drain mode off also lets the queue continue.
 
 ---
 
@@ -335,6 +385,8 @@ Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer toke
 - `get_run_log` *(viewer: non-private runs only; operator: all runs)*
 - `trigger_run` *(operator)*
 - `cancel_run` *(operator)*
+- `get_queue_status` *(viewer, operator)*
+- `set_drain_mode` *(operator)*
 
 ### Example MCP Client Configuration
 

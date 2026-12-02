@@ -626,6 +626,7 @@ def ui_runs_list(  # sync on purpose: FastAPI runs it in a worker thread, off th
         attention_has_failed=attention_has_failed,
         step_summaries=step_summaries,
         log_retention=svc.log_retention_summary_admin(),
+        queue_status=svc.current_queue_status(),
         flash=flash,
     )
 
@@ -659,16 +660,20 @@ async def ui_trigger_run(
             parsed_cpus = float(cpus.strip())
         except ValueError as exc:
             raise ValidationApiError("cpus must be a number") from exc
+    optional: dict[str, Any] = {}
+    if group.strip():
+        # Leave it unset when blank, so the repository's default group still applies.
+        optional["group"] = group.strip()
     req = TriggerRunRequest(
         repo=repo.strip(),
         ref=ref.strip() or "HEAD",
         workflow=workflow.strip() or None,
         event=event.strip() or None,
         private=bool(private),
-        group=group.strip() or None,
         ram_mb=parsed_ram,
         cpus=parsed_cpus,
         job=job.strip() or None,
+        **optional,
     )
     run = svc.trigger_run(ADMIN_PRINCIPAL, req)
     return RedirectResponse(url=f"/runs/{run.id}", status_code=303)
@@ -725,6 +730,25 @@ async def ui_clear_old_logs(
         )
     else:
         msg = f"No logs older than {days} days to clear"
+    return RedirectResponse(url=f"/runs?flash={quote_plus(msg)}", status_code=303)
+
+
+@ui_router.post("/queue/drain")
+async def ui_set_drain_mode(
+    request: Request,
+    csrf_token: str = Form(default=""),
+    draining: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    on = draining == "1"
+    svc.set_drain_mode(ADMIN_PRINCIPAL, on)
+    msg = (
+        "Drain mode on: no new runs start, active runs finish"
+        if on
+        else "Drain mode off: queued runs start again"
+    )
     return RedirectResponse(url=f"/runs?flash={quote_plus(msg)}", status_code=303)
 
 
@@ -823,6 +847,10 @@ async def ui_repos_page(
             "timeout_seconds": r["timeout_seconds"],
             "allow_dind": bool(cfg.allow_dind_jobs and r.get("allow_dind")),
             "reuse_max_age_hours": int(r.get("reuse_max_age_hours") or 0),
+            "max_active_runs": r.get("max_active_runs"),
+            "queue_priority": int(r.get("queue_priority") or 0),
+            "cancel_outdated_branches": bool(r.get("cancel_outdated_branches")),
+            "default_branch": r.get("default_branch") or "",
             "secret_keys": sec_keys,
             "updated_at": r["updated_at"],
         }
@@ -885,13 +913,19 @@ async def ui_create_repo(
     allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
     reuse_hours: str = Form(default=""),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
+    cancel_outdated_branches: str | None = Form(default=None),
+    default_branch: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
         secrets_dict = _parse_dotenv_secrets(secrets_text)
-        svc.create_repo_admin(
+        svc.clean_queue_limits(max_active_runs, queue_priority)
+        svc.clean_branch_rules(default_branch)
+        created = svc.create_repo_admin(
             name=name,
             git_url=git_url,
             credential_type=credential_type,
@@ -901,6 +935,14 @@ async def ui_create_repo(
             allow_dind=bool(allow_dind),
             secrets_dict=secrets_dict,
             reuse_max_age_hours=reuse_hours.strip() or 0,
+        )
+        svc.set_repo_queue_limits_admin(
+            created["id"], max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
+        svc.set_repo_branch_rules_admin(
+            created["id"],
+            cancel_outdated_branches=bool(cancel_outdated_branches),
+            default_branch=default_branch,
         )
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
     except ApiError as exc:
@@ -926,12 +968,18 @@ async def ui_update_repo(
     secrets_text: str = Form(default=""),
     clear_secrets: str | None = Form(default=None),
     reuse_hours: str = Form(default=""),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
+    cancel_outdated_branches: str | None = Form(default=None),
+    default_branch: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
         secrets_updates = _parse_dotenv_secrets(secrets_text)
+        svc.clean_queue_limits(max_active_runs, queue_priority)
+        svc.clean_branch_rules(default_branch)
         svc.update_repo_admin(
             repo_id,
             name=name,
@@ -945,6 +993,14 @@ async def ui_update_repo(
             secrets_updates=secrets_updates,
             replace_secrets=bool(clear_secrets),
             reuse_max_age_hours=reuse_hours.strip() or 0,
+        )
+        svc.set_repo_queue_limits_admin(
+            repo_id, max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
+        svc.set_repo_branch_rules_admin(
+            repo_id,
+            cancel_outdated_branches=bool(cancel_outdated_branches),
+            default_branch=default_branch,
         )
         return RedirectResponse(url="/repos?flash=Repository+updated", status_code=303)
     except ApiError as exc:
@@ -1157,7 +1213,7 @@ async def ui_tokens_page(
 ) -> HTMLResponse:
     _require_admin_ui(request)
     svc: CiService = request.app.state.service
-    tokens = svc.list_tokens()
+    tokens = _tokens_with_queue_limits(svc)
     return _render_template(
         request,
         "tokens.html",
@@ -1176,12 +1232,18 @@ async def ui_create_token(
     csrf_token: str = Form(default=""),
     name: str = Form(...),
     role: str = Form(...),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
+        svc.clean_queue_limits(max_active_runs, queue_priority)
         meta, raw_token = svc.create_token(name=name, role=role)
+        svc.set_token_queue_limits_admin(
+            meta["id"], max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
     except ApiError as exc:
         from urllib.parse import quote_plus
 
@@ -1190,7 +1252,7 @@ async def ui_create_token(
         )
 
     # Render directly in response to POST (never put raw token in URL query string or DB!)
-    tokens = svc.list_tokens()
+    tokens = _tokens_with_queue_limits(svc)
     return _render_template(
         request,
         "tokens.html",
@@ -1215,6 +1277,34 @@ async def ui_revoke_token(
     svc: CiService = request.app.state.service
     svc.revoke_token(token_id)
     return RedirectResponse(url="/tokens?flash=Token+revoked", status_code=303)
+
+
+def _tokens_with_queue_limits(svc: CiService) -> list[dict[str, Any]]:
+    limits = svc.db.list_token_queue_limits()
+    return [
+        {**t, **limits.get(int(t["id"]), {"max_active_runs": None, "queue_priority": 0})}
+        for t in svc.list_tokens()
+    ]
+
+
+@ui_router.post("/tokens/{token_id}/queue")
+async def ui_set_token_queue_limits(
+    token_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    try:
+        svc.set_token_queue_limits_admin(
+            token_id, max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"/tokens?error={quote_plus(exc.detail)}", status_code=303)
+    return RedirectResponse(url="/tokens?flash=Queue+settings+saved", status_code=303)
 
 
 # ---- Audit Activity Page ----
