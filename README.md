@@ -62,6 +62,10 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_ALLOW_DIND_JOBS` | `1` in Compose / `0` when unset | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). Disabled (`0`) when omitted on Umbrel. |
 | `ACT_CI_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
 | `ACT_CI_CONCURRENT_JOBS` | `1` | Maximum concurrent jobs `act` runs within a workflow run. |
+| `ACT_CI_RAM_BUDGET_MB` | unset | RAM in MB that all running runs may share. Set it together with `ACT_CI_CPU_BUDGET` to enforce [RAM and CPU limits](#ram-and-cpu-limits). |
+| `ACT_CI_CPU_BUDGET` | unset | CPU cores that all running runs may share. |
+| `ACT_CI_DEFAULT_RUN_RAM_MB` | `4096` | RAM limit for a run when nothing else sets one (only with a budget). |
+| `ACT_CI_DEFAULT_RUN_CPUS` | `2` | CPU limit for a run when nothing else sets one (only with a budget). |
 
 ---
 
@@ -91,7 +95,7 @@ Optional environment variables for standalone Linux / classic Docker deployments
 
 | Role | Capabilities |
 | --- | --- |
-| `operator` | Trigger runs (including overlays, replacement workflows, and `private` runs), cancel runs, list repos, and read all run statuses and logs. |
+| `operator` | Trigger runs (including overlays, replacement workflows, and `private` runs), cancel runs, list repos, set repository and workflow RAM and CPU limits, and read all run statuses and logs. |
 | `viewer` | List repos, list runs, read run status for all runs, and read logs of **non-private** runs only (`private: true` logs and overlays are forbidden). |
 
 3. Click **Create Token** and copy the `actci_...` token immediately.
@@ -211,12 +215,50 @@ curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
 
 ---
 
+## RAM and CPU limits
+
+Each run gets a RAM limit and a CPU limit. Act-CI uses the first one that is set, in this order:
+
+1. **Request:** `ram_mb` and `cpus` given when the run is started (API, MCP or the Runs page).
+2. **Workflow:** the limit saved for the workflow file the run names, such as `.github/workflows/ci.yml`. It doesn't apply to runs that name no workflow or use a replacement workflow.
+3. **Repository:** the repository's default limit.
+4. **Server default:** `ACT_CI_DEFAULT_RUN_RAM_MB` and `ACT_CI_DEFAULT_RUN_CPUS`.
+
+RAM and CPU are chosen separately, so a workflow can set only RAM and still use the repository's CPU limit. The run page shows where each limit came from.
+
+Limits are only enforced when the server has a budget (`ACT_CI_RAM_BUDGET_MB` and `ACT_CI_CPU_BUDGET`). No limit can be higher than the budget, and Act-CI says so when you try to save one that is. Without a budget, limits are saved and shown but not enforced.
+
+To set them, open **Repos** and click **Limits** next to a repository. Blank values clear a limit. Saving other repository settings never changes its limits.
+
+Over the API, `operator` tokens can set limits and `viewer` tokens can read them. Each call replaces both values; a missing or `null` value clears it. Clearing both values of a workflow makes it use the repository's defaults again:
+
+```bash
+# Read a repository's limits, its workflow limits and the server budget
+curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" "$ACT_CI_URL/api/v1/repos/my-service/limits"
+
+# Repository default: 4 GB RAM, 2 CPUs
+curl -sS -X PUT "$ACT_CI_URL/api/v1/repos/my-service/limits" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" -H "Content-Type: application/json" \
+  -d '{"ram_mb": 4096, "cpus": 2}'
+
+# One workflow: 6 GB RAM, CPU from the repository default
+curl -sS -X PUT "$ACT_CI_URL/api/v1/repos/my-service/limits" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" -H "Content-Type: application/json" \
+  -d '{"workflow": ".github/workflows/e2e.yml", "ram_mb": 6144}'
+```
+
+The MCP tools `get_resource_limits` and `set_resource_limits` do the same.
+
+---
+
 ## Connecting Coding Agents via MCP
 
 Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer tokens. The `tools/list` response automatically filters tools to match the token's role (`viewer` vs `operator`), and all RBAC rules are enforced in the core service layer:
 
 - `list_repos` *(viewer, operator)*
 - `register_repo` *(operator: name + URL only, inherits the Git account connection)*
+- `get_resource_limits` *(viewer, operator)*
+- `set_resource_limits` *(operator)*
 - `list_recent_runs` *(viewer, operator)*
 - `get_run_status` *(viewer, operator)*
 - `get_run_log` *(viewer: non-private runs only; operator: all runs)*

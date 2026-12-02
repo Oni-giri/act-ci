@@ -198,3 +198,50 @@ class RunLogsResponse(BaseModel):
     private: bool
     jobs: list[JobLogGroupView]
     raw_log: str
+
+
+class SetResourceLimitsRequest(BaseModel):
+    """Set or clear a repository's default limits, or one workflow's limits.
+
+    A missing or null value clears that limit. Without ``workflow``, the repository's
+    defaults change; with it, only that workflow's limits change.
+    """
+
+    workflow: str | None = Field(
+        default=None,
+        max_length=512,
+        description="Workflow file, e.g. .github/workflows/ci.yml. Leave out to set the repository's defaults.",
+    )
+    ram_mb: int | None = Field(
+        default=None,
+        description="RAM limit in MiB (64 to the server's run RAM budget). Null clears it.",
+    )
+    cpus: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        description="CPU core limit (above 0, up to the server's CPU budget). Null clears it.",
+    )
+
+
+class WorkflowLimitView(BaseModel):
+    workflow: str
+    ram_mb: int | None = None
+    cpus: float | None = Field(default=None, allow_inf_nan=False)
+    updated_at: str
+
+
+class ServerLimitsView(BaseModel):
+    enforced: bool
+    ram_budget_mb: int | None = None
+    cpu_budget: float | None = Field(default=None, allow_inf_nan=False)
+    default_run_ram_mb: int | None = None
+    default_run_cpus: float | None = Field(default=None, allow_inf_nan=False)
+
+
+class ResourceLimitsView(BaseModel):
+    repo: str
+    default_ram_mb: int | None = None
+    default_cpus: float | None = Field(default=None, allow_inf_nan=False)
+    workflows: list[WorkflowLimitView]
+    server: ServerLimitsView
+    order: list[str] = ["request", "workflow", "repo", "default"]

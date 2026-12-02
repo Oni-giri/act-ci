@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urlparse
@@ -25,7 +26,9 @@ from act_ci.log_reads import encode_pieces, json_response, text_pieces
 from act_ci.models import (
     ApiError,
     ForbiddenError,
+    NotFoundError,
     Principal,
+    SetResourceLimitsRequest,
     TriggerRunRequest,
     UnauthorizedError,
     ValidationApiError,
@@ -916,6 +919,92 @@ async def ui_delete_repo(
     svc: CiService = request.app.state.service
     svc.delete_repo_admin(repo_id)
     return RedirectResponse(url="/repos?flash=Repository+removed", status_code=303)
+
+
+# ---- Repository and workflow limits ----
+
+
+def _parse_limit_form(ram_mb: str, cpus: str) -> tuple[int | None, float | None]:
+    """Blank fields clear a limit."""
+    parsed_ram: int | None = None
+    parsed_cpus: float | None = None
+    if ram_mb.strip():
+        try:
+            parsed_ram = int(ram_mb.strip())
+        except ValueError as exc:
+            raise ValidationApiError("RAM must be a whole number of MB, or blank") from exc
+    if cpus.strip():
+        try:
+            parsed_cpus = float(cpus.strip())
+        except ValueError as exc:
+            raise ValidationApiError("CPUs must be a number, or blank") from exc
+        if not math.isfinite(parsed_cpus):
+            raise ValidationApiError("CPUs must be a number, or blank")
+    return parsed_ram, parsed_cpus
+
+
+def _repo_or_404(svc: CiService, repo_id: int) -> dict[str, Any]:
+    repo_row = svc.db.get_repo_by_id(repo_id)
+    if not repo_row:
+        raise NotFoundError(f"Repository id={repo_id} not found")
+    return repo_row
+
+
+@ui_router.get("/repos/{repo_id}/limits", response_class=HTMLResponse)
+def ui_repo_limits_page(  # sync on purpose: FastAPI runs it in a worker thread
+    repo_id: int,
+    request: Request,
+    flash: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+) -> HTMLResponse:
+    _require_admin_ui(request)
+    svc: CiService = request.app.state.service
+    repo_row = _repo_or_404(svc, repo_id)
+    return _render_template(
+        request,
+        "repo_limits.html",
+        "repos",
+        repo_id=repo_id,
+        limits=svc.resource_limits_view(repo_row),
+        **_repo_limits_extra(svc, repo_row),
+        flash=flash,
+        error=error,
+    )
+
+
+def _repo_limits_extra(svc: CiService, repo_row: dict[str, Any]) -> dict[str, Any]:
+    """Extra context for the limits page (suggestions are added here)."""
+    return {}
+
+
+@ui_router.post("/repos/{repo_id}/limits")
+async def ui_set_repo_limits(
+    repo_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    workflow: str = Form(default=""),
+    ram_mb: str = Form(default=""),
+    cpus: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    repo_row = _repo_or_404(svc, repo_id)
+    page = f"/repos/{repo_id}/limits"
+    try:
+        parsed_ram, parsed_cpus = _parse_limit_form(ram_mb, cpus)
+        svc.set_resource_limits(
+            ADMIN_PRINCIPAL,
+            repo_row["name"],
+            SetResourceLimitsRequest(
+                workflow=workflow.strip() or None, ram_mb=parsed_ram, cpus=parsed_cpus
+            ),
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
+    cleared = parsed_ram is None and parsed_cpus is None
+    msg = "Limits cleared" if cleared else "Limits saved"
+    return RedirectResponse(url=f"{page}?flash={quote_plus(msg)}", status_code=303)
 
 
 # ---- Tokens Page ----

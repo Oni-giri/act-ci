@@ -795,6 +795,24 @@ class Database:
             row = conn.execute("SELECT * FROM repos WHERE id = ?", (repo_id,)).fetchone()
             return dict(row)
 
+    def set_repo_resource_limits(
+        self,
+        repo_id: int,
+        *,
+        default_ram_mb: int | None,
+        default_cpus: float | None,
+    ) -> dict[str, Any] | None:
+        """Change only a repository's default limits, leaving its other settings alone."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET default_ram_mb = ?, default_cpus = ?, updated_at = ? WHERE id = ?",
+                (default_ram_mb, default_cpus, utc_now_iso(), repo_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM repos WHERE id = ?", (repo_id,)).fetchone()
+            return dict(row)
+
     # ---- Workflow Resource Limits ----
 
     def set_workflow_resource_limit(

@@ -247,6 +247,7 @@
                   <button type="submit" class="om-btn om-btn-g om-btn-sm">Run HEAD</button>
                 </form>
                 <a href="/repos?edit={{ r.id }}" class="om-btn om-btn-g om-btn-sm">Edit</a>
+                <a href="/repos/{{ r.id }}/limits" class="om-btn om-btn-g om-btn-sm">Limits</a>
                 <form method="post" action="/repos/{{ r.id }}/delete" style="margin:0">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="om-btn om-btn-d om-btn-sm om-hold" data-om-hold-form>

@@ -29,13 +29,17 @@ from act_ci.models import (
     Principal,
     RegisterRepoRequest,
     RepoPublicView,
+    ResourceLimitsView,
     RunLogsResponse,
     RunPublicView,
     RunResourceMetricsView,
+    ServerLimitsView,
+    SetResourceLimitsRequest,
     StepLogView,
     TriggerRunRequest,
     UnauthorizedError,
     ValidationApiError,
+    WorkflowLimitView,
 )
 from act_ci.security import (
     SecretBox,
@@ -606,6 +610,105 @@ class CiService:
 
     def delete_repo_admin(self, repo_id: int) -> bool:
         return self.db.delete_repo(repo_id)
+
+    # ---- Repository and workflow resource limits (UI, API and MCP) ----
+
+    def _check_limits_fit_budget(self, ram_mb: int | None, cpus: float | None) -> None:
+        """Explain clearly when a saved limit could never run on this server."""
+        if not self.settings.budgets_enabled:
+            return
+        ram_budget = self.settings.ram_budget_mb
+        cpu_budget = self.settings.cpu_budget
+        if ram_mb is not None and ram_budget is not None and ram_mb > ram_budget:
+            raise ValidationApiError(
+                f"RAM limit {ram_mb} MB is more than the server's run RAM budget of "
+                f"{ram_budget} MB (ACT_CI_RAM_BUDGET_MB). Use {ram_budget} MB or less."
+            )
+        if cpus is not None and cpu_budget is not None and cpus > cpu_budget + 1e-9:
+            raise ValidationApiError(
+                f"CPU limit {cpus:g} is more than the server's CPU budget of "
+                f"{cpu_budget:g} (ACT_CI_CPU_BUDGET). Use {cpu_budget:g} or less."
+            )
+
+    def resource_limits_view(self, repo_row: dict[str, Any]) -> ResourceLimitsView:
+        s = self.settings
+        return ResourceLimitsView(
+            repo=repo_row["name"],
+            default_ram_mb=repo_row.get("default_ram_mb"),
+            default_cpus=repo_row.get("default_cpus"),
+            workflows=[
+                WorkflowLimitView(
+                    workflow=w["workflow_path"],
+                    ram_mb=w.get("ram_mb"),
+                    cpus=w.get("cpus"),
+                    updated_at=w["updated_at"],
+                )
+                for w in self.db.list_workflow_resource_limits(repo_row["id"])
+            ],
+            server=ServerLimitsView(
+                enforced=s.budgets_enabled,
+                ram_budget_mb=s.ram_budget_mb,
+                cpu_budget=s.cpu_budget,
+                default_run_ram_mb=s.default_run_ram_mb if s.budgets_enabled else None,
+                default_run_cpus=s.default_run_cpus if s.budgets_enabled else None,
+            ),
+        )
+
+    def get_resource_limits(self, principal: Principal, repo_name: str) -> ResourceLimitsView:
+        name = (repo_name or "").strip()
+        self._require_role(
+            principal, ("admin", "operator", "viewer"), action="repos.limits.get", repo_name=name
+        )
+        repo_row = self.db.get_repo_by_name(name)
+        if not repo_row:
+            self._audit(principal, "repos.limits.get", "not_found:repo", repo_name=name)
+            raise NotFoundError(f"Repository '{name}' not found")
+        self._audit(principal, "repos.limits.get", "ok", repo_name=name)
+        return self.resource_limits_view(repo_row)
+
+    def set_resource_limits(
+        self,
+        principal: Principal,
+        repo_name: str,
+        req: SetResourceLimitsRequest,
+    ) -> ResourceLimitsView:
+        """Set or clear a repository's default limits, or one workflow's limits.
+
+        Both values are replaced: a missing or null value clears that limit. Clearing both
+        values of a workflow removes its entry, so it falls back to the repository's defaults.
+        """
+        name = (repo_name or "").strip()
+        self._require_role(
+            principal, ("admin", "operator"), action="repos.limits.set", repo_name=name
+        )
+        repo_row = self.db.get_repo_by_name(name)
+        if not repo_row:
+            self._audit(principal, "repos.limits.set", "not_found:repo", repo_name=name)
+            raise NotFoundError(f"Repository '{name}' not found")
+        try:
+            clean_ram, clean_cpus = self._validate_optional_resource_limits(req.ram_mb, req.cpus)
+            self._check_limits_fit_budget(clean_ram, clean_cpus)
+            workflow = (req.workflow or "").strip()
+            if workflow:
+                norm_wf = validate_relative_workspace_path(workflow)
+                if clean_ram is None and clean_cpus is None:
+                    self.db.delete_workflow_resource_limit(repo_row["id"], norm_wf)
+                else:
+                    self.set_workflow_resource_limit_admin(
+                        repo_row["id"], norm_wf, ram_mb=clean_ram, cpus=clean_cpus
+                    )
+            else:
+                self.db.set_repo_resource_limits(
+                    repo_row["id"], default_ram_mb=clean_ram, default_cpus=clean_cpus
+                )
+        except ValidationApiError as exc:
+            self._audit(
+                principal, "repos.limits.set", f"invalid_request:{exc.detail}", repo_name=name
+            )
+            raise
+        self._audit(principal, "repos.limits.set", "ok", repo_name=name)
+        refreshed = self.db.get_repo_by_id(repo_row["id"]) or repo_row
+        return self.resource_limits_view(refreshed)
 
     # ---- Log retention (admin UI only) ----
 
