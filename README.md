@@ -193,6 +193,21 @@ Replaced runs end with status `cancelled`, record `replaced_by_run_id` and `erro
 
 > **Do not use `cancel_outdated` for deployments or release workflows.** Cancelling a running job stops its containers immediately and does **not** roll back side effects it already performed.
 
+### Run only one job
+
+Pass `"job"` with a job ID from the workflow to run just that job (Act-CI passes it to `act -j`). Jobs it `needs` run too. The MCP `trigger_run` tool and the **Run workflow** form in the UI have the same option.
+
+```bash
+curl -sS -X POST "$ACT_CI_URL/api/v1/runs" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"repo": "my-service", "ref": "a1b2c3d4", "job": "unit-tests"}'
+```
+
+A job ID starts with a letter or `_` and uses only letters, digits, `-` and `_` (up to 100 characters); anything else is refused. `act` 0.2.98 runs one job at a time, so only one job can be chosen.
+
+These runs are **partial**: the API, MCP, callback and UI show `"partial": true` and the job, so a pass only means that job passed. A partial pass doesn't clear **Needs you**.
+
 ### Poll status, fetch logs, or cancel
 
 ```bash

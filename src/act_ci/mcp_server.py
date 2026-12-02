@@ -234,6 +234,15 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                         "maximum": 256,
                         "description": "Optional CPU core limit for this run (up to the server budget).",
                     },
+                    "job": {
+                        "type": "string",
+                        "maxLength": 100,
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$",
+                        "description": (
+                            "Optional job ID to run instead of every job (jobs it needs also run). "
+                            "The run is marked partial: a pass only covers that job."
+                        ),
+                    },
                 },
                 "required": ["repo"],
                 "additionalProperties": False,

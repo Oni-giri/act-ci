@@ -48,6 +48,9 @@ REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
 SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 GROUP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+# GitHub job IDs: start with a letter or '_', then letters, digits, '-' or '_'. The value is
+# passed to act as an argument, so it must never start with '-'.
+JOB_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")
 # Choices offered by "Clear old logs" in the admin UI, in days.
 LOG_RETENTION_CHOICES_DAYS = (7, 30, 90, 180, 365)
 MAX_LOG_RETENTION_DAYS = 3650
@@ -70,6 +73,22 @@ def compute_duration_seconds(started_at: str | None, finished_at: str | None) ->
     if not end_dt:
         return None
     return max(0.0, round((end_dt - start_dt).total_seconds(), 2))
+
+
+def validate_job_id(job: str | None) -> str | None:
+    """Return a safe job ID for act's -j, None when no job was chosen."""
+    if job is None:
+        return None
+    if not isinstance(job, str):
+        raise ValidationApiError("job must be a string")
+    if not job.strip():
+        return None
+    if job != job.strip() or not JOB_ID_RE.fullmatch(job):
+        raise ValidationApiError(
+            "job must be one job ID: start with a letter or '_', then use only letters, "
+            "digits, '-' or '_' (up to 100 characters)"
+        )
+    return job
 
 
 def validate_relative_workspace_path(rel_path: str, *, allow_git_dir: bool = False) -> str:
@@ -970,6 +989,7 @@ class CiService:
                 run_group = grp
             if req.cancel_outdated and not run_group:
                 raise ValidationApiError("cancel_outdated requires a non-empty group")
+            job_filter = validate_job_id(req.job)
             resolved_ram_mb, ram_limit_source, resolved_cpus, cpu_limit_source = (
                 self._resolve_run_limits(
                     repo_row=repo_row,
@@ -1021,6 +1041,7 @@ class CiService:
             ram_limit_source=ram_limit_source,
             cpu_limit_source=cpu_limit_source,
             allow_dind=effective_allow_dind,
+            job_filter=job_filter,
         )
 
         self._audit(
@@ -1086,6 +1107,7 @@ class CiService:
             masker.mask(row["run_group"]) if row.get("run_group") else None
         )
         replaced_by_shown: str | None = row.get("replaced_by_run_id")
+        job_shown: str | None = row.get("job_filter")
         wait_reason_shown: str | None = (
             masker.mask(wait_reason)
             if (wait_reason and row["status"] == "queued")
@@ -1103,6 +1125,7 @@ class CiService:
             group_shown = None
             replaced_by_shown = None
             wait_reason_shown = None
+            job_shown = None
         elif can_inspect_private and row["encrypted_payload"]:
             try:
                 payload = json.loads(self.secret_box.decrypt_str(row["encrypted_payload"]))
@@ -1168,6 +1191,8 @@ class CiService:
             group=group_shown,
             replaced_by_run_id=replaced_by_shown,
             resources=resources_view,
+            job=masker.mask(job_shown) if job_shown else None,
+            partial=bool(row.get("job_filter")),
         )
 
     def list_runs(
@@ -1337,6 +1362,7 @@ class CiService:
             private=bool(row["is_private"]),
             jobs=jobs_order,
             raw_log="\n".join(raw_chunks),
+            partial=bool(row.get("job_filter")),
         )
 
     def cancel_run(self, principal: Principal, run_id: str) -> RunPublicView:

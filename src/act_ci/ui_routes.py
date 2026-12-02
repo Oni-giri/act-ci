@@ -224,6 +224,12 @@ def _require_csrf(request: Request, csrf_token: str | None) -> None:
         raise ForbiddenError("Invalid or missing CSRF token")
 
 
+def _is_partial_run(r: Any) -> bool:
+    if isinstance(r, dict):
+        return bool(r.get("job_filter"))
+    return bool(getattr(r, "partial", False))
+
+
 def _filter_attention_runs(runs: list[Any]) -> list[Any]:
     """Return unresolved failures that need human attention.
 
@@ -242,6 +248,9 @@ def _filter_attention_runs(runs: list[Any]) -> list[Any]:
         if st in ("running", "queued"):
             seen_refs.add(key)
         elif st == "passed":
+            if _is_partial_run(r):
+                # Only some jobs ran, so this pass doesn't show a failure was fixed.
+                continue
             passed_repos.add(repo_name)
             seen_refs.add(key)
         elif st in ("failed", "timed_out"):
@@ -629,6 +638,7 @@ async def ui_trigger_run(
     group: str = Form(default=""),
     ram_mb: str = Form(default=""),
     cpus: str = Form(default=""),
+    job: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
@@ -654,6 +664,7 @@ async def ui_trigger_run(
         group=group.strip() or None,
         ram_mb=parsed_ram,
         cpus=parsed_cpus,
+        job=job.strip() or None,
     )
     run = svc.trigger_run(ADMIN_PRINCIPAL, req)
     return RedirectResponse(url=f"/runs/{run.id}", status_code=303)

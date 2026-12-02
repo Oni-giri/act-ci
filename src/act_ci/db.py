@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS runs (
     triggered_by TEXT NOT NULL,
     run_group TEXT,
     replaced_by_run_id TEXT,
+    job_filter TEXT,
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT
@@ -522,8 +523,34 @@ class Database:
                         "CREATE INDEX IF NOT EXISTS idx_run_resources_reservation "
                         "ON run_resources(reservation_active, slot_id)"
                     )
+
+                self._migrate_run_options(conn, now)
             finally:
                 conn.close()
+
+    @staticmethod
+    def _migrate_run_options(conn: sqlite3.Connection, now: str) -> None:
+        """Migration 9: run only chosen jobs (ACT-26)."""
+        cur9 = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 9"
+        ).fetchone()
+        if cur9:
+            return
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            run_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()
+            }
+            if "job_filter" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN job_filter TEXT")
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?)",
+                (now,),
+            )
+            conn.execute("COMMIT;")
+        except Exception:
+            conn.execute("ROLLBACK;")
+            raise
 
     # ---- Global Git Credential ----
 
@@ -926,6 +953,7 @@ class Database:
         ram_limit_source: str | None = None,
         cpu_limit_source: str | None = None,
         allow_dind: bool = False,
+        job_filter: str | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Queue a new run and optionally cancel older runs in the same (repo, group) atomically."""
         run_id = f"run_{uuid.uuid4().hex[:16]}"
@@ -937,8 +965,8 @@ class Database:
                 INSERT INTO runs (
                     id, repo_id, repo_name, requested_ref, workflow_path, event_name,
                     is_private, has_overlay, has_replacement_workflow, encrypted_payload,
-                    callback_url, status, triggered_by, run_group, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
+                    callback_url, status, triggered_by, run_group, job_filter, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -954,6 +982,7 @@ class Database:
                     callback_url,
                     triggered_by,
                     run_group,
+                    job_filter,
                     now,
                 ),
             )

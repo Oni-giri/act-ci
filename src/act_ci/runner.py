@@ -49,6 +49,7 @@ from act_ci.service import (
     compute_duration_seconds,
     is_disallowed_callback_ip,
     validate_callback_url,
+    validate_job_id,
     validate_relative_workspace_path,
 )
 from act_ci.security import SecretBox, SecretMasker
@@ -1427,6 +1428,7 @@ class RunnerWorker:
         artifact_addr: str | None = None,
         artifact_port: int | None = None,
         slot: Slot | None = None,
+        job: str | None = None,
     ) -> list[str]:
         """Build nektos/act v0.2.98 invocation using verified flags only (copy mode, JSON output)."""
         target_slot = slot or self.slot
@@ -1469,6 +1471,10 @@ class RunnerWorker:
             cmd.extend(["-P", f"{label}={default_image}"])
         if workflow_arg:
             cmd.extend(["-W", workflow_arg])
+        # Checked again here: the job ID becomes an act argument.
+        safe_job = validate_job_id(job)
+        if safe_job:
+            cmd.extend(["-j", safe_job])
         return cmd
 
     async def _invoke_act(
@@ -1521,6 +1527,7 @@ class RunnerWorker:
             artifact_dir=artifact_dir,
             artifact_addr=artifact_addr,
             slot=target_slot,
+            job=run_row.get("job_filter"),
         )
 
         act_home = run_tmp_dir / "act-home"
@@ -1871,7 +1878,8 @@ class RunnerWorker:
             return
         if not self.db.claim_callback_delivery(run_id):
             return
-        payload = {"run_id": run_id, "status": status}
+        payload: dict[str, Any] = {"run_id": run_id, "status": status}
+        payload.update(self._callback_result_details(run_id))
         allow_loopback = self.settings.allow_loopback_callbacks
         try:
             validate_callback_url(callback_url, allow_loopback=allow_loopback)
@@ -1901,6 +1909,16 @@ class RunnerWorker:
         except Exception as exc:
             logger.warning("Callback delivery failed for %s: %s", run_id, exc)
             self.db.set_callback_status(run_id, "delivery_failed")
+
+
+    def _callback_result_details(self, run_id: str) -> dict[str, Any]:
+        """Extra callback fields, so a partial run is never read as a full pass."""
+        row = self.db.get_run(run_id) or {}
+        details: dict[str, Any] = {}
+        if row.get("job_filter"):
+            details["partial"] = True
+            details["job"] = row["job_filter"]
+        return details
 
 
 class _RunCancelled(Exception):

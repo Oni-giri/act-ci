@@ -88,6 +88,14 @@ class TriggerRunRequest(BaseModel):
         allow_inf_nan=False,
         description="Optional CPU core limit for this run (up to the server's CPU budget).",
     )
+    job: str | None = Field(
+        default=None,
+        max_length=100,
+        description=(
+            "Optional job ID to run instead of the whole workflow (act -j). Jobs it needs "
+            "also run. The run is marked partial, so its result is not a full pass."
+        ),
+    )
 
 
 class RegisterRepoRequest(BaseModel):
@@ -169,6 +177,11 @@ class RunPublicView(BaseModel):
     group: str | None = None
     replaced_by_run_id: str | None = None
     resources: RunResourceMetricsView | None = None
+    job: str | None = None
+    partial: bool = Field(
+        default=False,
+        description="True when only some jobs ran (a job was chosen), so a pass is not a full pass.",
+    )
 
 
 class StepLogView(BaseModel):
@@ -198,3 +211,4 @@ class RunLogsResponse(BaseModel):
     private: bool
     jobs: list[JobLogGroupView]
     raw_log: str
+    partial: bool = False

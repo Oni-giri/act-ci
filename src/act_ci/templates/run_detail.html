@@ -38,6 +38,7 @@
         {% if run.group %}<input type="hidden" name="group" value="{{ run.group }}">{% endif %}
         {% if run.resources and run.resources.ram_limit_source == 'request' and run.resources.requested_ram_mb is not none %}<input type="hidden" name="ram_mb" value="{{ run.resources.requested_ram_mb }}">{% endif %}
         {% if run.resources and run.resources.cpu_limit_source == 'request' and run.resources.requested_cpus is not none %}<input type="hidden" name="cpus" value="{{ run.resources.requested_cpus }}">{% endif %}
+        {% if run.job %}<input type="hidden" name="job" value="{{ run.job }}">{% endif %}
         <button type="submit" class="om-btn om-btn-p">Re-run commit</button>
       </form>
     </div>
@@ -48,6 +49,7 @@
       {% if run.private %}<span class="om-mark om-m-sealed">Private</span>{% endif %}
       {% if run.has_overlay %}<span class="om-mark om-l-feat">overlay</span>{% endif %}
       {% if run.has_replacement_workflow %}<span class="om-mark om-m-adv om-mk-hollow">Replacement workflow</span>{% endif %}
+      {% if run.partial %}<span class="om-mark om-m-adv om-mk-hollow">Partial run</span>{% endif %}
       <span id="run-header-ratio" class="om-tline">
         <span class="om-ratio" style="width:90px" aria-hidden="true">
           {% if ns.total > 0 and ns.passed > 0 %}<span class="om-r-pass" style="width:{{ (ns.passed * 100) // ns.total }}%"></span>{% endif %}
@@ -100,6 +102,16 @@
       </div>
     </div>
   </div>
+
+  {% if run.partial %}
+  <div class="om-card" style="padding:14px 18px;display:flex;flex-direction:column;gap:4px">
+    <strong style="font-weight:600">Partial run: only some jobs ran</strong>
+    <span style="color:var(--ink-2)">
+      {% if run.job %}Only job <span class="om-mono">{{ run.job }}</span> and the jobs it needs ran.{% else %}A job was chosen for this run.{% endif %}
+      A pass here doesn't mean the whole workflow passed.
+    </span>
+  </div>
+  {% endif %}
 
   {% if overlay_info.overlay or overlay_info.replacement_workflow %}
   <section class="om-card">
@@ -242,6 +254,12 @@
         <span class="om-prop-k">Workflow</span>
         <span class="om-mono" style="font-size:12px">{{ run.workflow or '.github/workflows' }}</span>
       </div>
+      {% if run.partial %}
+      <div class="om-prop">
+        <span class="om-prop-k">Jobs</span>
+        <span><span class="om-mark om-m-adv om-mk-hollow">Partial</span>{% if run.job %} <span class="om-mono" style="font-size:12px">{{ run.job }}</span>{% endif %}</span>
+      </div>
+      {% endif %}
       <div class="om-prop">
         <span class="om-prop-k">Event</span>
         <span class="om-mono" style="font-size:12px">{{ run.event or 'push' }}</span>
