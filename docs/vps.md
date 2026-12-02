@@ -29,7 +29,7 @@ ACT_CI_LISTEN_PORT=8755
 ACT_CI_ADMIN_PASSWORD=replace-with-a-long-random-password
 
 # Optional: pin a specific release digest (defaults to the version in docker-compose.vps.yml)
-# ACT_CI_IMAGE=ghcr.io/oni-giri/act-ci:0.2.0@sha256:cada966ea9ba9b78e5e44491ab2b0810ecca8fb0ae2d832a199a5b093d47e3c2
+# ACT_CI_IMAGE=ghcr.io/oni-giri/act-ci:0.2.1@sha256:dd94abe288c193c776bd80af19c06f4feb2a8085e47f298a52ce380b95cb1a37
 EOF
 chmod 600 .env
 ```
