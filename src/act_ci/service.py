@@ -577,6 +577,27 @@ class CiService:
             raise NotFoundError(f"Repository id={repo_id} not found")
         return updated
 
+    def set_default_branch_secret_keys_admin(self, repo_id: int, keys: Any) -> None:
+        """Mark which secrets only runs of the default branch's latest commit get."""
+        clean: list[str] = []
+        for raw in keys:
+            key = str(raw).strip()
+            if not key:
+                continue
+            if not SECRET_KEY_RE.match(key):
+                raise ValidationApiError(
+                    f"Invalid secret name '{key}': must match ^[A-Za-z_][A-Za-z0-9_]*$"
+                )
+            clean.append(key)
+        repo = self.db.get_repo_by_id(repo_id)
+        if not repo:
+            raise NotFoundError(f"Repository id={repo_id} not found")
+        # Only keep marks for secrets that exist, so a secret added later isn't marked by surprise.
+        stored = set(json.loads(repo.get("secret_keys_json") or "[]"))
+        self.db.set_repo_default_branch_secret_keys(
+            repo_id, [k for k in clean if k in stored]
+        )
+
     def set_workflow_resource_limit_admin(
         self,
         repo_id: int,

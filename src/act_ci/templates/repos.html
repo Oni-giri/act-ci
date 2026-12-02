@@ -160,6 +160,28 @@
           </span>
         </div>
 
+        <div class="om-field-stack">
+          <label for="default-branch-secrets-text" class="om-label">Default branch only secrets</label>
+          <textarea id="default-branch-secrets-text" name="default_branch_secrets_text" rows="2" class="om-fld om-mono" placeholder="DEPLOY_TOKEN=..."></textarea>
+          <span class="om-hint">
+            Same format. Use this for deploy keys and anything a branch must not read.
+            Only runs of the latest commit on the default branch get these, as the Git server reports it.
+            Runs of other branches, tags or older commits, and runs with an overlay or replacement workflow, don't.
+          </span>
+          {% if edit_repo and edit_repo.secret_keys %}
+          <input type="hidden" name="default_branch_marks_shown" value="1">
+          <div style="display:flex;flex-wrap:wrap;gap:6px 16px" role="group" aria-label="Stored secrets that are default branch only">
+            {% for key in edit_repo.secret_keys %}
+            <label style="display:inline-flex;align-items:center;gap:6px">
+              <input type="checkbox" name="default_branch_secrets" value="{{ key }}" {% if key in edit_repo.default_branch_secret_keys %}checked{% endif %}>
+              <span class="om-mono">{{ key }}</span>
+            </label>
+            {% endfor %}
+          </div>
+          <span class="om-hint">Ticked stored secrets are default branch only.</span>
+          {% endif %}
+        </div>
+
         {% if allow_dind_jobs %}
         {% set cur_dind = (edit_repo and edit_repo.allow_dind) %}
         <div class="om-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
@@ -237,7 +259,7 @@
             <td class="om-mono" style="font-size:12.5px;font-variant-numeric:tabular-nums">{{ r.timeout_seconds }} s</td>
             <td style="font-variant-numeric:tabular-nums;color:var(--ink-2)">
               {% if r.secret_keys %}
-                {{ r.secret_keys|length }} key(s)
+                {{ r.secret_keys|length }} key(s){% if r.default_branch_secret_keys %} · {{ r.default_branch_secret_keys|length }} default branch only{% endif %}
               {% else %}
                 <span style="color:var(--ink-subtle)">0 keys</span>
               {% endif %}

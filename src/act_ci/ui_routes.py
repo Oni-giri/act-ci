@@ -37,6 +37,7 @@ from act_ci.security import (
     CsrfSigner,
     LoginRateLimiter,
 )
+from act_ci.branch_secrets import default_branch_only_keys
 from act_ci.service import CiService
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -778,6 +779,9 @@ async def ui_repos_page(
             "timeout_seconds": r["timeout_seconds"],
             "allow_dind": bool(cfg.allow_dind_jobs and r.get("allow_dind")),
             "secret_keys": sec_keys,
+            "default_branch_secret_keys": sorted(
+                default_branch_only_keys(r) & set(sec_keys)
+            ),
             "updated_at": r["updated_at"],
         }
         repo_items.append(item)
@@ -837,13 +841,16 @@ async def ui_create_repo(
     timeout_seconds: int = Form(default=DEFAULT_TIMEOUT_SECONDS),
     allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
+    default_branch_secrets_text: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
         secrets_dict = _parse_dotenv_secrets(secrets_text)
-        svc.create_repo_admin(
+        default_branch_secrets = _parse_dotenv_secrets(default_branch_secrets_text)
+        secrets_dict.update(default_branch_secrets)
+        created = svc.create_repo_admin(
             name=name,
             git_url=git_url,
             credential_type=credential_type,
@@ -853,6 +860,8 @@ async def ui_create_repo(
             allow_dind=bool(allow_dind),
             secrets_dict=secrets_dict,
         )
+        if default_branch_secrets:
+            svc.set_default_branch_secret_keys_admin(created["id"], default_branch_secrets)
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
     except ApiError as exc:
         from urllib.parse import quote_plus
@@ -876,12 +885,24 @@ async def ui_update_repo(
     allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
     clear_secrets: str | None = Form(default=None),
+    default_branch_secrets_text: str = Form(default=""),
+    default_branch_secrets: list[str] = Form(default=[]),
+    default_branch_marks_shown: str | None = Form(default=None),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
         secrets_updates = _parse_dotenv_secrets(secrets_text)
+        new_default_branch_secrets = _parse_dotenv_secrets(default_branch_secrets_text)
+        secrets_updates.update(new_default_branch_secrets)
+        existing = svc.db.get_repo_by_id(repo_id)
+        # Without the tick boxes on the form, keep the marks the repository already has.
+        marked = (
+            set(default_branch_secrets)
+            if default_branch_marks_shown
+            else (default_branch_only_keys(existing) if existing else set())
+        )
         svc.update_repo_admin(
             repo_id,
             name=name,
@@ -895,6 +916,8 @@ async def ui_update_repo(
             secrets_updates=secrets_updates,
             replace_secrets=bool(clear_secrets),
         )
+        marked |= set(new_default_branch_secrets)
+        svc.set_default_branch_secret_keys_admin(repo_id, marked)
         return RedirectResponse(url="/repos?flash=Repository+updated", status_code=303)
     except ApiError as exc:
         from urllib.parse import quote_plus
