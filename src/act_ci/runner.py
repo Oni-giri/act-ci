@@ -1220,7 +1220,10 @@ class RunnerWorker:
                 # overlay files and a replacement workflow are written.
                 try:
                     await asyncio.to_thread(
-                        check_docker_off_workspace, workspace_dir, workflow_arg
+                        check_docker_off_workspace,
+                        workspace_dir,
+                        workflow_arg,
+                        run_row.get("event_name") or "push",  # act's default event
                     )
                 except DockerAccessRefused as exc:
                     raise _WorkflowRefused(str(exc)) from None

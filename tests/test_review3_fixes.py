@@ -293,7 +293,7 @@ def test_docker_off_workflows_asking_for_docker_access_are_refused(tmp_path: Pat
 
     ws = _ws(tmp_path, _ci(workflow))
     with pytest.raises(DockerAccessRefused):
-        check_docker_off_workspace(ws, None)
+        check_docker_off_workspace(ws, None, "pull_request")
     with pytest.raises(DockerAccessRefused):
         check_docker_off_workspace(ws, WF)
 
@@ -306,7 +306,7 @@ def test_docker_off_checks_what_act_reads(tmp_path: Path) -> None:
         "ci/build.yml": JOB + "    container:\n      image: node:20\n      options: --shm-size 1g\n",
         ".github/workflows/ci.yml": "jobs:\n  a:\n    uses: ./.github/workflows/inner.yml@v1\n",
         ".github/workflows/inner.yml@v1": bad,
-        "other/x.yml": bad,
+        "other/x.yml": bad.replace("on: workflow_call", "on: push"),
     })
     # A -W file outside .github/workflows is checked, and other files act won't read aren't.
     check_docker_off_workspace(ws, "ci/build.yml")
@@ -330,10 +330,10 @@ async def test_docker_off_runs_check_the_replacement_workflow(tmp_path: Path, al
     app.state.service.create_repo_admin(name="app", git_url=str(repo_dir), allow_dind=allow_dind)
     svc = app.state.service
     good = svc.trigger_run(ADMIN, TriggerRunRequest(
-        repo="app", ref="main", replacement_workflow=JOB + "    container: {image: x, options: --shm-size 1g}\n    steps: []\n",
+        repo="app", ref="main", event="pull_request", replacement_workflow=JOB + "    container: {image: x, options: --shm-size 1g}\n    steps: []\n",
     ))
     bad = svc.trigger_run(ADMIN, TriggerRunRequest(
-        repo="app", ref="main", overlay={".github/workflows/ci.yml": JOB + "    container: {image: x, options: --privileged}\n"},
+        repo="app", ref="main", event="pull_request", overlay={".github/workflows/ci.yml": JOB + "    container: {image: x, options: --privileged}\n"},
         cancel_outdated=False,
     ))
     await app.state.worker.start()
@@ -661,3 +661,54 @@ def test_other_container_expressions_are_still_refused(tmp_path: Path) -> None:
         ))
         with pytest.raises(DockerAccessRefused):
             check_docker_off_workspace(ws, None)
+
+
+BAD_JOBS = "jobs:\n  d:\n    runs-on: x\n    container: {image: x, options: --privileged}\n"
+
+
+@pytest.mark.parametrize(
+    "on,event,checked",
+    [
+        ("on: workflow_dispatch\n", "push", False),
+        ("on: workflow_dispatch\n", "workflow_dispatch", True),
+        ("on: [release, schedule]\n", "push", False),
+        ("on: [push, release]\n", "push", True),
+        ("on:\n  release: {types: [published]}\n", "pull_request", False),
+        ("on:\n  pull_request:\n    branches: [main]\n", "pull_request", True),
+        ("on: ${{ x }}\n", "push", True),
+        ("on: [push, {a: b}]\n", "release", True),
+        ("on: 1\n", "push", False),
+        ("on:\n", "push", True),
+        ("name: no trigger\n", "push", True),
+        ("on: release\n", None, False),  # act's default event is push
+        ("on: push\n", None, True),
+    ],
+)
+def test_docker_off_checks_only_workflows_act_runs_for_the_event(
+    tmp_path: Path, on: str, event: str | None, checked: bool
+) -> None:
+    from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
+
+    ws = _ws(tmp_path, {
+        ".github/workflows/ci.yml": "on: [push, pull_request, workflow_dispatch]\njobs:\n  a:\n    runs-on: x\n    steps: []\n",
+        ".github/workflows/deploy.yml": on + BAD_JOBS,
+    })
+    if checked:
+        with pytest.raises(DockerAccessRefused, match="deploy.yml"):
+            check_docker_off_workspace(ws, None, event)
+    else:
+        check_docker_off_workspace(ws, None, event)
+    # A chosen workflow file is always checked.
+    with pytest.raises(DockerAccessRefused):
+        check_docker_off_workspace(ws, ".github/workflows/deploy.yml", event)
+
+
+def test_local_reusable_workflows_are_checked_whatever_their_trigger(tmp_path: Path) -> None:
+    from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
+
+    ws = _ws(tmp_path, {
+        ".github/workflows/ci.yml": "on: push\njobs:\n  a:\n    uses: ./.github/workflows/inner.yml\n",
+        ".github/workflows/inner.yml": "on: workflow_call\n" + BAD_JOBS,
+    })
+    with pytest.raises(DockerAccessRefused, match="inner.yml"):
+        check_docker_off_workspace(ws, None, "push")

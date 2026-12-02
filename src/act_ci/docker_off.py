@@ -64,33 +64,62 @@ class DockerAccessRefused(WorkflowRefused):
     """The workflow asks for Docker access this run doesn't have."""
 
 
-def check_docker_off_workspace(workspace_dir: Path, workflow_arg: str | None) -> None:
-    """Raise ``DockerAccessRefused`` if what act will read asks for more Docker access."""
+def check_docker_off_workspace(
+    workspace_dir: Path, workflow_arg: str | None, event: str | None = None
+) -> None:
+    """Raise ``DockerAccessRefused`` if what act will run asks for more Docker access.
+
+    In a folder of workflows (``.github/workflows`` when no workflow was chosen), only those
+    act runs for ``event`` (act's default is ``push``) are checked, plus the local reusable
+    workflows they call; a workflow whose ``on:`` can't be read is checked too. A chosen
+    workflow file is always checked.
+    """
     start = workflow_arg or DEFAULT_WORKFLOWS_DIR
-    pending: list[str] = []
+    event = event or "push"
+    pending: list[tuple[str, bool]] = []  # (path, only if it runs for the event)
     start_path = workspace_dir / start
     if start_path.is_dir():
         for root, dirs, files in os.walk(start_path, followlinks=False):
             dirs.sort()
             for name in sorted(files):
                 if name.endswith(WORKFLOW_SUFFIXES):
-                    pending.append((Path(root) / name).relative_to(workspace_dir).as_posix())
+                    rel = (Path(root) / name).relative_to(workspace_dir).as_posix()
+                    pending.append((rel, True))
     elif start_path.exists():
-        pending.append(posixpath.normpath(start))
+        pending.append((posixpath.normpath(start), False))
     checked: set[str] = set()
     while pending:
-        rel = pending.pop(0)
+        rel, by_event = pending.pop(0)
         if rel in checked:
+            continue
+        doc = _read_workflow(workspace_dir, rel)
+        if by_event and not runs_for_event(doc, event):
             continue
         checked.add(rel)
         local_uses: list[str] = []
-        check_workflow_document(_read_workflow(workspace_dir, rel), rel, local_uses)
+        check_workflow_document(doc, rel, local_uses)
         for uses in local_uses:
             # act reads the path as written; also check it without an @ref, in case.
             for candidate in {uses[2:], uses[2:].split("@", 1)[0]}:
                 path = workspace_dir / candidate
                 if candidate and path.is_file():
-                    pending.append(posixpath.normpath(candidate))
+                    pending.append((posixpath.normpath(candidate), False))
+
+
+def runs_for_event(doc: Any, event: str) -> bool:
+    """Whether act runs this workflow for ``event``. True when ``on:`` can't be read."""
+    if not isinstance(doc, dict):
+        return True
+    on = doc.get("on")
+    if isinstance(on, str):
+        return "${{" in on or on == event
+    if isinstance(on, list):
+        if not all(isinstance(item, str) and "${{" not in item for item in on):
+            return True
+        return event in on
+    if isinstance(on, dict):
+        return event in on or any("${{" in key for key in on)
+    return True
 
 
 def _read_workflow(workspace_dir: Path, rel: str) -> Any:
