@@ -63,9 +63,9 @@ def ram_suggestions(db: Database, settings: Settings, repo_row: dict[str, Any]) 
     """RAM suggestions for one repository, one per (workflow, event).
 
     Comparable runs have the same repository, workflow and event, finished their work
-    (passed or failed), had no overlay or replacement workflow, and have a whole-run peak
-    measured by cgroup v2. Sampled values are never used. Runs that ran out of memory don't
-    count: they only show that their limit was too low.
+    (passed or failed), had no overlay or replacement workflow, ran every job (not only one,
+    ACT-26), and have a whole-run peak measured by cgroup v2. Sampled values are never used.
+    Runs that ran out of memory don't count: they only show that their limit was too low.
     """
     repo_id = repo_row["id"]
     status_marks = ",".join("?" for _ in COMPLETED_RUN_STATUSES)
@@ -78,6 +78,7 @@ def ram_suggestions(db: Database, settings: Settings, repo_row: dict[str, Any]) 
             WHERE r.repo_id = ?
               AND r.status IN ({status_marks})
               AND r.has_overlay = 0 AND r.has_replacement_workflow = 0
+              AND COALESCE(r.job_filter, '') = ''
               AND rr.measurement_source = ?
               AND rr.peak_ram_bytes IS NOT NULL AND rr.peak_ram_bytes > 0
               AND rr.oom_killed = 0

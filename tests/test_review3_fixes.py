@@ -409,3 +409,33 @@ async def test_partial_run_never_overwrites_the_full_run_status(tmp_path: Path) 
     for s in fake.statuses:
         final[s["context"]] = s["state"]
     assert final == {"act-ci/ci.yml": "failure", "act-ci/ci.yml/lint": "success"}
+
+
+# ---- 5. RAM suggestions only count runs of every job (ACT-10) ----
+
+
+def test_ram_suggestions_ignore_runs_of_one_job(tmp_path: Path) -> None:
+    from act_ci import insights
+    from act_ci.cgroup_ctl import MEASUREMENT_SOURCE_CGROUP_V2
+
+    app = make_app(tmp_path, FakeGitHub())
+    repo = app.state.service.create_repo_admin(
+        name="app", git_url="https://github.com/example/app.git", credential_type="none"
+    )
+    svc, db = app.state.service, app.state.db
+
+    def finished(job: str | None, peak_mib: int) -> None:
+        r = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref="main", workflow=WF, job=job, reuse=False))
+        db.finish_run(r.id, status="passed", exit_code=0)
+        db.upsert_run_resources(
+            r.id, peak_ram_bytes=peak_mib * 1024 * 1024,
+            measurement_source=MEASUREMENT_SOURCE_CGROUP_V2, oom_killed=False,
+        )
+
+    for _ in range(10):
+        finished("lint", 200)
+    assert not any(s["ready"] for s in insights.ram_suggestions(db, app.state.settings, repo))
+    for _ in range(10):
+        finished(None, 900)
+    sug = insights.ram_suggestions(db, app.state.settings, repo)
+    assert [s["runs"] for s in sug if s["ready"]] == [10]
