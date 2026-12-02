@@ -214,7 +214,7 @@ def test_ui_limits_page_sets_and_clears_and_repo_edit_keeps_limits(tmp_path: Pat
         page_path = f"/repos/{repo['id']}/limits"
         csrf = _csrf(client, page_path)
         page = client.get(page_path).text
-        assert "How a run&#39;s limit is chosen" in page or "How a run's limit is chosen" in page
+        assert "How a run's limit is chosen" in page
         assert "6144 MB" in page
 
         r = client.post(

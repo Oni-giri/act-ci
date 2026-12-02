@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
+from act_ci import insights
 from act_ci.admin_access import (
     REFUSED_MESSAGE,
     AdminAccess,
@@ -40,7 +41,7 @@ from act_ci.security import (
     CsrfSigner,
     LoginRateLimiter,
 )
-from act_ci.service import CiService
+from act_ci.service import CiService, validate_relative_workspace_path
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -973,8 +974,12 @@ def ui_repo_limits_page(  # sync on purpose: FastAPI runs it in a worker thread
 
 
 def _repo_limits_extra(svc: CiService, repo_row: dict[str, Any]) -> dict[str, Any]:
-    """Extra context for the limits page (suggestions are added here)."""
-    return {}
+    """Suggested RAM limits for the limits page."""
+    return {
+        "suggestions": insights.ram_suggestions(svc.db, svc.settings, repo_row),
+        "suggestion_min_runs": insights.SUGGESTION_MIN_RUNS,
+        "suggestion_headroom_pct": round(insights.SUGGESTION_HEADROOM * 100),
+    }
 
 
 @ui_router.post("/repos/{repo_id}/limits")
@@ -1005,6 +1010,93 @@ async def ui_set_repo_limits(
     cleared = parsed_ram is None and parsed_cpus is None
     msg = "Limits cleared" if cleared else "Limits saved"
     return RedirectResponse(url=f"{page}?flash={quote_plus(msg)}", status_code=303)
+
+
+@ui_router.post("/repos/{repo_id}/limits/accept")
+async def ui_accept_ram_suggestion(
+    repo_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    workflow: str = Form(default=""),
+    ram_mb: str = Form(...),
+) -> Response:
+    """Save a suggested RAM limit for a workflow (or the repository), keeping its CPU limit."""
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    repo_row = _repo_or_404(svc, repo_id)
+    page = f"/repos/{repo_id}/limits"
+    try:
+        parsed_ram, _ = _parse_limit_form(ram_mb, "")
+        if parsed_ram is None:
+            raise ValidationApiError("RAM must be a whole number of MB")
+        wf = workflow.strip() or None
+        current = svc.resource_limits_view(repo_row)
+        if wf:
+            norm_wf = validate_relative_workspace_path(wf)
+            keep_cpus = next(
+                (w.cpus for w in current.workflows if w.workflow == norm_wf), None
+            )
+        else:
+            keep_cpus = current.default_cpus
+        svc.set_resource_limits(
+            ADMIN_PRINCIPAL,
+            repo_row["name"],
+            SetResourceLimitsRequest(workflow=wf, ram_mb=parsed_ram, cpus=keep_cpus),
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
+    msg = f"Saved {parsed_ram} MB RAM for {wf or 'the repository'}"
+    return RedirectResponse(url=f"{page}?flash={quote_plus(msg)}", status_code=303)
+
+
+# ---- Impact page ----
+
+
+@ui_router.get("/impact", response_class=HTMLResponse)
+def ui_impact_page(  # sync on purpose: FastAPI runs it in a worker thread
+    request: Request,
+    days: int = Query(default=insights.DEFAULT_IMPACT_WINDOW_DAYS),
+    flash: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+) -> HTMLResponse:
+    _require_admin_ui(request)
+    svc: CiService = request.app.state.service
+    cfg: Settings = request.app.state.settings
+    summary = insights.impact_summary(
+        svc.db, cfg, days=days, slot_count=len(cfg.effective_docker_hosts())
+    )
+    return _render_template(
+        request,
+        "impact.html",
+        "impact",
+        summary=summary,
+        window_choices=insights.IMPACT_WINDOW_CHOICES_DAYS,
+        impact_repos=[{"id": r["id"], "name": r["name"]} for r in svc.db.list_repos()],
+        flash=flash,
+        error=error,
+    )
+
+
+@ui_router.post("/impact/settings")
+async def ui_save_impact_settings(
+    request: Request,
+    csrf_token: str = Form(default=""),
+    rate_per_minute: str = Form(default=""),
+    repo_ids: list[int] = Form(default=[]),
+    days: int = Form(default=insights.DEFAULT_IMPACT_WINDOW_DAYS),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    try:
+        rate = insights.parse_rate(rate_per_minute)
+        insights.save_impact_settings(svc.db, rate_per_minute=rate, repo_ids=repo_ids)
+    except ApiError as exc:
+        return RedirectResponse(
+            url=f"/impact?days={days}&error={quote_plus(exc.detail)}", status_code=303
+        )
+    return RedirectResponse(url=f"/impact?days={days}&flash=Settings+saved", status_code=303)
 
 
 # ---- Tokens Page ----

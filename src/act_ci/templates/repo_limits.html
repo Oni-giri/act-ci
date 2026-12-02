@@ -133,4 +133,60 @@
       </div>
     </form>
   </section>
+
+  <section class="om-card" style="overflow:hidden" aria-label="Suggested RAM limits">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Suggested RAM limits</h2>
+    </div>
+    <div class="om-card-b" style="display:flex;flex-direction:column;gap:8px">
+      <p style="margin:0;color:var(--ink-2)">
+        After {{ suggestion_min_runs }} comparable runs, Act-CI suggests the highest whole-run RAM peak plus {{ suggestion_headroom_pct }}%.
+        Comparable runs have the same workflow and event, passed or failed, and had no overlay or replacement workflow.
+        Only peaks measured by cgroup v2 count, never sampled ones, so suggestions need a RAM and CPU budget on this server.
+        Runs that ran out of memory don't count: they only show that their limit was too low.
+        Nothing changes until you click <strong>Use</strong>, which saves it as that workflow's RAM limit for every event, or as the repository default for runs that named no workflow. The CPU limit stays as it is.
+      </p>
+    </div>
+    {% if suggestions %}
+    <div style="overflow-x:auto">
+      <table class="om-table">
+        <thead>
+          <tr><th>Workflow</th><th>Event</th><th>Measured runs</th><th>Highest peak</th><th>Now</th><th>Suggested</th><th style="text-align:right">Actions</th></tr>
+        </thead>
+        <tbody>
+          {% for sg in suggestions %}
+          <tr>
+            <td class="om-mono" style="font-size:12.5px">{% if sg.workflow %}{{ sg.workflow }}{% else %}<span style="color:var(--ink-subtle)">all workflows (repository default)</span>{% endif %}</td>
+            <td class="om-mono" style="font-size:12.5px">{{ sg.event }}</td>
+            <td style="font-variant-numeric:tabular-nums">{{ sg.runs }}{% if sg.oom_runs %} <span class="om-mark om-m-block" style="margin-left:4px">{{ sg.oom_runs }} out of memory</span>{% endif %}</td>
+            <td class="om-mono" style="font-size:12.5px">{% if sg.peak_mb %}{{ sg.peak_mb }} MB{% else %}-{% endif %}</td>
+            <td class="om-mono" style="font-size:12.5px">{% if sg.current_ram_mb is not none %}{{ sg.current_ram_mb }} MB ({{ sg.current_source }}){% else %}none{% endif %}</td>
+            <td class="om-mono" style="font-size:12.5px">
+              {% if sg.ready %}{{ sg.suggested_ram_mb }} MB{% else %}<span style="color:var(--ink-subtle)">needs {{ sg.runs_needed }} more</span>{% endif %}
+              {% if sg.oom_warning %}<div class="om-hint" style="white-space:normal">A run ran out of memory{% if sg.oom_max_limit_mb %} at {{ sg.oom_max_limit_mb }} MB{% endif %}, so it needs more than that.</div>{% endif %}
+              {% if sg.over_budget %}<div class="om-hint" style="white-space:normal">More than the server's RAM budget, so it can't be saved.</div>{% endif %}
+            </td>
+            <td style="text-align:right">
+              {% if sg.ready and not sg.over_budget and not sg.same_as_current %}
+              <form method="post" action="/repos/{{ repo_id }}/limits/accept" style="margin:0">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="workflow" value="{{ sg.workflow or '' }}">
+                <input type="hidden" name="ram_mb" value="{{ sg.suggested_ram_mb }}">
+                <button type="submit" class="om-btn om-btn-g om-btn-sm">Use {{ sg.suggested_ram_mb }} MB</button>
+              </form>
+              {% elif sg.same_as_current %}
+              <span class="om-hint">Already set</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div style="padding:0 18px 18px">
+      <div class="om-empty">No measured runs yet.</div>
+    </div>
+    {% endif %}
+  </section>
 {% endblock %}

@@ -231,6 +231,9 @@
             {{ icon_board() }}Repositories
             <span class="om-count">{{ nav_repos_count }}</span>
           </a>
+          <a class="om-nav {% if active_nav == 'impact' %}om-nav-on{% endif %}" href="/impact" {% if active_nav == 'impact' %}aria-current="page"{% endif %}>
+            {{ icon_pipeline() }}Impact
+          </a>
         </div>
 
         {% if sidebar_repos %}
@@ -283,6 +286,7 @@
   <nav class="om-mobile-nav" aria-label="Mobile navigation">
     <a class="om-nav {% if active_nav == 'runs' %}om-nav-on{% endif %}" href="/runs">Runs</a>
     <a class="om-nav {% if active_nav == 'repos' %}om-nav-on{% endif %}" href="/repos">Repos</a>
+    <a class="om-nav {% if active_nav == 'impact' %}om-nav-on{% endif %}" href="/impact">Impact</a>
     <a class="om-nav {% if active_nav == 'tokens' %}om-nav-on{% endif %}" href="/tokens">Tokens</a>
     <a class="om-nav {% if active_nav == 'activity' %}om-nav-on{% endif %}" href="/activity">Activity</a>
     <span style="display:inline-flex;align-items:center;gap:6px;padding:0 6px;font-size:12.5px;color:var(--ink-2)">

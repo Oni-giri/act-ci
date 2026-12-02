@@ -249,6 +249,23 @@ curl -sS -X PUT "$ACT_CI_URL/api/v1/repos/my-service/limits" \
 
 The MCP tools `get_resource_limits` and `set_resource_limits` do the same.
 
+### Suggested RAM limits
+
+The **Limits** page also suggests a RAM limit once a workflow has at least 10 comparable runs: the highest whole-run RAM peak plus 30%. Comparable runs have the same repository, workflow and event, passed or failed, and had no overlay or replacement workflow. Only peaks measured by cgroup v2 count, never sampled ones, so suggestions need a RAM and CPU budget. A run that ran out of memory isn't used: it only shows that its limit was too low, and the page warns when that limit was as high as the suggestion.
+
+Nothing is applied automatically. Click **Use** to save a suggestion as the workflow's RAM limit (or as the repository default for runs that named no workflow). The CPU limit stays as it is.
+
+## Impact page
+
+**Impact** shows, for the last 7, 30, 90 or 365 days:
+
+- how long runs waited before starting (average, median, 95th percentile and longest),
+- time at full capacity (every slot busy) and time with runs waiting in the queue,
+- how many runs were replaced by a newer run (`cancel_outdated`),
+- an **estimated GitHub cost avoided**.
+
+The estimate is off until you set a rate (US dollars per minute, such as the price of the GitHub-hosted runner you would otherwise use) and choose the repositories to count. Act-CI can't tell which repositories are private, and GitHub doesn't charge for public ones. Only completed work counts: jobs of runs that passed or failed, where every step finished, each rounded up to a full minute. Act-CI's own clone and cleanup steps, and cancelled, timed-out and replaced runs, don't count. GitHub's included minutes and your server's costs aren't subtracted, and jobs may take a different time on GitHub. The page lists these assumptions.
+
 ---
 
 ## Connecting Coding Agents via MCP
