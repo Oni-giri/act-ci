@@ -10,6 +10,7 @@ Starts Act-CI and the isolated Docker-in-Docker sidecar with plain Docker Compos
 6. Verifies the Activity page (/activity) recorded every API and MCP call, and `docker ps -a` inside the DinD sidecar is empty.
 7. Checks the job firewall: the job can't reach this computer through its gateway or the cloud
    metadata address, but can reach the internet; once the repository allows the gateway, it can.
+   It reaches the dependency cache through the slot's proxy, but no other port on that address.
 """
 
 from __future__ import annotations
@@ -155,8 +156,13 @@ def _start_host_listener() -> int:
     return int(server.server_address[1])
 
 
-def _add_network_probe(gateway: str, port: int) -> list[str]:
-    targets = [f"{gateway}:{port}", "169.254.169.254:80", "github.com:443"]
+def _add_network_probe(gateway: str, port: int, cache_proxy: str) -> list[str]:
+    # The firewall lets jobs reach the cache proxy's port only (ACT-30 with ACT-11), so another
+    # port on the proxy's address stays blocked.
+    proxy_host = cache_proxy.rpartition(":")[0]
+    targets = [
+        f"{gateway}:{port}", "169.254.169.254:80", "github.com:443", f"{proxy_host}:8080"
+    ]
     repo = "/data/fixtures/smoke-repo"
     _exec("web", f"cat > {repo}/netprobe.js", stdin=NET_PROBE_JS)
     steps = (
@@ -195,7 +201,8 @@ def _run_and_wait(auth_hdr: dict[str, str]) -> tuple[str, str]:
     return live["run"]["status"], log
 
 
-def _add_admin_probe() -> None:
+def _add_admin_probe() -> str:
+    """Add the admin page probe, and return the cache proxy's address."""
     """Make the job try every address it could use to reach the admin pages."""
     web_addresses = _exec("web", "hostname -i").split()
     gateways = [
@@ -232,6 +239,7 @@ def _add_admin_probe() -> None:
     )
     _exec("web", f"cat >> {repo}/.github/workflows/ci.yml", stdin=steps)
     _exec("web", f"cd {repo} && git add . && git commit -q -m 'add admin probe'")
+    return proxy
 
 
 def main() -> None:
@@ -318,10 +326,10 @@ def main() -> None:
             check=True,
         )
 
-        _add_admin_probe()
+        cache_proxy = _add_admin_probe()
         gateway = _exec("docker", "ip route | awk '/^default/ {print $3}'")
         listener_port = _start_host_listener()
-        net_targets = _add_network_probe(gateway, listener_port)
+        net_targets = _add_network_probe(gateway, listener_port, cache_proxy)
 
         # 1. Create an operator token through the Web UI
         code, tok_html, _ = _http("GET", "/tokens")
@@ -409,6 +417,8 @@ def main() -> None:
         assert probes.get(net_targets[0]) in BLOCKED_CODES, probes
         assert probes.get(net_targets[1]) in BLOCKED_CODES, probes
         assert probes.get(net_targets[2]) == "open", probes
+        assert probes.get(net_targets[3]) in BLOCKED_CODES, probes
+        assert "LEVEL3_CACHE_STATUS_204" in job_log, "The job couldn't reach the cache proxy"
         assert probes.get("dns") == "ok", probes
 
         code, detail_html, _ = _http("GET", f"/runs/{run_id}")
