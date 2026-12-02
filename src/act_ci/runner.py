@@ -2004,6 +2004,8 @@ class RunnerWorker:
         )
         if cache_url is not None:
             cmd.extend(["--env", f"ACTIONS_CACHE_URL={cache_url}"])
+        # Raw sockets could send packets the job firewall doesn't expect (ACT-30).
+        cmd.extend(["--container-cap-drop", "NET_RAW"])
         if allow_dind:
             cmd.extend(
                 [

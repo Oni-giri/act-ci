@@ -510,3 +510,17 @@ def test_replaced_by_is_kept_only_for_cancelled_runs(tmp_path: Path, final: str)
     db.finish_run(old.id, status=final, exit_code=0 if final == "passed" else 1)
     row = db.get_run(old.id)
     assert row["replaced_by_run_id"] == (new.id if final == "cancelled" else None)
+
+
+# ---- 7. Jobs get no raw sockets (ACT-30) ----
+
+
+@pytest.mark.parametrize("allow_dind", [False, True])
+def test_act_drops_net_raw_for_every_job(tmp_path: Path, allow_dind: bool) -> None:
+    app = make_app(tmp_path, FakeGitHub())
+    cmd = app.state.worker.build_act_command(
+        default_image="img", event_name="push", workflow_arg=None,
+        workspace_dir=Path("/tmp/ws"), secret_file=Path("/tmp/s"), allow_dind=allow_dind,
+    )
+    drops = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--container-cap-drop"]
+    assert drops == ["NET_RAW"]
