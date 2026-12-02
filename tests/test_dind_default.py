@@ -20,6 +20,15 @@ def test_vps_setup_turns_off_docker_inside_jobs() -> None:
     assert "ACT_CI_ALLOW_DIND_JOBS=0" in guide
 
 
+def test_multi_slot_setup_also_turns_off_docker_inside_jobs() -> None:
+    # docker-compose.multi.yml is used on servers too, so it gets the VPS default.
+    multi = (REPO_ROOT / "docker-compose.multi.yml").read_text(encoding="utf-8")
+    assert 'ACT_CI_ALLOW_DIND_JOBS: "${ACT_CI_ALLOW_DIND_JOBS:-0}"' in multi
+    # The single-slot local setup keeps it on, as before.
+    local = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert 'ACT_CI_ALLOW_DIND_JOBS: "${ACT_CI_ALLOW_DIND_JOBS:-1}"' in local
+
+
 def test_repos_page_explains_the_risk_where_docker_is_turned_on(
     test_settings: Settings,
 ) -> None:
