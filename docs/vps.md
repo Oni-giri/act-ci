@@ -145,6 +145,7 @@ Store `BACKUP_DIR` off the VPS in encrypted storage. You do **not** need to back
      ```
    - Wait until the list is empty (`[]`).
 2. **Take a backup** of `/data/act_ci.db` and `/data/master.key` (see Section 3) before upgrading — schema migrations run automatically on startup.
+   - **From 0.2.1 or older:** the first start moves all step logs into a new format. It needs free disk space about the size of all saved logs, and afterwards 0.2.1 shows empty logs for every run. To go back, restore this backup (Section 5) rather than starting 0.2.1 on the upgraded database.
 3. **Update `ACT_CI_IMAGE`** in `.env` (or pull an updated `docker-compose.vps.yml`) to the new release digest from [GitHub Releases](https://github.com/Oni-giri/act-ci/releases).
 4. **Pull and restart only `web`** (unless the DinD sidecar image changed):
    ```bash

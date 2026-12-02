@@ -357,6 +357,11 @@ curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
 
 Each step keeps up to 2 MiB of log text. Act-CI stores it in small pieces, so saving new output takes the same time however long the log is. The first start after upgrading from 0.2.1 or older moves existing logs into this format once (about 1 s per 200 MiB of logs).
 
+**Before upgrading from 0.2.1 or older:**
+
+- **Free disk space:** the move happens in one transaction and needs free space on the data volume up to about the size of all saved logs (the size of `act_ci.db` is an upper bound). If the disk fills up, the move is undone and Act-CI doesn't start; free some space and start it again. Nothing is lost.
+- **Back up the database first** (see [backups](docs/vps.md#3-backups-database-and-master-key)). After the move, 0.2.1 can't read the logs: if you go back to 0.2.1 with the upgraded database, every run shows an empty log. Restore the backup instead (see [rollback](docs/vps.md#5-rollback)); runs made after the upgrade are then lost.
+
 **Where time and RAM go.** Each step in the logs has `duration_seconds` (empty while it runs; `act` reports whole seconds). In a run's `resources`, `sampled_peak_ram_bytes` is the most RAM the run's containers used at once, as `docker stats` shows it (without page cache the kernel can free). It's sampled every `ACT_CI_METRICS_SAMPLE_INTERVAL_SECONDS` (default 2), so very short spikes can be missed. When `measurement_source` is `cgroup_v2`, `peak_ram_bytes` is the cgroup's peak, which also counts page cache, so it's usually higher than the RAM the run needs. Single-run details also list `containers`, each with its sampled peak RAM and CPU. The run page shows the same figures.
 
 ### Drain before a restart
