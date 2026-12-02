@@ -563,3 +563,40 @@ async def test_fork_runs_fail_when_the_sidecar_has_no_firewall(tmp_path: Path) -
     assert row["status"] == "failed"
     assert "no job firewall" in row["error_message"]
     assert not out.exists(), "act must not start"
+
+
+# ---- 11. Finding runs whose status to post stays cheap (ACT-5) ----
+
+
+def test_status_candidates_only_look_at_recent_or_active_runs(tmp_path: Path) -> None:
+    from act_ci.db import Database
+
+    db = Database(tmp_path / "n.db")
+    now = "2099-01-01T00:00:00.000000Z"
+    with db.connection(write=True) as c:
+        c.execute("INSERT INTO repos (name, git_url, default_image, created_at, updated_at) "
+                  "VALUES ('r', 'https://github.com/o/r.git', 'i', ?, ?)", (now, now))
+        c.executemany(
+            "INSERT INTO runs (id, repo_id, repo_name, requested_ref, status, triggered_by, created_at) "
+            "VALUES (?, 1, 'r', 'main', ?, 'x', ?)",
+            [
+                ("old_done", "passed", "2000-01-02T00:00:00.000000Z"),
+                ("old_queued", "queued", "2000-01-03T00:00:00.000000Z"),
+                ("new_done", "passed", store._iso_ago(1)),
+            ],
+        )
+    # No repository posts statuses: nothing to do.
+    assert store.list_status_candidates(db) == []
+    store.set_repo_settings(db, 1, pr_auto_run=False, post_statuses=True)
+    with db.connection(write=True) as c:
+        c.execute("UPDATE github_repo_settings SET statuses_since = '2000-01-01T00:00:00.000000Z'")
+    assert [r["id"] for r in store.list_status_candidates(db)] == ["old_queued", "new_done"]
+    with db.connection() as c:
+        plan = " ".join(
+            str(tuple(r)) for r in c.execute(
+                "EXPLAIN QUERY PLAN SELECT r.id FROM github_repo_settings s "
+                "JOIN runs r ON r.repo_id = s.repo_id AND r.created_at >= ? "
+                "WHERE s.post_statuses = 1", (now,)
+            )
+        )
+    assert "idx_runs_repo_id_created" in plan, plan

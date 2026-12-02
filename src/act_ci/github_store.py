@@ -353,36 +353,75 @@ def record_delivery(db: Database, delivery_id: str) -> None:
 # ---- Commit statuses ----
 
 
+STATUS_WINDOW_DAYS = 7
+_STATUS_COLUMNS = """
+    r.id, r.repo_id, r.status, r.commit_sha, r.workflow_path, r.job_filter, r.created_at,
+    r.started_at, r.finished_at, r.exit_code, r.replaced_by_run_id,
+    p.head_sha AS pr_head_sha, p.pr_number AS pr_number,
+    cs.posted_state AS posted_state, cs.attempts AS attempts,
+    cs.next_attempt_at AS next_attempt_at, cs.context AS cs_context,
+    cs.commit_sha AS cs_commit_sha
+"""
+_STATUS_FILTER = """
+    s.post_statuses = 1 AND s.statuses_since IS NOT NULL
+    AND r.created_at >= s.statuses_since
+    AND r.is_private = 0 AND r.has_overlay = 0 AND r.has_replacement_workflow = 0
+    AND COALESCE(cs.done, 0) = 0
+"""
+
+
 def list_status_candidates(db: Database, limit: int = 100) -> list[dict[str, Any]]:
     """Runs of repos posting statuses whose status on GitHub may still need updating.
 
     Private runs and runs with overlay files or a replacement workflow never post: they don't
     test the commit as it is.
+
+    This runs every few seconds, so it only looks at runs created in the last
+    ``STATUS_WINDOW_DAYS`` days (through the runs(repo_id, created_at) index) and at runs
+    still queued or running (through the runs(status, created_at) index), and returns at once
+    when no repository posts statuses.
     """
+    limit = max(1, min(limit, 500))
     with db.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.id, r.repo_id, r.status, r.commit_sha, r.workflow_path, r.job_filter,
-                   r.created_at,
-                   r.started_at, r.finished_at, r.exit_code, r.replaced_by_run_id,
-                   p.head_sha AS pr_head_sha, p.pr_number AS pr_number,
-                   cs.posted_state AS posted_state, cs.attempts AS attempts,
-                   cs.next_attempt_at AS next_attempt_at, cs.context AS cs_context,
-                   cs.commit_sha AS cs_commit_sha
-            FROM runs r
-            JOIN github_repo_settings s ON s.repo_id = r.repo_id AND s.post_statuses = 1
+        posting = conn.execute(
+            "SELECT 1 FROM github_repo_settings WHERE post_statuses = 1 "
+            "AND statuses_since IS NOT NULL LIMIT 1"
+        ).fetchone()
+        if posting is None:
+            return []
+        recent = conn.execute(
+            f"""
+            SELECT {_STATUS_COLUMNS}, r.rowid AS _rowid
+            FROM github_repo_settings s
+            JOIN runs r ON r.repo_id = s.repo_id AND r.created_at >= ?
             LEFT JOIN github_pr_commits p ON p.run_id = r.id
             LEFT JOIN github_commit_statuses cs ON cs.run_id = r.id
-            WHERE s.statuses_since IS NOT NULL
-              AND r.created_at >= s.statuses_since
-              AND r.is_private = 0 AND r.has_overlay = 0 AND r.has_replacement_workflow = 0
-              AND COALESCE(cs.done, 0) = 0
+            WHERE {_STATUS_FILTER}
             ORDER BY r.created_at ASC, r.rowid ASC
             LIMIT ?
             """,
-            (max(1, min(limit, 500)),),
+            (_iso_ago(STATUS_WINDOW_DAYS), limit),
         ).fetchall()
-    return [dict(r) for r in rows]
+        active = conn.execute(
+            f"""
+            SELECT {_STATUS_COLUMNS}, r.rowid AS _rowid
+            FROM runs r
+            JOIN github_repo_settings s ON s.repo_id = r.repo_id
+            LEFT JOIN github_pr_commits p ON p.run_id = r.id
+            LEFT JOIN github_commit_statuses cs ON cs.run_id = r.id
+            WHERE r.status IN ('queued', 'running') AND {_STATUS_FILTER}
+            ORDER BY r.created_at ASC, r.rowid ASC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    found: dict[str, dict[str, Any]] = {}
+    for row in [*recent, *active]:
+        found.setdefault(row["id"], dict(row))
+    ordered = sorted(found.values(), key=lambda r: (r["created_at"], r["_rowid"]))[:limit]
+    for row in ordered:
+        del row["_rowid"]
+    return ordered
 
 
 def upsert_commit_status(

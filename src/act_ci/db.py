@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS runs (
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_runs_repo_created ON runs(repo_name, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_repo_id_created ON runs(repo_id, created_at);
 
 CREATE TABLE IF NOT EXISTS run_steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

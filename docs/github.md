@@ -200,7 +200,8 @@ What gets posted:
   run has checked out its commit.
 - Only runs created after you tick **Post results** are posted. Private runs and runs with
   overlay files or a replacement workflow are never posted, because they don't test the commit
-  as it is.
+  as it is. A finished run more than 7 days old whose result couldn't be posted (for example
+  because GitHub was unreachable all that time) is no longer retried.
 - An older run of the same commit never overwrites a newer run's result.
 - If GitHub can't be reached, Act-CI tries again a few times with growing delays, then gives up.
   The run's own result never changes.
