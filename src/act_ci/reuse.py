@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-REUSE_KEY_VERSION = "act-ci-reuse-v1"
+REUSE_KEY_VERSION = "act-ci-reuse-v2"
 MAX_REUSE_HOURS = 168  # 7 days
 # Events that usually deploy or publish something.
 DEPLOYMENT_EVENTS = frozenset({"deployment", "deployment_status", "release"})
@@ -58,6 +58,14 @@ class ReuseInputs:
     artifact_server: bool
     timeout_seconds: int
     is_private: bool
+    # Added with the features merged after ACT-8. ``secrets`` holds only the secrets the run
+    # really gets, so withholding default branch only secrets (ACT-32) changes the key too.
+    job_firewall: bool = False  # the slot's sidecar blocks private networks (ACT-30)
+    allowed_networks: tuple[str, ...] = ()  # the run's exceptions (ACT-30)
+    pull_request: tuple[tuple[str, str], ...] = ()  # PR number, refs and head repo (ACT-2)
+    untrusted: bool = False  # a fork PR run (ACT-3); these never reuse or get reused
+    cache_read_scopes: tuple[str, ...] = ()  # dependency cache entries it reads (ACT-11)
+    cache_save_scope: str | None = None  # where it saves them, if it can (ACT-11)
 
 
 def compute_reuse_key(secret: bytes, inputs: ReuseInputs) -> str:

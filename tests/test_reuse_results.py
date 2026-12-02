@@ -106,6 +106,12 @@ def test_reuse_key_is_stable_keyed_and_hides_secrets() -> None:
         {"artifact_server": True},
         {"timeout_seconds": 60},
         {"is_private": True},
+        {"job_firewall": True},
+        {"allowed_networks": ("192.168.1.20/32",)},
+        {"pull_request": (("pr_number", "7"),)},
+        {"untrusted": True},
+        {"cache_read_scopes": ("default",)},
+        {"cache_save_scope": "default"},
     ],
 )
 def test_every_input_changes_the_reuse_key(changes: dict[str, Any]) -> None:
@@ -118,7 +124,8 @@ def test_every_reuse_input_field_is_covered_by_the_test_above() -> None:
         "job", "overlay", "replacement_workflow", "secrets", "default_image", "image_id",
         "platform_labels", "act_version", "act_ci_version", "ram_mb", "cpus",
         "budgets_enabled", "allow_dind", "concurrent_jobs", "artifact_server",
-        "timeout_seconds", "is_private",
+        "timeout_seconds", "is_private", "job_firewall", "allowed_networks", "pull_request",
+        "untrusted", "cache_read_scopes", "cache_save_scope",
     }
     assert {f.name for f in dataclasses.fields(ReuseInputs)} == covered
 

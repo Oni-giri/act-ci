@@ -290,3 +290,131 @@ def test_fork_runs_cannot_be_run_again(tmp_path: Path) -> None:
         app.state.service.run_again(ADMIN_PRINCIPAL, fork_run["id"])
     same_repo = _queue_pr(app, repo, fork=False, number=8)
     assert app.state.service.run_again(ADMIN_PRINCIPAL, same_repo["id"]).status == "queued"
+
+
+# ---- ACT-8 + others: the reuse hash covers every new run-affecting input ----
+
+
+def _reuse_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from tests.test_reuse_results import _Env
+
+    return _Env(tmp_path, monkeypatch)
+
+
+def _new_commit(repo_dir: Path) -> None:
+    import subprocess
+
+    (repo_dir / "later.txt").write_text("later\n")
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "later"], cwd=repo_dir, check=True, capture_output=True)
+
+
+async def test_withheld_default_branch_secrets_change_the_reuse_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _reuse_env(tmp_path, monkeypatch)
+    env.svc.set_default_branch_secret_keys_admin(env.repo["id"], ["TOKEN"])
+    await env.worker.start()
+    try:
+        first = await env.run()  # the default branch's latest commit: it gets TOKEN
+        assert first.status == "passed" and not first.reused
+        _new_commit(env.repo_dir)  # now the same commit no longer gets TOKEN
+        second = await env.run()
+        assert second.status == "passed" and not second.reused
+        third = await env.run()  # same secrets as the second run
+        assert third.reused_from_run_id == second.id
+        assert env.act_calls() == 2
+    finally:
+        await env.worker.stop()
+
+
+async def test_allowed_networks_and_the_firewall_change_the_reuse_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _reuse_env(tmp_path, monkeypatch)
+    firewall = {"on": False}
+
+    async def fake_apply(docker_host: str, networks: list[str], **kwargs: Any) -> bool:
+        return firewall["on"]
+
+    monkeypatch.setattr(runner_module, "apply_allowed_networks", fake_apply)
+    await env.worker.start()
+    try:
+        first = await env.run()
+        firewall["on"] = True  # the sidecar now blocks private networks
+        assert not (await env.run()).reused
+        env.svc.set_job_allowed_networks_admin(env.repo["id"], "192.168.1.20")
+        assert not (await env.run()).reused
+        assert (await env.run()).reused
+        assert first.status == "passed" and env.act_calls() == 3
+    finally:
+        await env.worker.stop()
+
+
+async def test_cache_access_changes_the_reuse_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from act_ci.dep_cache import CacheAccess
+
+    env = _reuse_env(tmp_path, monkeypatch)
+    plan: dict[str, Any] = {"access": None}
+    monkeypatch.setattr(env.worker, "_cache_plan", lambda *a, **k: plan["access"])
+    monkeypatch.setattr(env.worker, "_open_run_cache", _no_cache)
+    await env.worker.start()
+    try:
+        await env.run()
+        plan["access"] = CacheAccess(("default",), "default")  # the cache was turned on
+        assert not (await env.run()).reused
+        plan["access"] = CacheAccess(("default",), None)  # it can read but not save
+        assert not (await env.run()).reused
+        assert (await env.run()).reused
+        assert env.act_calls() == 3
+    finally:
+        await env.worker.stop()
+
+
+async def _no_cache(**kwargs: Any) -> None:
+    return None
+
+
+async def test_fork_runs_never_reuse_or_get_reused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from act_ci import github_store as store
+
+    env = _reuse_env(tmp_path, monkeypatch)
+    github = env.app.state.github
+
+    def queue(fork: bool, number: int) -> str:
+        def claim(conn: Any, run_row: dict[str, Any]) -> None:
+            store.insert_pr_commit(
+                conn, repo_id=env.repo["id"], pr_number=number, head_sha=env.sha,
+                head_ref="feature", base_ref="main",
+                head_repo="stranger/app" if fork else "example/app", is_fork=fork,
+                state="approved" if fork else "started", source="poll", run_id=run_row["id"],
+            )
+
+        repo = env.svc.db.get_repo_by_id(env.repo["id"])
+        return github._queue_pr_run(
+            repo, number, env.sha, untrusted=fork, triggered_by="test", in_transaction=claim
+        )["id"]
+
+    await env.worker.start()
+    try:
+        # A same-repository PR run stores its key, like any other run.
+        same = await env.wait(queue(False, 1))
+        assert same.status == "passed" and not same.reused
+        assert env.svc.db.get_run(same.id)["reuse_key"]
+        # Fork runs always run, and nothing is stored for others to reuse.
+        for number in (2, 3):
+            fork_run = await env.wait(queue(True, number))
+            assert fork_run.status == "passed" and not fork_run.reused
+            assert env.svc.db.get_run(fork_run.id)["reuse_key"] is None
+        assert env.act_calls() == 3
+        logs = env.svc.get_run_logs(ADMIN_PRINCIPAL_, fork_run.id).raw_log
+        assert "fork pull request runs always run" in logs
+    finally:
+        await env.worker.stop()
+
+
+from act_ci.ui_routes import ADMIN_PRINCIPAL as ADMIN_PRINCIPAL_  # noqa: E402

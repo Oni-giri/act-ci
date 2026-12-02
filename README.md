@@ -302,10 +302,15 @@ Everything below must match. It's kept as one keyed hash (HMAC-SHA256 with a key
 
 - repository and clone URL, commit, workflow path, event and chosen job
 - overlay files and the replacement workflow
-- the repository's workflow secrets
+- the secrets the run really gets, so a run that doesn't get [default branch only secrets](#secrets-only-for-the-default-branch) never reuses one that did
 - the runner image name and its image ID on the slot's Docker, and the `act` and Act-CI versions
 - RAM and CPU limits, Docker-in-jobs, concurrent jobs, the artifact server setting and the timeout
 - the privacy setting: private runs only reuse private runs, and standard runs only standard ones
+- the [job firewall](#what-jobs-can-reach-on-the-network) and the private networks the run may reach
+- what the run may do with the [dependency cache](#dependency-cache): off, read only, or which entries it saves to
+- for GitHub pull request runs, the pull request's number, branches and head repository
+
+**Never for fork pull requests.** Approved fork runs always run, and their results are never reused by other runs.
 
 Only runs that really ran and passed are reused, never a reused result. If the runner image isn't on the slot yet, or `act --version` can't be read, the run just runs.
 

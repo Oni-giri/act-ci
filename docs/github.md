@@ -75,6 +75,7 @@ An approved fork run gets:
   (it gets no secrets at all).
 - **no dependency cache**: it can't read or save entries, even if the commit is also on a branch.
 - **no Run again**: each run of fork code needs its own approval.
+- **no reused results**: a fork run always runs, and no other run reuses its result.
 
 Act-CI also refuses to run a fork commit that could ask act for more access:
 

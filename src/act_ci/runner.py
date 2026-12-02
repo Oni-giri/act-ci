@@ -40,7 +40,7 @@ from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
 from act_ci.github import parse_github_repo
 from act_ci.github_integration import build_pr_event, github_secret_values
-from act_ci.dep_cache import MIB, DependencyCache, RunCache, cache_access
+from act_ci.dep_cache import MIB, CacheAccess, DependencyCache, RunCache, cache_access
 from act_ci.image_cleanup import (
     IMAGE_INSPECT_FORMAT,
     Image,
@@ -675,14 +675,9 @@ class RunnerWorker:
         slot_state: SlotState,
     ) -> ActiveRunCache | None:
         """Give the run a cache. If there's a problem, the run goes ahead without one."""
-        if not self.dep_cache.enabled:
+        access = self._cache_plan(run_row, commit_sha, slot_state, untrusted=False)
+        if access is None:
             return None
-        access = cache_access(
-            slot_state.remote_refs,
-            commit_sha,
-            changed=bool(run_row.get("has_overlay") or run_row.get("has_replacement_workflow")),
-            requested_ref=run_row.get("requested_ref"),
-        )
         if not access.usable:
             logger.info("Run %s can't use the dependency cache", run_row["id"])
             return None
@@ -738,6 +733,23 @@ class RunnerWorker:
         slot_state.cache = None
         await asyncio.to_thread(self._close_run_cache, cache, save=False)
         await apply_allowed_networks(docker_host, allowed_networks)
+
+    def _cache_plan(
+        self,
+        run_row: dict[str, Any],
+        commit_sha: str,
+        slot_state: SlotState,
+        untrusted: bool,
+    ) -> CacheAccess | None:
+        """What the run may do with the dependency cache, or None if it gets no cache."""
+        if not self.dep_cache.enabled or untrusted:
+            return None
+        return cache_access(
+            slot_state.remote_refs,
+            commit_sha,
+            changed=bool(run_row.get("has_overlay") or run_row.get("has_replacement_workflow")),
+            requested_ref=run_row.get("requested_ref"),
+        )
 
     def _close_run_cache(self, cache: ActiveRunCache, *, save: bool) -> None:
         # Stop serving the run first, so nothing can change while the entries are saved.
@@ -1192,10 +1204,15 @@ class RunnerWorker:
                 repo_row=repo_row,
                 slot=slot,
                 commit_sha=commit_sha,
-                secrets_dict=secrets_dict,
+                secrets_dict=run_secrets.given,  # what it really gets (ACT-32)
                 workflow_arg=workflow_arg,
                 ram_mb=req_ram_mb,
                 cpus=req_cpus,
+                job_firewall=has_firewall,
+                allowed_networks=allowed_networks,
+                pr_commit=pr_commit,
+                untrusted=untrusted,
+                cache_plan=self._cache_plan(run_row, commit_sha, slot_state, untrusted),
             )
             store_key_after_pass = await self._check_for_reusable_result(
                 workspace_dir=workspace_dir, **reuse_args
@@ -2423,6 +2440,8 @@ class RunnerWorker:
         workflow_arg: str | None,
         ram_mb: int | None,
         cpus: float | None,
+        untrusted: bool = False,
+        **context: Any,
     ) -> bool:
         """Raise _ResultReused if an identical recent run passed and the repository allows reuse.
 
@@ -2444,6 +2463,11 @@ class RunnerWorker:
                 text=text + "\n",
             )
 
+        if untrusted:
+            # Fork code never gets a result it didn't produce, and its result is never stored
+            # for others (ACT-3).
+            note("Not reused, because fork pull request runs always run.")
+            return False
         reason = deployment_reason(
             run_row.get("event_name"), read_workflow_texts(workspace_dir, workflow_arg)
         )
@@ -2459,6 +2483,8 @@ class RunnerWorker:
             workflow_arg=workflow_arg,
             ram_mb=ram_mb,
             cpus=cpus,
+            untrusted=untrusted,
+            **context,
         )
         if key is None:
             note(f"Not reused, because {why_not}.")
@@ -2490,6 +2516,11 @@ class RunnerWorker:
         workflow_arg: str | None,
         ram_mb: int | None,
         cpus: float | None,
+        job_firewall: bool = False,
+        allowed_networks: list[str] | None = None,
+        pr_commit: dict[str, Any] | None = None,
+        untrusted: bool = False,
+        cache_plan: CacheAccess | None = None,
     ) -> tuple[str | None, str]:
         """The keyed hash of everything that affects this run, or (None, why not)."""
         act_version = await self._act_version()
@@ -2528,6 +2559,17 @@ class RunnerWorker:
             in ("1", "true", "yes"),
             timeout_seconds=max(1, int(repo_row.get("timeout_seconds") or 1800)),
             is_private=bool(run_row.get("is_private")),
+            job_firewall=job_firewall,
+            allowed_networks=tuple(allowed_networks or ()),
+            pull_request=tuple(
+                (field, str(pr_commit.get(field) or ""))
+                for field in ("pr_number", "head_ref", "base_ref", "head_repo", "is_fork")
+            )
+            if pr_commit
+            else (),
+            untrusted=untrusted,
+            cache_read_scopes=cache_plan.read_scopes if cache_plan else (),
+            cache_save_scope=cache_plan.save_scope if cache_plan else None,
         )
         return compute_reuse_key(self.secret_box.derive_run_reuse_secret(), inputs), ""
 
