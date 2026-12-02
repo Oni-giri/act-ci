@@ -61,7 +61,13 @@ from act_ci.reuse import (
     read_workflow_texts,
     reuse_cutoff_iso,
 )
-from act_ci.job_network import MAX_NETWORKS, apply_allowed_networks, parse_networks
+from act_ci.job_network import (
+    MAX_NETWORKS,
+    JobNetworkError,
+    apply_allowed_networks,
+    parse_networks,
+    tcp_endpoint_of,
+)
 from act_ci.metrics import (
     MEASUREMENT_SOURCE_SAMPLED,
     DockerStatsSampler,
@@ -707,6 +713,32 @@ class RunnerWorker:
 
         return await asyncio.to_thread(start)
 
+    async def _let_jobs_reach_the_cache(
+        self, slot_state: SlotState, allowed_networks: list[str]
+    ) -> None:
+        """Open the job firewall for the cache's address and port only (ACT-30 with ACT-11).
+
+        The cache proxy sits on the slot's jobs network, a private address the firewall blocks.
+        If the sidecar can't add the exception, the run goes on without a cache; if it then
+        can't go back to the run's own rules either, the run stops, as for any firewall problem.
+        """
+        cache = slot_state.cache
+        assert cache is not None
+        endpoint = tcp_endpoint_of(cache.url)
+        if endpoint is None:
+            return  # a public or unusual address: the firewall doesn't block it
+        docker_host = slot_state.slot.docker_host
+        try:
+            await apply_allowed_networks(docker_host, allowed_networks, tcp_endpoints=[endpoint])
+            return
+        except JobNetworkError as exc:
+            logger.warning(
+                "Run %s won't use the dependency cache: %s", cache.run.run_id, exc
+            )
+        slot_state.cache = None
+        await asyncio.to_thread(self._close_run_cache, cache, save=False)
+        await apply_allowed_networks(docker_host, allowed_networks)
+
     def _close_run_cache(self, cache: ActiveRunCache, *, save: bool) -> None:
         # Stop serving the run first, so nothing can change while the entries are saved.
         stopped = cache.server.remove_run(cache.run)
@@ -1062,9 +1094,8 @@ class RunnerWorker:
                 )
             # Jobs can reach only the private networks this run is allowed: see job_network.py.
             allowed_networks = self._job_allowed_networks(repo_row)
-            if await apply_allowed_networks(slot.docker_host, allowed_networks) and (
-                allowed_networks
-            ):
+            has_firewall = await apply_allowed_networks(slot.docker_host, allowed_networks)
+            if has_firewall and allowed_networks:
                 self._append_system_step(
                     run_id,
                     step_id="network",
@@ -1171,6 +1202,8 @@ class RunnerWorker:
             slot_state.cache = await self._open_run_cache(
                 run_row=run_row, repo_row=repo_row, commit_sha=commit_sha, slot_state=slot_state
             )
+            if slot_state.cache is not None and has_firewall:
+                await self._let_jobs_reach_the_cache(slot_state, allowed_networks)
             if slot_state.cache is not None:
                 # Hide the token everywhere, including in job and step names.
                 masker = SecretMasker(

@@ -146,6 +146,8 @@ x-dind-sidecar: &dind-sidecar
       # cloud metadata addresses, except ones Act-CI allows for the run.
       # It writes them to $$FW_DIR/allow, then waits for
       # $$FW_DIR/applied. Keep lines short: umbrelOS rewraps long ones.
+      # "tcp IP:PORT" lines allow one IPv4 TCP port, such as the cache
+      # proxy's (ACT-11).
       FW_DIR=/var/run/dind/egress
       FW4="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8"
       FW4="$$FW4 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16"
@@ -164,7 +166,8 @@ x-dind-sidecar: &dind-sidecar
         done
         return 1
       }
-      # $$1 chain, $$2 allowed. Tool, blocked, reject in fw_t, fw_b, fw_r.
+      # $$1 chain, $$2 allowed, $$3 allowed IP:PORT (TCP).
+      # Tool, blocked, reject in fw_t, fw_b, fw_r.
       fw_fill() {
         "$$fw_t" -N "$$1" 2>/dev/null || "$$fw_t" -F "$$1" || return 1
         for o in lo docker0 br-+; do
@@ -173,17 +176,22 @@ x-dind-sidecar: &dind-sidecar
         for n in $$2; do
           "$$fw_t" -A "$$1" -d "$$n" -j RETURN || return 1
         done
+        for e in $$3; do
+          fw_p="-p tcp -d $${e%:*} --dport $${e##*:}"
+          "$$fw_t" -A "$$1" $$fw_p -j RETURN || return 1
+        done
         fw_rj="REJECT --reject-with $$fw_r"
         for n in $$fw_b; do
           "$$fw_t" -A "$$1" -d "$$n" -j $$fw_rj || return 1
         done
       }
       # Fill the other chain, then switch to it, so no rule goes missing.
-      # $$1 current chain, $$2 allowed. fw_h is the forwarding hook.
+      # $$1 current chain, $$2 allowed, $$3 allowed IP:PORT.
+      # fw_h is the forwarding hook.
       fw_swap() {
         fw_new=ACTCI-A
         [ "$$1" = ACTCI-A ] && fw_new=ACTCI-B
-        fw_fill "$$fw_new" "$$2" || return 1
+        fw_fill "$$fw_new" "$$2" "$$3" || return 1
         for h in OUTPUT "$$fw_h"; do
           "$$fw_t" -I "$$h" -j "$$fw_new" || return 1
           while "$$fw_t" -D "$$h" -j "$$1" 2>/dev/null; do :; done
@@ -198,7 +206,8 @@ x-dind-sidecar: &dind-sidecar
           echo 1 > "$$f" 2>/dev/null || true
         done
       }
-      # $$1 allowed networks, separated by spaces or new lines
+      # $$1 allowed networks, separated by spaces or new lines,
+      # $$2 allowed IPv4 IP:PORT (TCP)
       fw_apply() {
         fw_a4=""; fw_a6=""
         for n in $$1; do
@@ -209,12 +218,12 @@ x-dind-sidecar: &dind-sidecar
         done
         fw_t=$$IPT4; fw_b=$$FW4; fw_h=DOCKER-USER
         fw_r=icmp-admin-prohibited
-        fw_swap $$FW4_CH "$$fw_a4" || return 1
+        fw_swap $$FW4_CH "$$fw_a4" "$$2" || return 1
         FW4_CH=$$fw_new
         [ -n "$$FW6_HOOK" ] || return 0
         fw_t=$$IPT6; fw_b=$$FW6; fw_h=$$FW6_HOOK
         fw_r=icmp6-adm-prohibited
-        if fw_swap $$FW6_CH "$$fw_a6"; then
+        if fw_swap $$FW6_CH "$$fw_a6" ""; then
           FW6_CH=$$fw_new
         else
           fw_no_ipv6
@@ -228,8 +237,11 @@ x-dind-sidecar: &dind-sidecar
           fw_tok=$$(echo "$$fw_want" | sed -n 's/^token //p')
           fw_re='[0-9a-fA-F:.]+(/[0-9]+)?'
           fw_nets=$$(echo "$$fw_want" | grep -Ex "$$fw_re") || fw_nets=""
+          fw_pe='tcp [0-9]{1,3}([.][0-9]{1,3}){3}:[0-9]{1,5}'
+          fw_eps=$$(echo "$$fw_want" | grep -Ex "$$fw_pe") || fw_eps=""
+          fw_eps=$$(echo "$$fw_eps" | sed 's/^tcp //')
           fw_res=failed
-          fw_apply "$$fw_nets" && fw_res=ok
+          fw_apply "$$fw_nets" "$$fw_eps" && fw_res=ok
           echo "$$fw_res $$fw_tok" > "$$FW_DIR/.applied" || continue
           mv -f "$$FW_DIR/.applied" "$$FW_DIR/applied" || true
         done
@@ -245,7 +257,7 @@ x-dind-sidecar: &dind-sidecar
         FW6_HOOK=FORWARD
         "$$IPT6" -n -L DOCKER-USER >/dev/null 2>&1 && FW6_HOOK=DOCKER-USER
         "$$IPT6" -n -L >/dev/null 2>&1 || fw_no_ipv6
-        fw_apply "" || return 1
+        fw_apply "" "" || return 1
         mkdir -p "$$FW_DIR" && chmod 0777 "$$FW_DIR" || return 1
         fw_watch &
       }

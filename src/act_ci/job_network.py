@@ -6,6 +6,10 @@ allow some of those networks for the whole server (``ACT_CI_JOB_ALLOWED_NETWORKS
 repository. Before each run, Act-CI writes the run's allowed networks to a folder the sidecar
 shares with it, and waits until the sidecar says it has applied them.
 
+A run that uses the dependency cache (ACT-11) also gets one exception for the cache's address and
+TCP port only, such as its slot's cache proxy on the jobs network, so jobs can reach the cache
+without the admin allowing a whole private network.
+
 The folder is ``egress`` next to the sidecar's Docker socket. If it doesn't exist, the sidecar has
 no firewall (an older Compose file, or a Docker host that isn't a sidecar), and nothing is applied.
 """
@@ -17,6 +21,7 @@ import hashlib
 import ipaddress
 import os
 import secrets
+import urllib.parse
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -68,6 +73,25 @@ def parse_networks(text: str | Iterable[str], *, limit: int = MAX_NETWORKS) -> l
     return [str(n) for n in ordered]
 
 
+def tcp_endpoint_of(url: str | None) -> str | None:
+    """``IPv4:port`` of an http URL whose host is a private IPv4 address the firewall blocks.
+
+    Returns None for anything else: such URLs either need no exception or can't get one.
+    """
+    if not url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname, parts.port
+        address = ipaddress.IPv4Address(host or "")
+    except ValueError:
+        return None
+    if parts.scheme != "http" or port is None or not 0 < port < 65536:
+        return None
+    blocked = any(address in ipaddress.ip_network(n) for n in BLOCKED_NETWORKS_V4)
+    return f"{address}:{port}" if blocked else None
+
+
 def firewall_dir(docker_host: str) -> Path | None:
     """The folder shared with the sidecar, next to its Docker socket."""
     if not docker_host.startswith("unix://"):
@@ -86,18 +110,22 @@ async def apply_allowed_networks(
     docker_host: str,
     networks: list[str],
     *,
+    tcp_endpoints: Iterable[str] = (),
     timeout: float = APPLY_TIMEOUT_SECONDS,
     poll_seconds: float = 0.2,
 ) -> bool:
     """Make the sidecar allow exactly these networks. Returns False if it has no firewall.
 
+    ``tcp_endpoints`` are ``IPv4:port`` pairs jobs may also reach, on that TCP port only.
+
     Raises JobNetworkError if the sidecar doesn't confirm in time, so the run doesn't start with
     rules it didn't ask for.
     """
+    endpoints = sorted({_check_endpoint(e) for e in tcp_endpoints})
     folder = firewall_dir(docker_host)
     if folder is None or not folder.is_dir():
         return False
-    body = "".join(f"{n}\n" for n in networks)
+    body = "".join(f"{n}\n" for n in networks) + "".join(f"tcp {e}\n" for e in endpoints)
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
     applied = folder / "applied"
     if _read(applied).startswith(f"ok {digest} "):
@@ -124,3 +152,14 @@ async def apply_allowed_networks(
                 f"to an older Compose file, delete {folder} in the sidecar's shared volume."
             )
         await asyncio.sleep(poll_seconds)
+
+
+def _check_endpoint(endpoint: str) -> str:
+    host, colon, port = endpoint.rpartition(":")
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ValueError:
+        address = None
+    if not colon or address is None or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError(f"'{endpoint}' isn't an IPv4 address and TCP port")
+    return f"{address}:{int(port)}"
