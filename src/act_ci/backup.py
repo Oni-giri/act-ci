@@ -571,7 +571,7 @@ def _check_manifest(manifest: dict[str, Any], db_file: Path, sha256: str) -> Non
     if manifest.get("database") != DB_NAME:
         raise BackupError("The backup's manifest is not valid.")
     if manifest.get("database_bytes") != db_file.stat().st_size or not hmac.compare_digest(
-        str(manifest.get("database_sha256", "")), sha256
+        str(manifest.get("database_sha256", "")).encode(), sha256.encode()
     ):
         raise BackupError("The backup file is damaged: the database doesn't match its checksum.")
 
@@ -590,9 +590,9 @@ def _check_signature(manifest: dict[str, Any], box: SecretBox, key_location: str
         )
     fingerprint = manifest.get("master_key_fingerprint")
     if isinstance(fingerprint, str) and fingerprint:
-        if not hmac.compare_digest(fingerprint, box.key_fingerprint()):
+        if not hmac.compare_digest(fingerprint.encode(), box.key_fingerprint().encode()):
             raise _wrong_key(key_location)
-    if not hmac.compare_digest(mac, manifest_mac(manifest, box)):
+    if not hmac.compare_digest(mac.encode(), manifest_mac(manifest, box).encode()):
         raise BackupError(
             f"The backup's signature doesn't match the master key in {key_location}: either "
             "the backup was made with another master key, or the file was changed after it "
@@ -693,7 +693,7 @@ def _check_key(
     wrong_key = _wrong_key(key_location)
     fingerprint = manifest.get("master_key_fingerprint")
     if isinstance(fingerprint, str) and fingerprint:
-        if not hmac.compare_digest(fingerprint, box.key_fingerprint()):
+        if not hmac.compare_digest(fingerprint.encode(), box.key_fingerprint().encode()):
             raise wrong_key
     conn = _connect(db_file)
     try:

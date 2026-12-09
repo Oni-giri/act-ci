@@ -862,3 +862,28 @@ def test_download_dropped_before_the_body_still_cleans_up(tmp_path: Path) -> Non
         asyncio.run(response(scope, receive, send))
     assert not work.exists()
     assert not gate.busy
+
+
+def test_non_ascii_signature_fields_are_refused_not_crashing(
+    tmp_path: Path, good_archive: Path
+) -> None:
+    """hmac.compare_digest raises TypeError on non-ASCII str; restore must refuse instead."""
+    target = _restore_dir(tmp_path)
+    bad_mac = tmp_path / "bad-mac.tar.gz"
+    _rewrite(good_archive, bad_mac, manifest_changes={backup.MAC_FIELD: "é" * 64}, sign_key=None)
+    _assert_refused(bad_mac, target, "signature")
+
+    bad_fingerprint = tmp_path / "bad-fingerprint.tar.gz"
+    _rewrite(
+        good_archive,
+        bad_fingerprint,
+        manifest_changes={"master_key_fingerprint": "é" * 16},
+        sign_key=None,
+    )
+    _assert_refused(bad_fingerprint, target, "master key|signature")
+
+    bad_sum = tmp_path / "bad-sum.tar.gz"
+    _rewrite(
+        good_archive, bad_sum, manifest_changes={"database_sha256": "é" * 64}, fix_checksum=False
+    )
+    _assert_refused(bad_sum, target, "checksum")
