@@ -17,6 +17,7 @@ from act_ci.models import (
     SetDrainRequest,
     TriggerRunRequest,
 )
+from act_ci.schedules import ScheduleView, list_schedules
 from act_ci.service import CiService
 
 api_router = APIRouter(prefix="/api/v1", tags=["api"])
@@ -173,3 +174,18 @@ async def api_set_drain_mode(payload: SetDrainRequest, request: Request) -> Queu
         attempted_action="queue.drain",
     )
     return svc.set_drain_mode(principal, payload.draining)
+
+
+@api_router.get("/schedules", response_model=list[ScheduleView])
+async def api_list_schedules(
+    request: Request, repo: str | None = Query(default=None, max_length=128)
+) -> list[ScheduleView]:
+    """Scheduled runs (ACT-39). Admins change them on the Repos page."""
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="schedules.list",
+        repo_name=repo,
+    )
+    return list_schedules(svc, principal, repo)

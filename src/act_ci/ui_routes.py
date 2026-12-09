@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from act_ci import github_store, insights
+from act_ci import github_store, insights, schedules
 from act_ci.admin_access import (
     REFUSED_MESSAGE,
     AdminAccess,
@@ -1216,6 +1216,117 @@ async def ui_accept_ram_suggestion(
         return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
     msg = f"Saved {parsed_ram} MB RAM for {wf or 'the repository'}"
     return RedirectResponse(url=f"{page}?flash={quote_plus(msg)}", status_code=303)
+
+
+# ---- Scheduled runs (ACT-39) ----
+
+
+def _schedule_form_args(
+    cron: str, ref: str, workflow: str, event: str, enabled: str
+) -> dict[str, Any]:
+    return {
+        "cron": cron,
+        "ref": ref,
+        "workflow": workflow.strip() or None,
+        "event": event.strip() or None,
+        "enabled": bool(enabled.strip()),
+    }
+
+
+@ui_router.get("/repos/{repo_id}/schedules", response_class=HTMLResponse)
+def ui_repo_schedules_page(  # sync on purpose: FastAPI runs it in a worker thread
+    repo_id: int,
+    request: Request,
+    flash: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+) -> HTMLResponse:
+    _require_admin_ui(request)
+    svc: CiService = request.app.state.service
+    repo_row = _repo_or_404(svc, repo_id)
+    return _render_template(
+        request,
+        "repo_schedules.html",
+        "repos",
+        repo_id=repo_id,
+        repo_name=repo_row["name"],
+        default_ref=repo_row.get("default_branch") or "main",
+        schedules=[schedules.to_view(r) for r in schedules.list_schedule_rows(svc, repo_id)],
+        min_interval_minutes=schedules.MIN_INTERVAL_MINUTES,
+        max_schedules=schedules.MAX_SCHEDULES_PER_REPO,
+        draining=svc.queue_control.draining,
+        flash=flash,
+        error=error,
+    )
+
+
+@ui_router.post("/repos/{repo_id}/schedules")
+async def ui_create_schedule(
+    repo_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    cron: str = Form(default=""),
+    ref: str = Form(default=""),
+    workflow: str = Form(default=""),
+    event: str = Form(default=""),
+    enabled: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    _repo_or_404(svc, repo_id)
+    page = f"/repos/{repo_id}/schedules"
+    try:
+        schedules.create_schedule_admin(
+            svc, repo_id, **_schedule_form_args(cron, ref, workflow, event, enabled)
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
+    return RedirectResponse(url=f"{page}?flash=Schedule+added", status_code=303)
+
+
+@ui_router.post("/repos/{repo_id}/schedules/{schedule_id}/edit")
+async def ui_update_schedule(
+    repo_id: int,
+    schedule_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    cron: str = Form(default=""),
+    ref: str = Form(default=""),
+    workflow: str = Form(default=""),
+    event: str = Form(default=""),
+    enabled: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    _repo_or_404(svc, repo_id)
+    page = f"/repos/{repo_id}/schedules"
+    try:
+        schedules.update_schedule_admin(
+            svc, repo_id, schedule_id, **_schedule_form_args(cron, ref, workflow, event, enabled)
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
+    return RedirectResponse(url=f"{page}?flash=Schedule+saved", status_code=303)
+
+
+@ui_router.post("/repos/{repo_id}/schedules/{schedule_id}/delete")
+async def ui_delete_schedule(
+    repo_id: int,
+    schedule_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    _repo_or_404(svc, repo_id)
+    page = f"/repos/{repo_id}/schedules"
+    if not schedules.delete_schedule_admin(svc, repo_id, schedule_id):
+        return RedirectResponse(
+            url=f"{page}?error={quote_plus('Schedule not found')}", status_code=303
+        )
+    return RedirectResponse(url=f"{page}?flash=Schedule+removed", status_code=303)
 
 
 # ---- Impact page ----

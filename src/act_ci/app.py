@@ -30,6 +30,7 @@ from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError, Principal
 from act_ci.queue_policy import QueueControl
 from act_ci.runner import RunnerWorker
+from act_ci.schedules import ScheduleRunner
 from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
 from act_ci.ui_routes import AdminLoginRedirect, ui_router
@@ -113,18 +114,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     github = GitHubIntegration(db=db, secret_box=secret_box, settings=cfg, service=service)
+    schedules = ScheduleRunner(service)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if cfg.enable_worker:
             await worker.start()
             await github.start()
+            await schedules.start()
         drain_signals = install_drain_signal_handlers(service) if cfg.enable_worker else []
         try:
             yield
         finally:
             remove_drain_signal_handlers(drain_signals)
             if cfg.enable_worker:
+                await schedules.stop()
                 await github.stop()
                 await worker.stop()
 
@@ -147,6 +151,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.service = service
     app.state.log_reads = LogReadPool()
     app.state.github = github
+    app.state.schedules = schedules
 
     @app.exception_handler(AdminLoginRedirect)
     async def handle_admin_login_redirect(

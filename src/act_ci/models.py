@@ -239,6 +239,10 @@ class RunPublicView(BaseModel):
         default=None,
         description="Set on a trigger response when an identical queued run was returned instead of a new one.",
     )
+    schedule_id: int | None = Field(
+        default=None,
+        description="The schedule that started this run (ACT-39), or null.",
+    )
 
 
 class StepLogView(BaseModel):

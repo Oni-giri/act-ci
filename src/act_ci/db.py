@@ -116,7 +116,8 @@ CREATE TABLE IF NOT EXISTS runs (
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
-    token_id INTEGER
+    token_id INTEGER,
+    schedule_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
@@ -307,6 +308,25 @@ CREATE TABLE IF NOT EXISTS github_webhook_deliveries (
     delivery_id TEXT PRIMARY KEY,
     received_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS run_schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    cron TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    workflow_path TEXT,
+    event_name TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    next_run_at TEXT,
+    last_run_at TEXT,
+    last_run_id TEXT,
+    last_result TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_schedules_repo ON run_schedules(repo_id);
+CREATE INDEX IF NOT EXISTS idx_run_schedules_next ON run_schedules(enabled, next_run_at);
 """
 
 
@@ -848,6 +868,29 @@ class Database:
                         self._move_step_logs_to_chunks(conn)
                         conn.execute(
                             "INSERT INTO schema_migrations (version, applied_at) VALUES (15, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
+                # Migration 20: scheduled runs (ACT-39). SCHEMA_SQL creates run_schedules;
+                # runs remember which schedule started them.
+                cur20 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 20"
+                ).fetchone()
+                if not cur20:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        run_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(runs)").fetchall()
+                        }
+                        if "schedule_id" not in run_cols:
+                            conn.execute("ALTER TABLE runs ADD COLUMN schedule_id INTEGER")
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (20, ?)",
                             (now,),
                         )
                         conn.execute("COMMIT;")

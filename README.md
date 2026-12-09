@@ -386,6 +386,23 @@ curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" "$ACT_CI_URL/api/v1/queue"
 
 While draining, queued runs show the `wait_reason` "Act-CI is draining". New runs can still be queued, including [GitHub pull request runs](docs/github.md) found by checks or webhooks; they start once draining ends. Drain mode is **not kept across a restart**: after the restart, queued runs start as normal, so a forgotten drain can't leave the queue stopped. Turning drain mode off also lets the queue continue.
 
+### Scheduled runs
+
+Admins can start runs at set times, for example a nightly run of `main`. Click **Schedules** next to a repository on the Repos page, then enter:
+
+- **Cron (UTC):** a standard 5-field cron expression, always in **UTC**: minute, hour, day of month, month, day of week. For example `0 3 * * *` is 03:00 UTC every day, `30 1 * * 1-5` is 01:30 UTC Monday to Friday and `0 */6 * * *` is every 6 hours. Lists (`1,15`), ranges (`1-5`), steps (`*/20`), names (`MON`, `JAN`) and `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly` work. When both day fields are set, a day matches if either one does, as in classic cron.
+- **Ref** (branch, tag or commit), and optionally a **workflow file** and **event** (blank uses the same event as a run from the Runs page).
+
+Runs must be at least 10 minutes apart, and a repository can have up to 20 schedules. Invalid expressions are refused with the reason. You can change, turn off or remove a schedule on the same page, and removing a repository removes its schedules.
+
+- A scheduled run starts like a run from the Runs page: the fair queue, limits, default branch only secrets, outdated-run rules and the Docker-in-jobs setting all apply. It shows `schedule #N` as who triggered it, and its `schedule_id` in the API. It never [reuses an earlier result](#reuse-a-recent-passing-result-opt-in). If an identical run is already queued, the schedule joins it instead of queuing another.
+- If the schedule's previous run is still queued or running, that time is skipped, so runs never pile up. The page shows why.
+- Next and last run times are saved in the database, so schedules survive restarts. If Act-CI was off when a schedule was due, it starts **one** run when it's back, however many times were missed.
+- [Drain mode](#drain-before-a-restart) holds schedules: no runs are queued while draining. A schedule that came due starts one run when draining ends or after the restart.
+- Act-CI checks schedules every 30 seconds, so a run can start up to 30 seconds after its time. Schedules only run when the worker is on (`ACT_CI_ENABLE_WORKER`, on by default).
+
+Changing schedules is admin only, on the web UI: API tokens can't do admin actions. Operator tokens can list them with `GET /api/v1/schedules` (optional `?repo=name`) or the MCP `list_schedules` tool.
+
 ---
 
 ## RAM and CPU limits
@@ -483,6 +500,7 @@ Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer toke
 - `cancel_run` *(operator)*
 - `get_queue_status` *(viewer, operator)*
 - `set_drain_mode` *(operator)*
+- `list_schedules` *(operator)*
 
 ### Example MCP Client Configuration
 

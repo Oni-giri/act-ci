@@ -18,6 +18,7 @@ from act_ci.models import (
     SetDrainRequest,
     TriggerRunRequest,
 )
+from act_ci.schedules import list_schedules
 from act_ci.service import CiService
 
 mcp_router = APIRouter(tags=["mcp"])
@@ -378,6 +379,28 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             },
         },
     },
+    {
+        "name": "list_schedules",
+        "min_roles": ("operator",),
+        "definition": {
+            "name": "list_schedules",
+            "description": (
+                "List scheduled runs: repository, cron expression (5 fields, UTC), ref, "
+                "workflow, whether it's on, and the next and last run. Admins add and change "
+                "schedules in the web UI."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": {
+                        "type": "string",
+                        "description": "Only this configured repository's schedules.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
 )
 
 ALL_MCP_TOOL_NAMES: tuple[str, ...] = tuple(t["name"] for t in MCP_TOOLS_SPEC)
@@ -486,6 +509,13 @@ def _dispatch_tool_call(
             svc.record_protocol_call(principal, "queue.drain", "invalid_request:schema")
             raise ApiError(422, f"Invalid set_drain_mode arguments: {exc}", "invalid_request") from exc
         return svc.set_drain_mode(principal, drain_req.draining).model_dump()
+
+    if tool_name == "list_schedules":
+        repo_arg = arguments.get("repo")
+        return [
+            v.model_dump()
+            for v in list_schedules(svc, principal, str(repo_arg) if repo_arg else None)
+        ]
 
     svc.record_protocol_call(principal, f"mcp.tools.unknown:{tool_name}", "not_found")
     raise ApiError(404, f"Unknown MCP tool '{tool_name}'", "not_found")

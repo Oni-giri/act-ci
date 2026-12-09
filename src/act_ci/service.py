@@ -1687,6 +1687,7 @@ class CiService:
             partial=bool(row.get("job_filter")),
             reused=bool(row.get("reused_from_run_id")),
             reused_from_run_id=reused_from_shown,
+            schedule_id=row.get("schedule_id"),
         )
 
     def list_runs(
