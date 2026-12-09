@@ -167,7 +167,7 @@ services:
       - dind-run:/var/run/dind
 
   web:
-    image: &act-ci-image ${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.3.0@sha256:ca569032ce41e5988cb3dff6b8d0e237763413ab8bc6426c4089902a0a875703}
+    image: &act-ci-image ${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.4.0@sha256:8a4440811091f6b56233af05463b29700562af90a8b380c8a4c3497802d47096}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
@@ -222,8 +222,7 @@ services:
   # Optional: lets jobs upload artifacts that Act-CI keeps (ACT_CI_ARTIFACTS_MAX_MB). Start it
   # with COMPOSE_PROFILES=artifacts. Like the cache proxy, it's only on the jobs network, and only
   # passes requests on to act's artifact server in web through the cache-run folder.
-  # It needs an image newer than 0.3.0, which includes act-ci-artifact-proxy: with the 0.3.0 pin
-  # above, this service restarts again and again ("executable file not found") until the pin moves.
+  # It needs Act-CI 0.4.0 or newer, which includes act-ci-artifact-proxy.
   artifacts:
     image: *act-ci-image  # the same image as web
     profiles: ["artifacts"]
