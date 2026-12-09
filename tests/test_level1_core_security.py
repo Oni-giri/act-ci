@@ -365,6 +365,19 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "GET /api/v1/schedules",
+        "method": "GET",
+        "route_template": "/api/v1/schedules",
+        "path": lambda w: "/api/v1/schedules",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 403,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
         # The GitHub webhook ignores bearer tokens. It's off by default, so it answers 404 to
         # everyone until an admin turns it on. It isn't audited while off, so requests from
         # anyone can't fill the audit log (ACT-4).
@@ -587,6 +600,17 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
             "revoked_token": 401,
         },
     },
+    {
+        "id": "mcp:list_schedules",
+        "tool": "list_schedules",
+        "args": lambda w: {},
+        "expected": {
+            "operator": "ok",
+            "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
 ]
 
 
@@ -756,6 +780,7 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
         "rerun_failed_jobs",
         "get_queue_status",
         "set_drain_mode",
+        "list_schedules",
     }
 
     # Viewer sees only the read tools (trigger_run, cancel_run and set_drain_mode filtered out)

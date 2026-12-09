@@ -31,6 +31,7 @@ from act_ci.models import ApiError, Principal
 from act_ci.queue_policy import QueueControl
 from act_ci.run_wait import install_release_signal_handlers, remove_release_signal_handlers
 from act_ci.runner import RunnerWorker
+from act_ci.schedules import ScheduleRunner
 from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
 from act_ci.ui_routes import AdminLoginRedirect, ui_router
@@ -114,12 +115,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     github = GitHubIntegration(db=db, secret_box=secret_box, settings=cfg, service=service)
+    schedules = ScheduleRunner(service)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if cfg.enable_worker:
             await worker.start()
             await github.start()
+            await schedules.start()
         drain_signals = install_drain_signal_handlers(service) if cfg.enable_worker else []
         service.run_waiters.open()
         wait_signals = install_release_signal_handlers(service.run_waiters)
@@ -130,6 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             remove_release_signal_handlers(wait_signals)
             remove_drain_signal_handlers(drain_signals)
             if cfg.enable_worker:
+                await schedules.stop()
                 await github.stop()
                 await worker.stop()
 
@@ -152,6 +156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.service = service
     app.state.log_reads = LogReadPool()
     app.state.github = github
+    app.state.schedules = schedules
 
     @app.exception_handler(AdminLoginRedirect)
     async def handle_admin_login_redirect(

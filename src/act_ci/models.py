@@ -259,6 +259,10 @@ class RunPublicView(BaseModel):
         default=None,
         description="Single-run reads only: the runs that rerun this run's failed jobs.",
     )
+    schedule_id: int | None = Field(
+        default=None,
+        description="The schedule that started this run (ACT-39), or null.",
+    )
 
 
 class RerunFailedJobsResponse(BaseModel):

@@ -1703,6 +1703,7 @@ class CiService:
             reused_from_run_id=reused_from_shown,
             rerun_of_run_id=rerun_of_shown,
             partial_reason=rerun_failed.partial_reason(rerun_of_shown),
+            schedule_id=row.get("schedule_id"),
         )
 
     def list_runs(
