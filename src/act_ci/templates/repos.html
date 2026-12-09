@@ -205,8 +205,8 @@
           <div class="om-select">
             <select id="runner-build" name="runner_build" class="om-fld">
               <option value="off" {% if cur_rb == 'off' %}selected{% endif %}>Off</option>
+              <option value="fail" {% if cur_rb == 'fail' %}selected{% endif %}>On; if the build fails, fail the run (recommended)</option>
               <option value="fallback" {% if cur_rb == 'fallback' %}selected{% endif %}>On; if the build fails, use the default runner image</option>
-              <option value="fail" {% if cur_rb == 'fail' %}selected{% endif %}>On; if the build fails, fail the run</option>
             </select>
             {{ icon_chevron_down(14) }}
           </div>

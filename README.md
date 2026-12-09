@@ -643,8 +643,8 @@ curl -sS -X POST "$ACT_CI_URL/mcp" \
 
 This is **off by default**. Turn it on when editing the repository, with one of:
 
-- **On; if the build fails, use the default runner image:** the run goes on with the repository's **Default Runner Image**. The **Build runner image** step in the run's log shows as failed, with the reason and a `WARNING` line.
-- **On; if the build fails, fail the run:** the run stops before any job starts, with the reason in the log.
+- **On; if the build fails, fail the run (recommended):** the run stops before any job starts, with the reason in the log.
+- **On; if the build fails, use the default runner image:** the run goes on with the repository's **Default Runner Image**. The **Build runner image** step in the run's log shows as failed, with the reason and a `WARNING` line, but **the run can still pass**, without the tools the image would have added. Anyone reading only the result, such as an agent, won't notice.
 
 Then add a Dockerfile at **`.act-ci/runner.Dockerfile`**. Before each run, Act-CI builds it on the run's slot Docker and uses the image instead of the default runner image, for the same `ubuntu-*` labels. Jobs with `container:` or other `runs-on` labels don't use it. A commit without the file uses the default runner image.
 
