@@ -1612,6 +1612,12 @@ class RunnerWorker:
             final_status = "passed"
             final_exit_code = 0
             final_error = None
+            # Nothing ran, so record no measurement: a runner image build before the reuse
+            # check would otherwise look like the whole run's peak RAM and CPU (ACT-41).
+            cgroup_peak_ram = None
+            cgroup_cpu_seconds = None
+            cgroup_oom_killed = False
+            used_cgroup_v2 = False
             self.db.set_run_reused_from(run_id, reused.original_run_id)
             self._append_system_step(
                 run_id,
@@ -1674,10 +1680,12 @@ class RunnerWorker:
                 ),
             )
         except _RunnerBuildFailed as exc:
-            # The build step already says why (ACT-41).
+            # The build step already says why (ACT-41). act never ran, so an out-of-memory
+            # kill during the build is the run's.
             final_status = "failed"
             final_exit_code = 1
             final_error = masker.mask(str(exc))
+            cgroup_oom_killed = cgroup_oom_killed or build_oom_kills > 0
         except _ArtifactUploadsStopped as exc:
             # The "Artifact upload limit" step already says why.
             final_status = "failed"
