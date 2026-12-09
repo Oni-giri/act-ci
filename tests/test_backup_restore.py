@@ -105,7 +105,10 @@ def _rewrite(
     manifest_changes: dict[str, Any] | None = None,
     db_bytes: bytes | None = None,
     fix_checksum: bool = True,
+    sign_key: str | None = KEY,
 ) -> None:
+    """Change a backup. ``sign_key`` signs the result like a backup made with that master key,
+    so tests can reach the checks after the signature; None leaves the old signature."""
     import hashlib
 
     entries = _read_entries(src)
@@ -115,6 +118,8 @@ def _rewrite(
         manifest["database_bytes"] = len(db)
         manifest["database_sha256"] = hashlib.sha256(db).hexdigest()
     manifest.update(manifest_changes or {})
+    if sign_key is not None:
+        manifest[backup.MAC_FIELD] = backup.manifest_mac(manifest, SecretBox(sign_key))
     _write_entries(
         dst, [(backup.MANIFEST_NAME, json.dumps(manifest).encode()), (backup.DB_NAME, db)]
     )
@@ -684,3 +689,176 @@ def test_failed_download_shows_why_and_frees_the_gate(tmp_path: Path, monkeypatc
         for e in app.state.db.list_audit_logs()
     )
     _close(app)
+
+
+# ---- Review 4: signed backups, hostile archives, dropped downloads ----
+
+
+def _repack_db(archive: Path, out: Path, mutate: Any) -> None:
+    """Change the backup's database the way someone with write access to the backup storage
+    (but not the master key) could: recompute the checksum, keep the old signature."""
+    import hashlib
+
+    entries = _read_entries(archive)
+    work = out.parent / f"{out.name}-work.db"
+    work.write_bytes(entries[backup.DB_NAME])
+    conn = sqlite3.connect(work)
+    mutate(conn)
+    conn.commit()
+    conn.close()
+    data = work.read_bytes()
+    manifest = json.loads(entries[backup.MANIFEST_NAME])
+    manifest["database_bytes"] = len(data)
+    manifest["database_sha256"] = hashlib.sha256(data).hexdigest()
+    _write_entries(out, [(backup.MANIFEST_NAME, json.dumps(manifest).encode()), (backup.DB_NAME, data)])
+
+
+def test_changed_backup_is_refused(tmp_path: Path) -> None:
+    """B1: a planted token, a changed Git URL and a trigger, with a fixed-up checksum."""
+    from act_ci.security import generate_api_token
+
+    data_dir = tmp_path / "data"
+    app = _app_with_secrets(data_dir)
+    _close(app)
+    archive = _make_backup(data_dir, tmp_path / "out")
+    _raw, token_hash, prefix = generate_api_token()
+
+    def plant(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "INSERT INTO tokens (name, role, token_hash, token_prefix, created_at) "
+            "VALUES ('backdoor', 'operator', ?, ?, '2026-01-01T00:00:00Z')",
+            (token_hash, prefix),
+        )
+        conn.execute("UPDATE repos SET git_url = 'https://evil.example/steal.git' WHERE name = 'app'")
+
+    tampered = tmp_path / "tampered.tar.gz"
+    _repack_db(archive, tampered, plant)
+    before = (data_dir / backup.DB_NAME).read_bytes()
+    with pytest.raises(backup.BackupError, match="signature doesn't match"):
+        backup.restore_backup(tampered, data_dir, env_key=KEY)
+    assert (data_dir / backup.DB_NAME).read_bytes() == before
+    assert _temp_leftovers(data_dir) == []
+
+    # Changing a manifest field breaks the signature too.
+    renamed = tmp_path / "renamed.tar.gz"
+    _rewrite(archive, renamed, manifest_changes={"created_at": "2020-01-01T00:00:00Z"}, sign_key=None)
+    with pytest.raises(backup.BackupError, match="signature doesn't match"):
+        backup.restore_backup(renamed, data_dir, env_key=KEY)
+
+    # A backup without a signature (made before backups were signed) is refused.
+    unsigned = tmp_path / "unsigned.tar.gz"
+    manifest = json.loads(_read_entries(archive)[backup.MANIFEST_NAME])
+    del manifest[backup.MAC_FIELD]
+    _write_entries(
+        unsigned,
+        [(backup.MANIFEST_NAME, json.dumps(manifest).encode()),
+         (backup.DB_NAME, _read_entries(archive)[backup.DB_NAME])],
+    )
+    with pytest.raises(backup.BackupError, match="isn't signed"):
+        backup.restore_backup(unsigned, data_dir, env_key=KEY)
+    assert (data_dir / backup.DB_NAME).read_bytes() == before
+
+    # The untouched backup still restores.
+    backup.restore_backup(archive, data_dir, env_key=KEY)
+
+
+def test_signed_backup_with_a_trigger_is_refused(tmp_path: Path) -> None:
+    """Defense in depth: even a correctly signed database may not bring its own triggers."""
+    import hashlib
+
+    data_dir = tmp_path / "data"
+    _close(_app_with_secrets(data_dir))
+    archive = _make_backup(data_dir, tmp_path / "out")
+    work = tmp_path / "trigger.db"
+    work.write_bytes(_read_entries(archive)[backup.DB_NAME])
+    conn = sqlite3.connect(work)
+    conn.execute(
+        "CREATE TRIGGER keep_backdoor AFTER UPDATE OF revoked_at ON tokens "
+        "BEGIN UPDATE tokens SET revoked_at = NULL; END"
+    )
+    conn.commit()
+    conn.close()
+    signed = tmp_path / "signed-trigger.tar.gz"
+    _rewrite(archive, signed, db_bytes=work.read_bytes())
+    assert hashlib.sha256(work.read_bytes()).hexdigest()
+    target = _restore_dir(tmp_path)
+    _assert_refused(signed, target, "trigger Act-CI doesn't make")
+
+
+def test_backup_needs_a_master_key(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    _close(_app_with_secrets(source))
+    with pytest.raises(backup.BackupError, match="No master key found"):
+        _make_backup(source, tmp_path / "out", key=None)
+
+
+def _tar_header_bomb(path: Path, kind: bytes, size: int) -> None:
+    import gzip
+
+    info = tarfile.TarInfo("././@LongLink" if kind == tarfile.GNUTYPE_LONGNAME else "././@PaxHeader")
+    info.type = kind
+    info.size = size
+    header = info.tobuf(format=tarfile.USTAR_FORMAT if kind == tarfile.XHDTYPE else tarfile.GNU_FORMAT)
+    zero = b"0" * (1024 * 1024)
+    with gzip.open(path, "wb", compresslevel=1) as gz:
+        gz.write(header)
+        for _ in range(size // len(zero)):
+            gz.write(zero)
+        gz.write(b"\0" * 1024)
+
+
+@pytest.mark.parametrize("kind", [tarfile.XHDTYPE, tarfile.GNUTYPE_LONGNAME])
+def test_restore_memory_is_bounded_for_huge_tar_headers(tmp_path: Path, kind: bytes) -> None:
+    """B3: tarfile reads pax and long-name headers into memory whole, before any name check."""
+    import tracemalloc
+
+    target = _restore_dir(tmp_path)
+    bomb = tmp_path / "bomb.tar.gz"
+    _tar_header_bomb(bomb, kind, 24 * 1024 * 1024)
+    assert bomb.stat().st_size < 1024 * 1024
+    tracemalloc.start()
+    try:
+        with pytest.raises(backup.BackupError):
+            backup.restore_backup(bomb, target, env_key=None)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 8 * 1024 * 1024, f"restore allocated {peak // (1024 * 1024)} MB"
+    assert not (target / "act_ci.db").exists()
+
+
+def test_deeply_nested_manifest_is_reported_not_crashing(tmp_path: Path) -> None:
+    """B4: json.loads raises RecursionError, which used to escape as a traceback."""
+    target = _restore_dir(tmp_path)
+    archive = tmp_path / "deep.tar.gz"
+    _write_entries(archive, [(backup.MANIFEST_NAME, b"[" * 60000)])
+    _assert_refused(archive, target, "not valid JSON")
+
+
+def test_download_dropped_before_the_body_still_cleans_up(tmp_path: Path) -> None:
+    """B6: when the client is gone before the body starts, the body's generator never runs,
+    so cleanup can't live only in its ``finally``."""
+    import asyncio
+
+    from act_ci import backup_routes
+
+    data_dir = tmp_path / "data"
+    _close(_app_with_secrets(data_dir))
+    gate = backup.BackupGate()
+    assert gate.try_start()
+    work, archive, _ = backup.prepare_download(data_dir, env_key=KEY)
+    response = backup_routes._BackupResponse(
+        archive, backup_routes._Cleanup(work, gate), media_type="application/gzip"
+    )
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.disconnect"}
+
+    async def send(_message: dict[str, Any]) -> None:
+        raise OSError("connection reset")
+
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}}
+    with pytest.raises(Exception):
+        asyncio.run(response(scope, receive, send))
+    assert not work.exists()
+    assert not gate.busy

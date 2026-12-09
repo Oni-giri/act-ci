@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import threading
 from pathlib import Path
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, Form, Query, Request
@@ -49,9 +50,27 @@ def ui_backup_page(request: Request, flash: str | None = Query(default=None)) ->
     )
 
 
-async def _send_then_delete(
-    archive: Path, work: Path, gate: backup.BackupGate
-) -> AsyncIterator[bytes]:
+class _Cleanup:
+    """Deletes the backup's temp folder and frees the gate, once, however the download ends."""
+
+    def __init__(self, work: Path, gate: backup.BackupGate) -> None:
+        self._work = work
+        self._gate = gate
+        self._done = threading.Lock()
+        self._finished = False
+
+    def __call__(self) -> None:
+        with self._done:
+            if self._finished:
+                return
+            self._finished = True
+        try:
+            shutil.rmtree(self._work, ignore_errors=True)
+        finally:
+            self._gate.finish()
+
+
+async def _send_then_delete(archive: Path, cleanup: _Cleanup) -> AsyncIterator[bytes]:
     try:
         with open(archive, "rb") as f:
             while True:
@@ -60,8 +79,22 @@ async def _send_then_delete(
                     break
                 yield chunk
     finally:
-        shutil.rmtree(work, ignore_errors=True)
-        gate.finish()
+        cleanup()
+
+
+class _BackupResponse(StreamingResponse):
+    """Cleans up even when the body is never sent, for example when the client went away
+    before it started: then the body's generator never runs, so its ``finally`` doesn't either."""
+
+    def __init__(self, archive: Path, cleanup: _Cleanup, **kwargs: Any) -> None:
+        super().__init__(_send_then_delete(archive, cleanup), **kwargs)
+        self._cleanup = cleanup
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await run_in_threadpool(self._cleanup)
 
 
 @backup_router.post("/backup/download")
@@ -85,8 +118,9 @@ async def ui_backup_download(request: Request, csrf_token: str = Form(default=""
         detail = str(exc) if isinstance(exc, backup.BackupError) else exc.__class__.__name__
         return _redirect(f"The backup failed: {detail}")
     backup.record_backup_event(settings.db_path, ADMIN_ACTOR, "backup.download", "ok")
-    return StreamingResponse(
-        _send_then_delete(archive, work, gate),
+    return _BackupResponse(
+        archive,
+        _Cleanup(work, gate),
         media_type="application/gzip",
         headers={
             "Content-Disposition": f'attachment; filename="{archive.name}"',

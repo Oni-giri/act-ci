@@ -93,6 +93,10 @@ class SecretBox:
         """Key for the hashes that decide whether a passing result can be reused."""
         return hmac.new(self._raw, b"act-ci-run-reuse-v1", hashlib.sha256).digest()
 
+    def derive_backup_mac_key(self) -> bytes:
+        """The key that signs backups (ACT-40), separate from every other use of the master key."""
+        return hmac.new(self._raw, b"act-ci-backup-mac-v1", hashlib.sha256).digest()
+
     def key_fingerprint(self) -> str:
         """A one-way ID of the master key, so a restore can check it has the right key."""
         return hmac.new(self._raw, b"act-ci-key-fingerprint-v1", hashlib.sha256).hexdigest()

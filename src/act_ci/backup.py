@@ -4,6 +4,12 @@ A backup is a .tar.gz file with two entries: ``manifest.json`` (Act-CI version, 
 time, a checksum of the database and a one-way ID of the master key) and ``act_ci.db``, a
 consistent copy of the database made with ``VACUUM INTO`` (safe while runs are writing).
 
+The manifest is signed with an HMAC keyed by a key derived from the master key, and it holds the
+database's SHA-256, so a restore can tell that nobody changed the backup after it was made.
+Changing a backup (for example a repository's Git URL, so its next run sends the secrets
+elsewhere) needs the master key. A backup that isn't signed, or whose signature doesn't match, is
+refused before anything changes.
+
 The master key is never in a backup, so a stolen backup can't be used to read secrets. It must be
 backed up separately. Run artifacts, the dependency cache, workspaces and Docker images aren't in
 it either.
@@ -42,6 +48,10 @@ FORMAT_VERSION = 1
 MANIFEST_NAME = "manifest.json"
 DB_NAME = "act_ci.db"
 MAX_MANIFEST_BYTES = 64 * 1024
+# tar keeps long names and extended headers in entries of their own, which tarfile reads into
+# memory whole. Ours are tiny; a large one is a file made to use up memory.
+MAX_TAR_HEADER_BYTES = 64 * 1024
+MAC_FIELD = "manifest_hmac_sha256"
 CHUNK_BYTES = 1024 * 1024
 # Keep this much disk free on top of what a backup or restore needs.
 FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
@@ -283,13 +293,13 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _build_manifest(snapshot: Path, box: SecretBox | None) -> dict[str, Any]:
+def _build_manifest(snapshot: Path, box: SecretBox) -> dict[str, Any]:
     conn = _connect(snapshot)
     try:
         versions = _schema_versions(conn)
     finally:
         conn.close()
-    return {
+    manifest = {
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
         "act_ci_version": __version__,
@@ -300,9 +310,29 @@ def _build_manifest(snapshot: Path, box: SecretBox | None) -> dict[str, Any]:
         "database_bytes": snapshot.stat().st_size,
         "database_sha256": _sha256_file(snapshot),
         "master_key_included": False,
-        "master_key_fingerprint": box.key_fingerprint() if box else None,
+        "master_key_fingerprint": box.key_fingerprint(),
         "not_included": list(NOT_INCLUDED),
     }
+    return _sign_manifest(manifest, box)
+
+
+def _manifest_bytes_to_sign(manifest: dict[str, Any]) -> bytes:
+    unsigned = {k: v for k, v in manifest.items() if k != MAC_FIELD}
+    return json.dumps(unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+
+
+def manifest_mac(manifest: dict[str, Any], box: SecretBox) -> str:
+    """The manifest's signature: an HMAC-SHA256 over every other field (which include the
+    database's size and SHA-256), with a key derived from the master key."""
+    return hmac.new(
+        box.derive_backup_mac_key(), _manifest_bytes_to_sign(manifest), hashlib.sha256
+    ).hexdigest()
+
+
+def _sign_manifest(manifest: dict[str, Any], box: SecretBox) -> dict[str, Any]:
+    signed = dict(manifest)
+    signed[MAC_FIELD] = manifest_mac(signed, box)
+    return signed
 
 
 def _write_archive(fileobj: IO[bytes], manifest: dict[str, Any], snapshot: Path) -> None:
@@ -338,6 +368,12 @@ def write_backup(
     if not db_path.is_file():
         raise BackupError(f"There's no Act-CI database at {db_path}.")
     box = load_existing_secret_box(data_dir, env_key)
+    if box is None:
+        raise BackupError(
+            f"No master key found: there's no {data_dir / 'master.key'} and ACT_CI_MASTER_KEY "
+            "isn't set. Backups are signed with the master key, so start Act-CI once (it makes "
+            "one) or put the key in place, then make the backup."
+        )
     size = _db_size_on_disk(db_path)
     _ensure_free_space(data_dir, size * (2 if archive_on_same_disk else 1))
     work = _make_work_dir(data_dir, BACKUP_TEMP_PREFIX)
@@ -430,13 +466,31 @@ class BackupGate:
 # ---- Restoring a backup ----
 
 
+class _LimitedTarInfo(tarfile.TarInfo):
+    """Refuses long-name and extended (pax) header entries larger than MAX_TAR_HEADER_BYTES
+    before tarfile reads them into memory."""
+
+    def _proc_member(self, tarfile_obj: Any) -> Any:
+        special = (
+            tarfile.GNUTYPE_LONGNAME,
+            tarfile.GNUTYPE_LONGLINK,
+            tarfile.GNUTYPE_SPARSE,
+            tarfile.XHDTYPE,
+            tarfile.XGLTYPE,
+            tarfile.SOLARIS_XHDTYPE,
+        )
+        if self.type in special and self.size > MAX_TAR_HEADER_BYTES:
+            raise BackupError("The backup has an unexpected entry (an oversized tar header).")
+        return super()._proc_member(tarfile_obj)
+
+
 def _read_archive(archive: Path, work: Path) -> tuple[dict[str, Any], Path, str]:
     """Check the archive's entries and copy the database out. Returns (manifest, db, sha256)."""
     manifest: dict[str, Any] | None = None
     db_file: Path | None = None
     digest = hashlib.sha256()
     try:
-        tar = tarfile.open(archive, mode="r:gz")
+        tar = tarfile.open(archive, mode="r:gz", tarinfo=_LimitedTarInfo)
     except FileNotFoundError:
         raise BackupError(f"{archive} doesn't exist.") from None
     except (tarfile.TarError, OSError, EOFError, zlib.error):
@@ -457,7 +511,7 @@ def _read_archive(archive: Path, work: Path) -> tuple[dict[str, Any], Path, str]
                         raise BackupError("The backup's manifest is not valid.")
                     try:
                         manifest = json.loads(src.read().decode("utf-8"))
-                    except (UnicodeDecodeError, ValueError):
+                    except (UnicodeDecodeError, ValueError, RecursionError):
                         raise BackupError("The backup's manifest is not valid JSON.") from None
                     if not isinstance(manifest, dict):
                         raise BackupError("The backup's manifest is not valid.")
@@ -476,7 +530,7 @@ def _read_archive(archive: Path, work: Path) -> tuple[dict[str, Any], Path, str]
                             out.write(chunk)
     except BackupError:
         raise
-    except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
+    except (tarfile.TarError, OSError, EOFError, zlib.error, RecursionError) as exc:
         raise BackupError(f"The backup file is damaged ({exc.__class__.__name__}).") from None
     if manifest is None:
         raise BackupError(
@@ -486,6 +540,20 @@ def _read_archive(archive: Path, work: Path) -> tuple[dict[str, Any], Path, str]
     if db_file is None:
         raise BackupError("The backup has no database.")
     return manifest, db_file, digest.hexdigest()
+
+
+def _check_format(manifest: dict[str, Any]) -> None:
+    if manifest.get("format") != FORMAT:
+        raise BackupError("The file isn't an Act-CI backup (unknown format).")
+    version = manifest.get("format_version")
+    if not isinstance(version, int) or version < 1:
+        raise BackupError("The backup's format is too old or unknown, so it can't be restored.")
+    if version > FORMAT_VERSION:
+        made_by = manifest.get("act_ci_version", "an unknown version")
+        raise BackupError(
+            f"The backup was made by a newer Act-CI ({made_by}). Update Act-CI to at least "
+            "that version, then restore."
+        )
 
 
 def _check_manifest(manifest: dict[str, Any], db_file: Path, sha256: str) -> None:
@@ -506,6 +574,30 @@ def _check_manifest(manifest: dict[str, Any], db_file: Path, sha256: str) -> Non
         str(manifest.get("database_sha256", "")), sha256
     ):
         raise BackupError("The backup file is damaged: the database doesn't match its checksum.")
+
+
+def _check_signature(manifest: dict[str, Any], box: SecretBox, key_location: str) -> None:
+    """Refuse a backup that isn't signed with this master key, before trusting anything in it.
+
+    The signature covers the database's SHA-256, which ``_check_manifest`` compares with the
+    database read from the archive.
+    """
+    mac = manifest.get(MAC_FIELD)
+    if not isinstance(mac, str) or not mac:
+        raise BackupError(
+            "The backup isn't signed, so Act-CI can't check that nobody changed it. Make a new "
+            "backup with this version of Act-CI. Nothing was changed."
+        )
+    fingerprint = manifest.get("master_key_fingerprint")
+    if isinstance(fingerprint, str) and fingerprint:
+        if not hmac.compare_digest(fingerprint, box.key_fingerprint()):
+            raise _wrong_key(key_location)
+    if not hmac.compare_digest(mac, manifest_mac(manifest, box)):
+        raise BackupError(
+            f"The backup's signature doesn't match the master key in {key_location}: either "
+            "the backup was made with another master key, or the file was changed after it "
+            "was made. Don't restore a backup you can't trust. Nothing was changed."
+        )
 
 
 def _check_integrity(db_file: Path) -> list[int]:
@@ -534,6 +626,46 @@ def _check_schema(versions: list[int], manifest: dict[str, Any]) -> None:
         )
 
 
+@lru_cache(maxsize=1)
+def _known_schema_objects() -> frozenset[tuple[str, str]]:
+    """The triggers and views this version of Act-CI creates."""
+    from act_ci.db import Database
+
+    with tempfile.TemporaryDirectory(prefix="act-ci-schema-") as tmp:
+        probe = Path(tmp) / "probe.db"
+        Database(probe)
+        conn = _connect(probe)
+        try:
+            return _schema_objects(conn)
+        finally:
+            conn.close()
+
+
+def _schema_objects(conn: sqlite3.Connection) -> frozenset[tuple[str, str]]:
+    rows = conn.execute(
+        "SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view')"
+    ).fetchall()
+    return frozenset((str(r[0]), str(r[1])) for r in rows)
+
+
+def _check_schema_objects(db_file: Path) -> None:
+    """Refuse triggers and views Act-CI doesn't make: they would run inside the live app."""
+    try:
+        conn = _connect(db_file)
+        try:
+            extra = sorted(_schema_objects(conn) - _known_schema_objects())
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError as exc:
+        raise BackupError(f"The backup's database is damaged ({exc}).") from None
+    if extra:
+        kind, name = extra[0]
+        raise BackupError(
+            f"The backup's database has a {kind} Act-CI doesn't make ({name!r}). "
+            "Nothing was changed."
+        )
+
+
 def _first_encrypted_value(conn: sqlite3.Connection) -> str | None:
     for table, column in ENCRYPTED_COLUMNS:
         try:
@@ -547,14 +679,18 @@ def _first_encrypted_value(conn: sqlite3.Connection) -> str | None:
     return None
 
 
-def _check_key(
-    db_file: Path, box: SecretBox, manifest: dict[str, Any], key_location: str
-) -> None:
-    wrong_key = BackupError(
+def _wrong_key(key_location: str) -> BackupError:
+    return BackupError(
         f"The master key in {key_location} can't decrypt this backup's secrets: it was made "
         "with another master key. Put that key in place (the master.key file, or "
         "ACT_CI_MASTER_KEY), then restore again. Nothing was changed."
     )
+
+
+def _check_key(
+    db_file: Path, box: SecretBox, manifest: dict[str, Any], key_location: str
+) -> None:
+    wrong_key = _wrong_key(key_location)
     fingerprint = manifest.get("master_key_fingerprint")
     if isinstance(fingerprint, str) and fingerprint:
         if not hmac.compare_digest(fingerprint, box.key_fingerprint()):
@@ -624,10 +760,14 @@ def restore_backup(archive: Path, data_dir: Path, *, env_key: str | None) -> dic
         work = _make_work_dir(data_dir, RESTORE_TEMP_PREFIX)
         try:
             manifest, db_file, sha256 = _read_archive(archive, work)
+            key_location = master_key_location(data_dir, env_key)
+            _check_format(manifest)
+            _check_signature(manifest, box, key_location)
             _check_manifest(manifest, db_file, sha256)
             versions = _check_integrity(db_file)
             _check_schema(versions, manifest)
-            _check_key(db_file, box, manifest, master_key_location(data_dir, env_key))
+            _check_key(db_file, box, manifest, key_location)
+            _check_schema_objects(db_file)
             _migrate_copy(db_file)
             artifacts_dropped = _drop_missing_artifacts(db_file, data_dir)
             _record_audit(

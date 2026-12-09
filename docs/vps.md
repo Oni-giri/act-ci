@@ -118,15 +118,16 @@ Act-CI encrypts saved Git credentials, workflow secrets, and private overlays wi
 The backup is a `.tar.gz` file with:
 
 - `act_ci.db`: a consistent copy of the database made with SQLite's `VACUUM INTO`, while runs keep writing. Secrets in it stay encrypted.
-- `manifest.json`: the Act-CI version, schema version, time, a checksum of the database and the Key ID.
+- `manifest.json`: the Act-CI version, schema version, time, a checksum of the database and the Key ID, signed with a key derived from the master key (an HMAC).
 
-It does **not** include the master key, run artifacts or the dependency cache kept in the data folder, `/data/slots` (temporary workspaces), or `dind-storage` (Docker images can be pulled again). It does include repository URLs, run logs and hashed API tokens, so keep it private and store it off the VPS. Each backup is recorded in the **Activity log** (`backup.download` or `backup.create`).
+It does **not** include the master key, run artifacts or the dependency cache kept in the data folder, `/data/slots` (temporary workspaces), or `dind-storage` (Docker images can be pulled again). It does include repository URLs, run logs and hashed API tokens, so keep it private and store it off the VPS. Keep the backup storage as safe from changes as the server itself: the signature stops a changed backup from being restored, but someone who can delete or replace your backups can still lose them for you. Each backup is recorded in the **Activity log** (`backup.download` or `backup.create`).
 
 ### Restore a backup
 
 `python -m act_ci restore FILE` checks everything before it changes anything:
 
-- the file is an Act-CI backup and the database matches its checksum,
+- the file is an Act-CI backup, signed with the master key in place (a backup changed after it was made, or made before backups were signed, is refused), and the database matches its checksum,
+- the database has no triggers or views Act-CI doesn't make,
 - SQLite's `PRAGMA integrity_check` passes,
 - it was made by this version of Act-CI or an older one (older databases are upgraded; a backup from a **newer** Act-CI is refused, so update first),
 - the master key in place can decrypt the backup's secrets (it says so clearly if not).
