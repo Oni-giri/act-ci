@@ -350,7 +350,9 @@ curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
 - **Jobs it `needs` run again too,** even ones that passed, so their outputs exist. Jobs that were skipped because a job they need failed aren't rerun: use **Re-run commit** for a full result.
 - **Same commit and inputs.** Each new run uses the original's exact commit SHA (never the branch's newer commits), workflow, event, private flag, overlay files, replacement workflow and group. A rerun of a pull request run gets the same pull request event, and the same trust: Act-CI treats it like the run it reruns.
 - **Same checks as a new run.** Secrets marked default branch only, Docker inside jobs, RAM and CPU limits, drain mode and the fair queue all apply as they do now, not as they did for the original run. A recent passing result is never reused.
-- **Fork pull request runs can't be rerun**: each run needs an admin to approve its commit on the GitHub page.
+- **Fork pull request runs can't be rerun**: each run needs an admin to approve its commit on the GitHub page. A branch run whose commit is also a fork pull request's (for example after a fast-forward merge) can be: like **Re-run commit**, the rerun fails before its jobs start unless that commit is still the head of one of the repository's branches.
+- **Commit statuses:** with [commit statuses](docs/github.md) on, a rerun posts `pending` while it waits and reports under the same pull request context (`act-ci/pr/...`) as the run it reruns, with its job added.
+- **All or nothing:** the new runs are queued together, so two clicks at once can't both start reruns.
 - **Timed-out runs:** the jobs that were still running when the run timed out count as failed, so they're rerun too.
 - **Only workflow jobs are rerun.** When a run failed outside its jobs (act or Act-CI itself reported an error), there's nothing to rerun: use **Re-run commit**.
 - **Links both ways.** Each new run is partial, with `"rerun_of_run_id"` and `"partial_reason": "partial — reruns failed jobs of run run_…"`. Reading the original run (`GET /api/v1/runs/<id>`, MCP `get_run_status`, [`wait_for_run`](#wait-for-a-run-to-finish), the run page) lists its `reruns`.

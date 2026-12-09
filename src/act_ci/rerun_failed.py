@@ -129,13 +129,10 @@ def rerun_failed_jobs(
             "invalid_request:no_commit",
             f"Nothing to rerun: run {run_id} never checked out a commit, so no job ran",
         )
-    if pr_commit is None and github_store.fork_ref_reason(svc.db, int(repo_row["id"]), commit_sha):
-        # Not linked to an approved commit, so it would run fork code with secrets (ACT-3).
-        raise refuse(
-            "denied:fork_pull_request",
-            "That commit is from a fork pull request: fork pull request code only runs after "
-            "an admin approves the commit on the GitHub page",
-        )
+    # A commit Act-CI also saw in a fork pull request is checked when the rerun checks it out,
+    # as for Re-run commit: the runner refuses it unless it's the head of one of the
+    # repository's branches (a fast-forward merged pull request), so it never runs fork code
+    # with secrets (ACT-3).
     masker = svc.build_masker_for_repo(repo_row)
     try:
         jobs = _failed_jobs(svc, run_id, timed_out=row["status"] == "timed_out")
@@ -175,51 +172,55 @@ def rerun_failed_jobs(
         raise refuse(f"invalid_request:{exc.detail}", exc.detail) from None
 
     def link(conn: sqlite3.Connection, new_row: dict[str, Any]) -> None:
-        # In the same transaction as the first new run, so two clicks can't both start reruns.
-        active = conn.execute(
-            "SELECT id FROM runs WHERE rerun_of_run_id = ? AND status IN ('queued', 'running') "
-            "AND id != ? LIMIT 1",
-            (run_id, new_row["id"]),
-        ).fetchone()
-        if active is not None and not created:
-            raise _RerunsActive(active["id"])
         conn.execute(
             "UPDATE runs SET rerun_of_run_id = ? WHERE id = ?", (run_id, new_row["id"])
         )
 
     created: list[dict[str, Any]] = []
-    for job in jobs:
-        try:
-            new_row, _ = svc.db.create_run_and_cancel_outdated(
-                repo_id=repo_row["id"],
-                repo_name=repo_row["name"],
-                requested_ref=commit_sha,
-                workflow_path=row["workflow_path"],
-                event_name=row["event_name"],
-                is_private=bool(row["is_private"]),
-                has_overlay=bool(row["has_overlay"]),
-                has_replacement_workflow=bool(row["has_replacement_workflow"]),
-                encrypted_payload=row["encrypted_payload"] or "",
-                callback_url=None,
-                triggered_by=principal.token_name,
-                run_group=row.get("run_group"),
-                requested_ram_mb=ram_mb,
-                requested_cpus=cpus,
-                ram_limit_source=ram_src,
-                cpu_limit_source=cpu_src,
-                allow_dind=bool(svc.settings.allow_dind_jobs and repo_row.get("allow_dind")),
-                job_filter=job,
-                skip_reuse=True,
-                token_id=principal.token_id,
-                in_transaction=link,
-            )
-        except _RerunsActive as exc:
-            raise refuse(
-                "invalid_request:reruns_active",
-                f"Failed jobs of run {run_id} are already being rerun (run {exc.run_id}). "
-                "Wait until those runs finish.",
-            ) from None
-        created.append(new_row)
+    try:
+        # One transaction for every job's run: two clicks can't both start reruns, and a
+        # failure part way leaves none of them queued.
+        with svc.db.connection(write=True) as conn:
+            active = conn.execute(
+                "SELECT id FROM runs WHERE rerun_of_run_id = ? "
+                "AND status IN ('queued', 'running') LIMIT 1",
+                (run_id,),
+            ).fetchone()
+            if active is not None:
+                raise _RerunsActive(active["id"])
+            for job in jobs:
+                new_row, _ = svc.db.create_run_and_cancel_outdated(
+                    repo_id=repo_row["id"],
+                    repo_name=repo_row["name"],
+                    requested_ref=commit_sha,
+                    workflow_path=row["workflow_path"],
+                    event_name=row["event_name"],
+                    is_private=bool(row["is_private"]),
+                    has_overlay=bool(row["has_overlay"]),
+                    has_replacement_workflow=bool(row["has_replacement_workflow"]),
+                    encrypted_payload=row["encrypted_payload"] or "",
+                    callback_url=None,
+                    triggered_by=principal.token_name,
+                    run_group=row.get("run_group"),
+                    requested_ram_mb=ram_mb,
+                    requested_cpus=cpus,
+                    ram_limit_source=ram_src,
+                    cpu_limit_source=cpu_src,
+                    allow_dind=bool(svc.settings.allow_dind_jobs and repo_row.get("allow_dind")),
+                    job_filter=job,
+                    skip_reuse=True,
+                    token_id=principal.token_id,
+                    in_transaction=link,
+                    connection=conn,
+                )
+                created.append(new_row)
+    except _RerunsActive as exc:
+        raise refuse(
+            "invalid_request:reruns_active",
+            f"Failed jobs of run {run_id} are already being rerun (run {exc.run_id}). "
+            "Wait until those runs finish.",
+        ) from None
+    for job, new_row in zip(jobs, created):
         svc._audit(
             principal, ACTION, f"ok:from={run_id}:job={job}",
             repo_name=repo_row["name"], run_id=new_row["id"],

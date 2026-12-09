@@ -385,3 +385,221 @@ async def test_artifact_server_stays_on_loopback_without_the_proxy(
         assert argv[argv.index("--artifact-server-addr") + 1] == "127.0.0.1"
     else:
         assert "--artifact-server-addr" not in argv  # act chooses, as before
+
+
+# ---- F-07: rerunning failed jobs of a run whose commit was also a fork pull request's ----
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_branch_head", [True, False])
+async def test_rerun_of_a_known_fork_commit_is_checked_by_the_runner(
+    tmp_path: Path, at_branch_head: bool
+) -> None:
+    from act_ci import github_store
+    from act_ci.models import Principal, TriggerRunRequest
+    from tests.conftest import init_local_git_fixture
+    from tests.github_fakes import FakeGitHub, make_app
+    from tests.test_github_fork_approval import _commit
+    from tests.test_review3_fixes import _stub_act, _wait_finished
+
+    admin = Principal(role="admin", token_id=None, token_name="admin-ui", source="admin")
+    repo_dir = tmp_path / "origin"
+    head = init_local_git_fixture(repo_dir, {".github/workflows/ci.yml": "jobs: {}\n"})
+    if not at_branch_head:
+        _commit(repo_dir, {"later.txt": "x"})  # the fork commit is no branch's head
+    stub, out = _stub_act(tmp_path)
+    app = make_app(tmp_path, FakeGitHub(), act_binary=str(stub), enable_worker=True)
+    svc, db = app.state.service, app.state.db
+    repo = svc.create_repo_admin(
+        name="app", git_url=str(repo_dir), secrets_dict={"TOKEN": "TRUSTED_SECRET_1"}
+    )
+    # A branch run of the commit failed in job "lint"; later Act-CI sees the same commit as
+    # the head of a fork pull request (fast-forward merged, or pushed to a fork as well).
+    original = svc.trigger_run(admin, TriggerRunRequest(repo="app", ref="main")).id
+    db.set_run_commit_sha(original, head)
+    db.upsert_step_log(
+        original, job_id="lint", job_name="Lint", step_id="1", step_name="ruff",
+        status="failed", exit_code=1, append_text="lint failed\n",
+    )
+    db.finish_run(original, status="failed", exit_code=1)
+    github_store.add_pr_commit(
+        db, repo_id=repo["id"], pr_number=9, head_sha=head, head_ref="fix", base_ref="main",
+        head_repo="stranger/app", is_fork=True, state="closed", source="poll",
+    )
+    response = svc.rerun_failed_jobs(admin, original)
+    assert response.jobs == ["lint"]
+    await app.state.worker.start()
+    try:
+        row = await _wait_finished(app, response.runs[0].id)
+    finally:
+        await app.state.worker.stop()
+    assert row["commit_sha"] == head
+    if at_branch_head:
+        assert row["status"] == "passed", row
+        assert out.exists()
+    else:
+        assert row["status"] == "failed"
+        assert "fork pull request" in row["error_message"]
+        assert not out.exists(), "act must not start"
+
+
+# ---- F-08: every failed job's rerun is queued in one transaction ----
+
+
+def test_concurrent_rerun_cant_slip_in_between_two_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from act_ci.models import ValidationApiError
+    from act_ci.ui_routes import ADMIN_PRINCIPAL
+
+    app = _app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    repo = svc.create_repo_admin(
+        name="app", git_url="https://github.com/example/app.git", credential_type="none"
+    )
+    original = _new_run(db, repo)
+    db.set_run_commit_sha(original, "a" * 40)
+    for i, job in enumerate(("unit", "e2e")):
+        db.upsert_step_log(
+            original, job_id=job, job_name=job, step_id=str(i), step_name="test",
+            status="failed", exit_code=1, append_text="fail\n",
+        )
+    db.finish_run(original, status="failed", exit_code=1)
+
+    second: dict[str, Any] = {}
+
+    def second_caller(first_rerun: str) -> None:
+        # Someone cancels the first job's rerun and clicks the button again.
+        try:
+            db.request_cancel_run(first_rerun)
+            second["runs"] = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, original).runs
+        except ValidationApiError as exc:
+            second["error"] = exc.detail
+
+    real_create = db.create_run_and_cancel_outdated
+    thread: threading.Thread | None = None
+
+    def create_then_let_another_caller_in(*args: Any, **kwargs: Any) -> Any:
+        nonlocal thread
+        row, replaced = real_create(*args, **kwargs)
+        if thread is None:
+            thread = threading.Thread(target=second_caller, args=(row["id"],))
+            thread.start()
+            thread.join(timeout=0.5)  # it can't get in while the first caller is queueing
+        return row, replaced
+
+    monkeypatch.setattr(db, "create_run_and_cancel_outdated", create_then_let_another_caller_in)
+    first = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, original)
+    assert thread is not None
+    thread.join(timeout=10)
+    assert len(first.runs) == 2
+    assert "already being rerun" in second.get("error", ""), second
+    active = [
+        r for r in db.list_reruns_of(original) if r["status"] in ("queued", "running")
+    ]
+    assert sorted(r["job_filter"] for r in active) == ["e2e"]
+
+
+def test_rerun_that_fails_part_way_queues_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from act_ci.ui_routes import ADMIN_PRINCIPAL
+
+    app = _app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    repo = svc.create_repo_admin(
+        name="app", git_url="https://github.com/example/app.git", credential_type="none"
+    )
+    original = _new_run(db, repo)
+    db.set_run_commit_sha(original, "a" * 40)
+    for i, job in enumerate(("unit", "e2e")):
+        db.upsert_step_log(
+            original, job_id=job, job_name=job, step_id=str(i), step_name="test",
+            status="failed", exit_code=1, append_text="fail\n",
+        )
+    db.finish_run(original, status="failed", exit_code=1)
+    real_create = db.create_run_and_cancel_outdated
+
+    def fail_on_second_job(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("job_filter") == "e2e":
+            raise RuntimeError("disk I/O error")
+        return real_create(*args, **kwargs)
+
+    monkeypatch.setattr(db, "create_run_and_cancel_outdated", fail_on_second_job)
+    with pytest.raises(RuntimeError):
+        svc.rerun_failed_jobs(ADMIN_PRINCIPAL, original)
+    assert db.list_reruns_of(original) == []
+    monkeypatch.setattr(db, "create_run_and_cancel_outdated", real_create)
+    assert len(svc.rerun_failed_jobs(ADMIN_PRINCIPAL, original).runs) == 2
+
+
+# ---- F-06: a rerun of a pull request run reports like the pull request run ----
+
+
+class _StatusRecorder:
+    def __init__(self) -> None:
+        self.posted: list[tuple[str, str, str]] = []
+
+    async def create_commit_status(
+        self, owner_repo: Any, sha: str, token: str, *, state: str, context: str,
+        description: str, target_url: str | None = None,
+    ) -> None:
+        self.posted.append((sha, state, context))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pull_request", [True, False])
+async def test_rerun_statuses_use_the_original_runs_context(
+    tmp_path: Path, pull_request: bool
+) -> None:
+    from act_ci.github import PullRequestHead
+    from act_ci.models import TriggerRunRequest
+    from act_ci.ui_routes import ADMIN_PRINCIPAL
+
+    sha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+    app = _app(tmp_path)
+    svc, gh = app.state.service, app.state.github
+    recorder = _StatusRecorder()
+    gh.client = recorder
+    repo = svc.create_repo_admin(
+        name="app", git_url="https://github.com/example/app.git", credential_type="none"
+    )
+    gh.save_tokens_admin(status_token="ghs_StatusTokenForTests12345")
+    gh.set_repo_options_admin(repo["id"], pr_auto_run=True, post_statuses=True)
+    if pull_request:
+        head = PullRequestHead(
+            number=12, head_sha=sha, head_ref="feat/x", base_ref="main",
+            head_repo="example/app", base_repo="example/app", head_repo_id=1, base_repo_id=1,
+        )
+        assert gh.record_pr_head(repo, head, source="webhook") == "started"
+        original = svc.db.list_runs(repo_name="app")[0]["id"]
+    else:
+        original = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main")).id
+    svc.db.set_run_commit_sha(original, sha)
+    svc.db.upsert_step_log(
+        original, job_id="unit", job_name="Unit", step_id="1", step_name="pytest",
+        status="failed", exit_code=1, append_text="FAILED\n",
+    )
+    svc.db.finish_run(original, status="failed", exit_code=1)
+    await gh.publish_statuses_once()
+    recorder.posted.clear()
+    # The rerun of a rerun reports like the first run too.
+    rerun = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, original).runs[0].id
+    await gh.publish_statuses_once()
+    svc.db.set_run_commit_sha(rerun, sha)
+    svc.db.upsert_step_log(
+        rerun, job_id="unit", job_name="Unit", step_id="1", step_name="pytest",
+        status="failed", exit_code=1, append_text="FAILED\n",
+    )
+    svc.db.finish_run(rerun, status="failed", exit_code=1)
+    await gh.publish_statuses_once()
+    again = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, rerun).runs[0].id
+    svc.db.set_run_commit_sha(again, sha)
+    svc.db.finish_run(again, status="passed", exit_code=0)
+    await gh.publish_statuses_once()
+    context = "act-ci/pr/all/unit" if pull_request else "act-ci/all/unit"
+    assert recorder.posted == [
+        (sha, "pending", context), (sha, "failure", context), (sha, "success", context)
+    ]

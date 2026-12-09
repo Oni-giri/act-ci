@@ -7,7 +7,7 @@ import logging
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
@@ -1516,6 +1516,7 @@ class Database:
         may_cancel: Callable[[dict[str, Any]], bool] | None = None,
         merge_identical: bool = False,
         in_transaction: Callable[[sqlite3.Connection, dict[str, Any]], None] | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Queue a new run and optionally cancel older runs in the same (repo, group) atomically.
 
@@ -1525,11 +1526,16 @@ class Database:
 
         ``in_transaction`` runs inside the same transaction with the new run row. If it raises,
         nothing is saved and the error is passed on.
+
+        ``connection`` is a write transaction the caller already holds, to queue several runs
+        all at once or not at all; it's then the caller's to commit.
         """
         run_id = f"run_{uuid.uuid4().hex[:16]}"
         now = utc_now_iso()
         replaced_rows: list[dict[str, Any]] = []
-        with self.connection(write=True) as conn:
+        with (
+            nullcontext(connection) if connection is not None else self.connection(write=True)
+        ) as conn:
             if merge_identical and not has_overlay and not has_replacement_workflow:
                 twin = self._find_identical_queued_run(
                     conn,
