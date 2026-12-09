@@ -322,6 +322,10 @@ def _periodic_run_end(text: str, pos: int, period: int) -> int:
     Compares slices in blocks that double, then halves the block that differs, so a long run
     costs a few C-level comparisons instead of a Python step per character."""
     end = len(text)
+    # Most runs end at once (a secret that starts and ends the same way, seen once): one
+    # character comparison instead of a block search.
+    if pos < end and text[pos] != text[pos - period]:
+        return pos
     block = 64
     while pos < end:
         size = min(block, end - pos)
