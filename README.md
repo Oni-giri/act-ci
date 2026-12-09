@@ -522,6 +522,16 @@ curl -sS -X POST "$ACT_CI_URL/mcp" \
 
 ---
 
+## Backup and restore
+
+Open **Backup** in the admin pages and select **Download backup**, or run `python -m act_ci backup --out FILE` (`--out -` writes to standard output, for example `docker compose exec -T web python -m act_ci backup --out - > act-ci-backup.tar.gz`). Backups are safe to make while runs are active, and each one is recorded in the Activity log.
+
+- **The master key is not in the backup**, so a stolen backup doesn't reveal your secrets. Back it up separately: it's `master.key` in the data folder, or `ACT_CI_MASTER_KEY` if you set it. Without it, the saved credentials and secrets in a backup can't be used. The Backup page shows where it is.
+- Run artifacts and the dependency cache in the data folder aren't in the backup either.
+- To restore, stop Act-CI and run `python -m act_ci restore FILE` with the same data folder and the master key in place. It checks the file, the database and the key before changing anything, refuses a backup from a newer Act-CI, and keeps the old database as `act_ci.db.before-restore-<time>`.
+
+See [backups and restore](docs/vps.md#3-backups-database-and-master-key) for the Docker Compose commands.
+
 ## Known Differences from GitHub-Hosted Runners
 
 1. **Runner Container Images vs Full GitHub VMs:** GitHub's `ubuntu-latest` VMs bundle ~70 GB of SDKs and browsers. By default Act-CI maps `ubuntu-*` labels to `catthehacker/ubuntu:act-22.04` (configurable per repository). Workflows needing specialized toolchains should install them via `setup-*` actions or set a richer runner image on the repository. Because the tool cache is deleted after each run (see 3), `setup-*` steps download again every time; see [Runner images with tools preinstalled](docs/runner-images.md) for building an image with Go, Node.js and Playwright browsers already in it.
