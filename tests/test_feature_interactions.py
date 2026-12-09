@@ -538,3 +538,151 @@ async def test_a_trusted_rerun_builds_like_the_original_and_keeps_its_own_artifa
     assert svc.artifact_store().list_files(pr_run["id"]) == []
     listing = svc.list_run_artifacts(ADMIN_PRINCIPAL, rerun.id)
     assert listing.files[0].download_url.endswith(f"/runs/{rerun.id}/artifacts/{files[0].id}")
+
+
+# ---------------------------------------------------------------------------
+# ACT-40 + ACT-36/ACT-39/ACT-41: backups have the new tables but no artifact files
+# ---------------------------------------------------------------------------
+
+
+def _backup_app(data_dir: Path) -> FastAPI:
+    from tests.test_backup_restore import _settings as backup_settings
+
+    app = create_app(dataclasses.replace(backup_settings(data_dir), artifacts_max_mb=10))
+    app.state.service.create_repo_admin(
+        name="app", git_url="https://github.com/example/app.git", credential_type="none"
+    )
+    return app
+
+
+def _populate(app: FastAPI, tmp_path: Path) -> dict[str, Any]:
+    svc, db = app.state.service, app.state.db
+    repo = db.get_repo_by_name("app")
+    svc.set_runner_build_admin(repo["id"], "fallback")
+    sched = create_schedule_admin(
+        svc, repo["id"], cron="0 3 * * *", ref="main",
+        now=datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc),
+    )
+    run_id = _failed_run(app)
+    db.set_run_commit_sha(run_id, MAIN)
+    with db.connection(write=True) as conn:
+        conn.execute("UPDATE runs SET schedule_id = ? WHERE id = ?", (sched["id"], run_id))
+    rerun = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, run_id).runs[0]
+    _keep(app, run_id, tmp_path, {"junit/junit.xml": JUNIT_XML, "logs/out.txt": b"hello"})
+    return {"run_id": run_id, "rerun": rerun.id, "schedule": sched["id"]}
+
+
+def _close_app(app: FastAPI) -> None:
+    import gc
+
+    lock = getattr(app.state, "data_dir_lock", None)
+    if lock is not None:
+        lock.close()
+    gc.collect()
+
+
+def test_backup_has_the_new_tables_and_no_artifact_files_and_restore_drops_missing_ones(
+    tmp_path: Path,
+) -> None:
+    import tarfile
+
+    from act_ci import backup
+
+    source = tmp_path / "source"
+    app = _backup_app(source)
+    ids = _populate(app, tmp_path)
+    _close_app(app)
+    del app
+
+    archive, _ = backup.write_backup_file(source, tmp_path / "backups", env_key=MASTER_KEY)
+    with tarfile.open(archive, "r:gz") as tar:
+        names = sorted(tar.getnames())
+    assert names == ["act_ci.db", "manifest.json"]  # no artifact files, ever
+
+    target = tmp_path / "restored"
+    target.mkdir()
+    result = backup.restore_backup(archive, target, env_key=MASTER_KEY)
+    assert result["artifact_files_dropped"] == 2
+
+    restored = _backup_app_existing(target)
+    svc, db = restored.state.service, restored.state.db
+    # The new tables and columns came along.
+    assert [s["id"] for s in _schedule_rows(restored)] == [ids["schedule"]]
+    assert db.get_run(ids["run_id"])["schedule_id"] == ids["schedule"]
+    assert db.get_run(ids["rerun"])["rerun_of_run_id"] == ids["run_id"]
+    assert db.get_repo_by_name("app")["runner_build"] == "fallback"
+    # The artifact rows pointed at files this folder doesn't have, so they're gone.
+    assert svc.artifact_store().list_files(ids["run_id"]) == []
+    assert svc.artifact_store().run_summary(ids["run_id"]) is None
+    with TestClient(restored) as client:
+        page = client.get(f"/runs/{ids['run_id']}")
+        listing = client.get(f"/api/v1/runs/{ids['run_id']}/artifacts", headers=_bearer(restored))
+        failures = client.get(f"/api/v1/runs/{ids['run_id']}/failures", headers=_bearer(restored))
+    assert page.status_code == 200 and "run-artifacts" not in page.text
+    assert listing.status_code == 200 and listing.json()["files"] == []
+    assert failures.status_code == 200
+    _close_app(restored)
+
+
+def _backup_app_existing(data_dir: Path) -> FastAPI:
+    from tests.test_backup_restore import _settings as backup_settings
+
+    return create_app(dataclasses.replace(backup_settings(data_dir), artifacts_max_mb=10))
+
+
+def _schedule_rows(app: FastAPI) -> list[dict[str, Any]]:
+    with app.state.db.connection() as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM run_schedules")]
+
+
+def test_restore_in_place_keeps_artifacts_whose_files_are_there(tmp_path: Path) -> None:
+    from act_ci import backup
+
+    data = tmp_path / "data"
+    app = _backup_app(data)
+    ids = _populate(app, tmp_path)
+    _close_app(app)
+    del app
+    archive, _ = backup.write_backup_file(data, tmp_path / "backups", env_key=MASTER_KEY)
+    result = backup.restore_backup(archive, data, env_key=MASTER_KEY)
+    assert result["artifact_files_dropped"] == 0
+    restored = _backup_app_existing(data)
+    assert len(restored.state.service.artifact_store().list_files(ids["run_id"])) == 2
+    _close_app(restored)
+
+
+def test_a_missing_artifact_file_is_left_out_of_pages_and_cleaned_up(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    svc = app.state.service
+    run_id = _failed_run(app)
+    _keep(app, run_id, tmp_path, {"a/one.txt": b"one", "b/two.txt": b"two!"})
+    store = svc.artifact_store()
+    one = next(f for f in store.list_files(run_id) if f.artifact == "a")
+    (store.root / run_id / one.stored_name).unlink()
+
+    view = svc.list_run_artifacts(ADMIN_PRINCIPAL, run_id)
+    assert [f.artifact for f in view.files] == ["b"]
+    assert "1 kept file(s) are no longer in the data folder" in view.note
+    with TestClient(app) as client:
+        page = client.get(f"/runs/{run_id}")
+        gone = client.get(f"/runs/{run_id}/artifacts/{one.id}")
+    assert page.status_code == 200 and "two.txt" in page.text and "one.txt" not in page.text
+    assert gone.status_code == 404
+
+    stats = store.clean()
+    assert stats["missing"] == 1
+    assert [f.artifact for f in store.list_files(run_id)] == ["b"]
+    assert store.run_summary(run_id)["total_bytes"] == 4  # type: ignore[index]
+    assert store.run_summary(run_id)["file_count"] == 1  # type: ignore[index]
+
+
+def test_clean_drops_rows_even_without_an_artifacts_folder(tmp_path: Path) -> None:
+    import shutil
+
+    app = _app(tmp_path)
+    run_id = _failed_run(app)
+    _keep(app, run_id, tmp_path, {"a/one.txt": b"one"})
+    store = app.state.service.artifact_store()
+    shutil.rmtree(store.root)
+    assert store.clean()["missing"] == 1
+    assert store.list_files(run_id) == [] and store.run_summary(run_id) is None

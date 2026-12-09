@@ -586,6 +586,26 @@ def _migrate_copy(db_file: Path) -> None:
         conn.close()
 
 
+def _drop_missing_artifacts(db_file: Path, data_dir: Path) -> int:
+    """Backups have no artifact files (ACT-36): drop rows for files this data folder lacks."""
+    from act_ci.artifacts import prune_missing_files
+
+    conn = _connect(db_file)
+    try:
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            dropped = prune_missing_files(conn, data_dir / "artifacts")
+            conn.execute("COMMIT;")
+        except BaseException:
+            conn.execute("ROLLBACK;")
+            raise
+    except sqlite3.Error as exc:
+        raise BackupError(f"Couldn't check the backup's artifact list ({exc}).") from None
+    finally:
+        conn.close()
+    return dropped
+
+
 def restore_backup(archive: Path, data_dir: Path, *, env_key: str | None) -> dict[str, Any]:
     """Replace the database in ``data_dir`` with the one in ``archive``.
 
@@ -609,6 +629,7 @@ def restore_backup(archive: Path, data_dir: Path, *, env_key: str | None) -> dic
             _check_schema(versions, manifest)
             _check_key(db_file, box, manifest, master_key_location(data_dir, env_key))
             _migrate_copy(db_file)
+            artifacts_dropped = _drop_missing_artifacts(db_file, data_dir)
             _record_audit(
                 db_file, CLI_ACTOR, "backup.restore", f"ok:{manifest.get('created_at', '')}"
             )
@@ -629,6 +650,7 @@ def restore_backup(archive: Path, data_dir: Path, *, env_key: str | None) -> dic
             shutil.rmtree(work, ignore_errors=True)
     result = dict(manifest)
     result["previous_database"] = str(previous) if previous else None
+    result["artifact_files_dropped"] = artifacts_dropped
     return result
 
 
@@ -723,6 +745,11 @@ def _cli_restore(path: Path, data_dir: Path, env_key: str | None) -> int:
         lines.append(
             f"The old database is kept as {result['previous_database']}; delete it once "
             "everything works."
+        )
+    if result.get("artifact_files_dropped"):
+        lines.append(
+            f"{result['artifact_files_dropped']} kept artifact file(s) aren't in this data folder "
+            "(backups don't include them), so they were removed from the run pages."
         )
     lines.append("Start Act-CI again. Runs that were active when the backup was made show as failed.")
     print("\n".join(lines), file=sys.stderr)

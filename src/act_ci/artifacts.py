@@ -36,6 +36,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import threading
 import zlib
@@ -222,6 +223,10 @@ class ArtifactStore:
             ).fetchone()
         return _kept(row) if row else None
 
+    def file_exists(self, kept: KeptFile) -> bool:
+        """True if the kept file is still on disk, as a regular file."""
+        return _stored_file_ok(self.root, kept.run_id, kept.stored_name)
+
     def open_file(self, kept: KeptFile) -> IO[bytes]:
         """Open a kept file for reading. Raises FileNotFoundError if it's gone."""
         if not _RUN_ID_RE.fullmatch(kept.run_id) or not _STORED_NAME_RE.fullmatch(
@@ -403,11 +408,15 @@ class ArtifactStore:
     def clean(self, now: datetime | None = None) -> dict[str, int]:
         """Delete expired artifacts, folders no run owns, and the oldest artifacts while the
         total is over the limit. Safe to call while runs are active."""
-        stats = {"expired": 0, "orphans": 0, "over_limit": 0}
-        if not self.root.is_dir():
-            return stats
+        stats = {"expired": 0, "orphans": 0, "over_limit": 0, "missing": 0}
         now = now or datetime.now(timezone.utc)
         with self._lock:
+            # Rows whose files are gone (for example after restoring a backup, which never has
+            # artifact files) would list downloads that can't work.
+            with self.db.connection(write=True) as conn:
+                stats["missing"] = prune_missing_files(conn, self.root)
+            if not self.root.is_dir():
+                return stats
             with self.db.connection() as conn:
                 sets = [dict(r) for r in conn.execute(
                     "SELECT run_id, kept_at FROM run_artifact_sets ORDER BY kept_at ASC"
@@ -438,6 +447,46 @@ class ArtifactStore:
                         break
                     stats["over_limit"] += 1
         return stats
+
+
+def _stored_file_ok(root: Path, run_id: str, stored_name: str) -> bool:
+    if not _RUN_ID_RE.fullmatch(run_id) or not _STORED_NAME_RE.fullmatch(stored_name):
+        return False
+    try:
+        return stat.S_ISREG(os.lstat(root / run_id / stored_name).st_mode)
+    except OSError:
+        return False
+
+
+def prune_missing_files(conn: sqlite3.Connection, root: Path) -> int:
+    """Delete artifact rows whose files aren't in ``root`` and fix their runs' totals.
+
+    Backups (ACT-40) copy the database but never the artifact files, so after a restore the
+    rows can point at files this data folder doesn't have. A run left with no kept files loses
+    its summary row too. Returns how many file rows were deleted. The caller commits.
+    """
+    rows = conn.execute("SELECT id, run_id, stored_name FROM run_artifacts").fetchall()
+    gone = [
+        (int(r[0]), str(r[1]))
+        for r in rows
+        if not _stored_file_ok(root, str(r[1]), str(r[2]))
+    ]
+    if not gone:
+        return 0
+    conn.executemany("DELETE FROM run_artifacts WHERE id = ?", [(i,) for i, _ in gone])
+    for run_id in sorted({run_id for _, run_id in gone}):
+        left = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM run_artifacts WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if int(left[0]) == 0:
+            conn.execute("DELETE FROM run_artifact_sets WHERE run_id = ?", (run_id,))
+        else:
+            conn.execute(
+                "UPDATE run_artifact_sets SET file_count = ?, total_bytes = ? WHERE run_id = ?",
+                (int(left[0]), int(left[1]), run_id),
+            )
+    return len(gone)
 
 
 def _remove_entry(entry: os.DirEntry[str]) -> None:

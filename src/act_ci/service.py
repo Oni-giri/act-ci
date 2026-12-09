@@ -2122,6 +2122,10 @@ class CiService:
         store = self.artifact_store()
         masker = self.build_masker_for_repo(self.db.get_repo_by_id(row["repo_id"]))
         prefix = "" if principal.source == "admin" else "/api/v1"
+        kept_files = store.list_files(row["id"])
+        # A file can be gone, for example after a backup was restored (backups have no
+        # artifact files): don't offer a download that can't work.
+        present = [f for f in kept_files if store.file_exists(f)]
         files = [
             RunArtifactFileView(
                 id=f.id,
@@ -2130,9 +2134,15 @@ class CiService:
                 size_bytes=f.size_bytes,
                 download_url=f"{prefix}/runs/{row['id']}/artifacts/{f.id}",
             )
-            for f in store.list_files(row["id"])
+            for f in present
         ]
         summary = store.run_summary(row["id"]) or {}
+        note = str(summary.get("note") or "")
+        if len(present) < len(kept_files):
+            missing = len(kept_files) - len(present)
+            note = (note + " " if note else "") + (
+                f"{missing} kept file(s) are no longer in the data folder."
+            )
         self._audit(
             principal, "runs.artifacts", "ok", repo_name=row["repo_name"], run_id=row["id"]
         )
@@ -2142,7 +2152,7 @@ class CiService:
             files=files,
             total_bytes=int(summary.get("total_bytes") or 0),
             truncated=bool(summary.get("truncated")),
-            note=masker.mask(str(summary.get("note") or "")),
+            note=masker.mask(note),
             kept_at=summary.get("kept_at"),
             expires_at=summary.get("expires_at"),
         )
