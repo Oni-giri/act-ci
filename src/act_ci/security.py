@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import heapq
 import hmac
 import json
 import os
@@ -11,7 +12,7 @@ import secrets
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
@@ -294,6 +295,95 @@ class LoginRateLimiter:
         self._failures.pop(key, None)
 
 
+# How many characters one slice comparison checks when following a repeating run of text: big
+# enough to be fast, small enough that the temporary copies stay small.
+_RUN_BLOCK_CHARS = 1 << 16
+
+
+def _smallest_period(needle: str) -> int:
+    """The smallest ``p`` with ``needle[i] == needle[i + p]`` for every ``i``: ``len(needle)`` when
+    two occurrences of the needle can't overlap (it has no border)."""
+    # Knuth-Morris-Pratt failure function: the longest proper border is len(needle) - period.
+    fail = [0] * len(needle)
+    k = 0
+    for i in range(1, len(needle)):
+        ch = needle[i]
+        while k and needle[k] != ch:
+            k = fail[k - 1]
+        if needle[k] == ch:
+            k += 1
+        fail[i] = k
+    return len(needle) - (fail[-1] if needle else 0)
+
+
+def _periodic_run_end(text: str, pos: int, period: int) -> int:
+    """The first index from ``pos`` where ``text[i] != text[i - period]``, or ``len(text)``.
+
+    Compares slices in blocks that double, then halves the block that differs, so a long run
+    costs a few C-level comparisons instead of a Python step per character."""
+    end = len(text)
+    block = 64
+    while pos < end:
+        size = min(block, end - pos)
+        if text[pos : pos + size] != text[pos - period : pos - period + size]:
+            break
+        pos += size
+        block = min(block * 2, _RUN_BLOCK_CHARS)
+    else:
+        return end
+    while size > 1:
+        half = size // 2
+        if text[pos : pos + half] == text[pos - period : pos - period + half]:
+            pos += half
+            size -= half
+        else:
+            size = half
+    return pos
+
+
+def _needle_spans(text: str, needle: str, period: int) -> Iterator[tuple[int, int]]:
+    """Ranges covered by the needle's occurrences, in order. Overlapping occurrences that repeat
+    every ``period`` characters come as one range, found with slice comparisons."""
+    size = len(needle)
+    start = text.find(needle)
+    while start != -1:
+        last = start
+        if period < size:
+            # Occurrences ``period`` apart overlap and repeat while the text keeps that period.
+            # Every occurrence inside that run is one of them (the needle's first ``period``
+            # characters can't equal a rotation of themselves, or its period would be smaller).
+            run_end = _periodic_run_end(text, start + size, period)
+            last = start + (run_end - start - size) // period * period
+        yield start, last + size
+        # The next occurrence is at least ``period`` after the last one: closer ones would
+        # overlap it at a shift that isn't a period of the needle.
+        start = text.find(needle, last + period)
+
+
+def _mask_ranges(text: str, ranges: Iterable[tuple[int, int]]) -> str:
+    """Replace each group of overlapping ranges (sorted by start) with ``***``. Ranges that only
+    touch stay separate."""
+    parts: list[str] = []
+    pos = 0
+    group_start = group_end = -1
+    for start, end in ranges:
+        if start < group_end:
+            if end > group_end:
+                group_end = end
+            continue
+        if group_end >= 0:
+            parts.append(text[pos:group_start])
+            parts.append("***")
+            pos = group_end
+        group_start, group_end = start, end
+    if group_end >= 0:
+        parts.append(text[pos:group_start])
+        parts.append("***")
+        pos = group_end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 class SecretMasker:
     """Masks sensitive credential and secret values in log lines and error messages."""
 
@@ -305,8 +395,11 @@ class SecretMasker:
             for variant in self._variants(item):
                 if variant and len(variant) >= 3:
                     candidates.add(variant)
-        # Longest-first prevents partial-prefix leaks on overlapping secrets
+        # Longest first: the order masking tries them in (any order gives the same result).
         self._needles = sorted(candidates, key=len, reverse=True)
+        # A needle with "*" could match across a "***" that replaced another one.
+        self._has_star = any("*" in needle for needle in self._needles)
+        self._periods: dict[str, int] = {}
 
     @staticmethod
     def _variants(val: str) -> list[str]:
@@ -320,10 +413,11 @@ class SecretMasker:
             if len(s) >= 6 and not s.startswith("-----"):
                 out.append(s)
         if len(stripped) >= 4:
-            url_enc = urllib.parse.quote(stripped, safe="")
+            # "surrogatepass": a lone surrogate in a secret mustn't stop every log from loading.
+            url_enc = urllib.parse.quote(stripped, safe="", errors="surrogatepass")
             if url_enc != stripped:
                 out.append(url_enc)
-            b64 = base64.b64encode(stripped.encode("utf-8")).decode("ascii")
+            b64 = base64.b64encode(stripped.encode("utf-8", "surrogatepass")).decode("ascii")
             out.append(b64)
         return out
 
@@ -331,35 +425,70 @@ class SecretMasker:
         """Changes when the masked values change, without revealing them (for cache keys)."""
         digest = hashlib.sha256()
         for needle in self._needles:
-            digest.update(len(needle).to_bytes(8, "big") + needle.encode("utf-8", "replace"))
+            # "surrogatepass" keeps distinct needles distinct ("replace" made "\ud800" a "?").
+            digest.update(
+                len(needle).to_bytes(8, "big") + needle.encode("utf-8", "surrogatepass")
+            )
         return digest.hexdigest()
 
+    def _period(self, needle: str) -> int:
+        period = self._periods.get(needle)
+        if period is None:
+            period = self._periods[needle] = _smallest_period(needle)
+        return period
+
     def mask(self, text: str | None) -> str:
+        """Replace every group of overlapping secret occurrences with ``***``.
+
+        All occurrences are found in the original text and masked together, so overlapping
+        secrets can't leave part of one visible ("abc123" and "123xyz" in "abc123xyz" give "***",
+        ACT-53). Occurrences that only touch stay separate ("***" twice).
+        """
         if not text:
             return ""
-        # Find every occurrence of every needle in the original text, then mask the union of
-        # the ranges. Replacing one needle at a time left the rest of an overlapping secret
-        # visible ("abc123" and "123xyz" in "abc123xyz" gave "***xyz", ACT-53).
-        spans: list[tuple[int, int]] = []
-        for needle in self._needles:
-            start = text.find(needle)
-            while start != -1:
-                spans.append((start, start + len(needle)))
-                start = text.find(needle, start + 1)
-        if not spans:
+        # Counting costs the same as "in" when a needle is missing, and replacing needs the count.
+        counts = {needle: text.count(needle) for needle in self._needles}
+        present = [needle for needle in self._needles if counts[needle]]
+        if not present:
             return text
-        spans.sort()
-        merged: list[list[int]] = []
-        for start, end in spans:
-            if merged and start < merged[-1][1]:
-                merged[-1][1] = max(merged[-1][1], end)
-            else:
-                merged.append([start, end])
-        parts: list[str] = []
-        pos = 0
-        for start, end in merged:
-            parts.append(text[pos:start])
-            parts.append("***")
-            pos = end
-        parts.append(text[pos:])
-        return "".join(parts)
+        if not self._has_star:
+            masked = self._mask_by_replacing(text, present, counts)
+            if masked is not None:
+                return masked
+        return self._mask_by_ranges(text, present)
+
+    def _mask_by_ranges(self, text: str, needles: list[str]) -> str:
+        """Collect each needle's ranges in order and merge them: memory grows with the number of
+        masked groups, and repeating runs (such as a secret "aaa" in "aaaa...") cost a few
+        slice comparisons."""
+        spans = [_needle_spans(text, needle, self._period(needle)) for needle in needles]
+        return _mask_ranges(text, spans[0] if len(spans) == 1 else heapq.merge(*spans))
+
+    def _mask_by_replacing(
+        self, text: str, present: list[str], counts: dict[str, int]
+    ) -> str | None:
+        """The usual case, at ``str.replace`` speed: needles whose occurrences can't overlap each
+        other (no border) are replaced one by one, after the rest are masked by ranges.
+
+        Replacing can't find a needle across a "***" (no needle has "*"), so after earlier
+        replacements a needle occurs as often as in the original text unless one of its
+        occurrences overlapped something already masked. Then this gives up (``None``) and the
+        caller masks everything by ranges. When none overlap, replacing gives the same text.
+        """
+        repeating = [needle for needle in present if self._period(needle) < len(needle)]
+        out = self._mask_by_ranges(text, repeating) if repeating else text
+        for needle in present:
+            size = len(needle)
+            if self._periods[needle] < size:
+                continue
+            expected = counts[needle]
+            if size == 3:
+                if out.count(needle) != expected:
+                    return None
+                out = out.replace(needle, "***")
+                continue
+            replaced = out.replace(needle, "***")
+            if len(out) - len(replaced) != expected * (size - 3):
+                return None
+            out = replaced
+        return out
