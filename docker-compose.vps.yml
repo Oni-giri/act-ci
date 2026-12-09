@@ -167,7 +167,7 @@ services:
       - dind-run:/var/run/dind
 
   web:
-    image: &act-ci-image ${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.4.0@sha256:8a4440811091f6b56233af05463b29700562af90a8b380c8a4c3497802d47096}
+    image: &act-ci-image ${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.4.1@sha256:d9f5e970e4823a09f1947b7519dfd4c894dd5a649e87d8c0cbb4a52efa622d68}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
