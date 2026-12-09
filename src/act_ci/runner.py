@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import ipaddress
 import json
@@ -78,6 +79,8 @@ from act_ci.metrics import (
     SampledRunMetrics,
 )
 from act_ci.queue_policy import QueueControl
+from act_ci import runner_build
+from act_ci.runner_build import RunnerBuildError
 from act_ci.service import (
     compute_duration_seconds,
     is_disallowed_callback_ip,
@@ -138,6 +141,11 @@ class Slot:
     def images_first_seen_path(self) -> Path:
         """Where versions before ACT-28 kept the times. Read once, then removed."""
         return self.cache_dir.parent / "images-first-seen.json"
+
+    @property
+    def runner_images_path(self) -> Path:
+        """The runner images Act-CI built on this slot (ACT-41). Jobs can't reach this folder."""
+        return self.cache_dir.parent / "runner-images.json"
 
     @property
     def cgroup_ctl(self) -> CgroupCtlClient | None:
@@ -1385,6 +1393,22 @@ class RunnerWorker:
                 except DockerAccessRefused as exc:
                     raise _WorkflowRefused(str(exc)) from None
 
+            # Build the repository's own runner image if it asks for one (ACT-41).
+            built_image = await self._runner_image_for_run(
+                run_id=run_id,
+                repo_row=repo_row,
+                slot_state=slot_state,
+                workspace_dir=workspace_dir,
+                run_tmp_dir=run_tmp_dir,
+                masker=masker,
+                deadline=deadline,
+                untrusted=untrusted,
+                ram_mb=req_ram_mb,
+                cpus=req_cpus,
+            )
+            if built_image:
+                repo_row = {**repo_row, "default_image": built_image}
+
             # Reuse a recent identical pass if the repository allows it (raises _ResultReused).
             reuse_args: dict[str, Any] = dict(
                 run_row=run_row,
@@ -1586,6 +1610,11 @@ class RunnerWorker:
                     "network\" in the README.\n"
                 ),
             )
+        except _RunnerBuildFailed as exc:
+            # The build step already says why (ACT-41).
+            final_status = "failed"
+            final_exit_code = 1
+            final_error = masker.mask(str(exc))
         except _CloneFailed as exc:
             final_status = "failed"
             final_exit_code = exc.exit_code
@@ -2821,6 +2850,251 @@ class RunnerWorker:
         )
         return parse_image_id(out) if rc == 0 else None
 
+    # ---- Runner image built from the repository (ACT-41) ----
+
+    async def _runner_image_for_run(
+        self,
+        *,
+        run_id: str,
+        repo_row: dict[str, Any],
+        slot_state: SlotState,
+        workspace_dir: Path,
+        run_tmp_dir: Path,
+        masker: SecretMasker,
+        deadline: float,
+        untrusted: bool,
+        ram_mb: int | None,
+        cpus: float | None,
+    ) -> str | None:
+        """The image to use instead of the repository's default runner image, or None.
+
+        Raises _RunnerBuildFailed if the build fails and the repository fails runs then, and
+        _RunCancelled or _RunTimedOut if the run stops during the build.
+        """
+        mode = str(repo_row.get("runner_build") or runner_build.MODE_OFF)
+        if mode not in (runner_build.MODE_FALLBACK, runner_build.MODE_FAIL):
+            return None
+        default_image = str(repo_row["default_image"])
+
+        def step(status: str, text: str, exit_code: int | None = None) -> None:
+            self._append_system_step(
+                run_id,
+                step_id="runner-image",
+                step_name="Build runner image",
+                status=status,
+                exit_code=exit_code,
+                text=text,
+            )
+
+        if not runner_build.dockerfile_present(workspace_dir):
+            step(
+                "skipped",
+                f"This commit has no {runner_build.DOCKERFILE_PATH}, so jobs use the "
+                f"repository's default runner image, {default_image}.\n",
+            )
+            return None
+        if untrusted:
+            # Fork code never builds, so it can't put an image under a tag trusted runs reuse.
+            step(
+                "skipped",
+                "Fork pull request runs don't build the runner image, so jobs use the "
+                f"repository's default runner image, {default_image}.\n",
+            )
+            return None
+        step("running", f"Building the runner image from {runner_build.DOCKERFILE_PATH}.\n")
+        try:
+            return await self._build_runner_image(
+                run_id=run_id,
+                repo_id=int(repo_row["id"]),
+                slot_state=slot_state,
+                workspace_dir=workspace_dir,
+                run_tmp_dir=run_tmp_dir,
+                masker=masker,
+                deadline=deadline,
+                ram_mb=ram_mb,
+                cpus=cpus,
+                step=step,
+            )
+        except RunnerBuildError as exc:
+            reason = masker.mask(str(exc))
+            if mode == runner_build.MODE_FAIL:
+                step(
+                    "failed",
+                    f"{reason}\nThe run stops here: this repository fails runs whose runner "
+                    "image can't be built.\n",
+                    exit_code=1,
+                )
+                raise _RunnerBuildFailed(f"The runner image couldn't be built: {reason}") from None
+            step(
+                "failed",
+                f"{reason}\nWARNING: jobs use the repository's default runner image, "
+                f"{default_image}, instead of the image from {runner_build.DOCKERFILE_PATH}.\n",
+                exit_code=1,
+            )
+            return None
+
+    async def _build_runner_image(
+        self,
+        *,
+        run_id: str,
+        repo_id: int,
+        slot_state: SlotState,
+        workspace_dir: Path,
+        run_tmp_dir: Path,
+        masker: SecretMasker,
+        deadline: float,
+        ram_mb: int | None,
+        cpus: float | None,
+        step: Any,
+    ) -> str:
+        """Build the image, or reuse one built from the same files. Returns its tag."""
+        slot = slot_state.slot
+        docker = self.settings.docker_binary
+        if not shutil.which(docker):
+            raise RunnerBuildError("The docker command isn't installed, so nothing can be built")
+        build_dir = run_tmp_dir / "runner-build"
+        try:
+            context = await asyncio.to_thread(
+                runner_build.prepare_context, workspace_dir, build_dir / "context"
+            )
+        except OSError as exc:
+            raise RunnerBuildError(
+                f"Couldn't copy {runner_build.CONTEXT_DIR}: {exc.strerror or exc}"
+            ) from None
+        tag = runner_build.image_tag(repo_id, context.digest)
+        records = slot.runner_images_path
+        recorded = await asyncio.to_thread(runner_build.recorded_image_id, records, tag)
+        current = await self._image_id(slot, tag)
+        if current and current == recorded:
+            await self._record_image_use(slot, {tag})
+            step(
+                "passed",
+                f"Using {tag}, built earlier on this slot from the same files.\n",
+                exit_code=0,
+            )
+            return tag
+        if current:
+            # Something else put an image under the tag, such as a job allowed to use Docker.
+            step("running", f"{tag} is on this slot but Act-CI didn't build it, so it's rebuilt.\n")
+        limited = self.settings.budgets_enabled
+        step(
+            "running",
+            f"Building {tag} from {context.file_count} file(s) "
+            f"({context.total_bytes} bytes) in {runner_build.CONTEXT_DIR}. The build gets no "
+            "secrets, credentials or build arguments"
+            + (f", and at most {ram_mb} MB RAM and {cpus:g} CPUs" if limited else "")
+            + ".\n",
+        )
+        cmd = runner_build.build_command(
+            docker,
+            slot.docker_host,
+            tag=tag,
+            context=context,
+            ram_mb=ram_mb if limited else None,
+            cpus=cpus if limited else None,
+        )
+        log = runner_build.BuildLog(lambda text: step("running", text), masker.mask)
+        loop = asyncio.get_running_loop()
+
+        def stop_reason() -> str | None:
+            if self._is_cancelled(run_id, slot_state):
+                return "cancelled"
+            if loop.time() >= deadline:
+                return "timed_out"
+            return None
+
+        try:
+            rc, stopped = await self._run_build_process(
+                cmd,
+                env=runner_build.build_env(build_dir / "home"),
+                cwd=context.folder,
+                on_output=log.feed,
+                stop_reason=stop_reason,
+                timeout=runner_build.BUILD_TIMEOUT_SECONDS,
+            )
+        finally:
+            log.flush()
+        if stopped == "cancelled":
+            step("cancelled", "The build was stopped.\n")
+            raise _RunCancelled()
+        if stopped == "timed_out":
+            step("cancelled", "The build was stopped: the run took too long.\n")
+            raise _RunTimedOut()
+        if stopped == "build_timeout":
+            raise RunnerBuildError(
+                f"The build took longer than {runner_build.BUILD_TIMEOUT_SECONDS // 60} minutes"
+            )
+        if rc != 0:
+            raise RunnerBuildError(f"docker build failed with exit code {rc}")
+        image_id = await self._image_id(slot, tag)
+        if not image_id:
+            raise RunnerBuildError(f"The build finished, but {tag} isn't on the slot")
+        try:
+            await asyncio.to_thread(
+                runner_build.record_image, records, tag, image_id, now=time.time()
+            )
+        except OSError as exc:
+            # The next run builds it again; this one can still use it.
+            logger.warning("Could not save %s: %s", records, exc)
+        await self._record_image_use(slot, {tag})
+        step("passed", f"Built {tag}.\n", exit_code=0)
+        return tag
+
+    async def _run_build_process(
+        self,
+        cmd: list[str],
+        *,
+        env: dict[str, str],
+        cwd: Path,
+        on_output: Any,
+        stop_reason: Any,
+        timeout: float,
+    ) -> tuple[int, str | None]:
+        """Run ``docker build``, passing its output on as it comes.
+
+        Returns (exit code, why it was stopped or None). Stops it when ``stop_reason()`` gives a
+        reason, or with "build_timeout" after ``timeout`` seconds.
+        """
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(cwd),
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+        async def read() -> None:
+            assert proc.stdout is not None
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            while chunk := await proc.stdout.read(64 * 1024):
+                on_output(decoder.decode(chunk))
+            on_output(decoder.decode(b"", final=True))
+
+        reader = asyncio.create_task(read())
+        waiter = asyncio.create_task(proc.wait())
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        stopped: str | None = None
+        try:
+            while True:
+                done, _ = await asyncio.wait({waiter}, timeout=0.5)
+                if done:
+                    break
+                stopped = stop_reason() or ("build_timeout" if loop.time() >= end else None)
+                if stopped:
+                    break
+        finally:
+            if proc.returncode is None:
+                await self._terminate_process_group(proc)
+            for task in (reader, waiter):
+                if not task.done():
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(task, timeout=3.0)
+                if not task.done():
+                    task.cancel()
+        return int(proc.returncode if proc.returncode is not None else 1), stopped
+
     def _callback_result_details(self, run_id: str) -> dict[str, Any]:
         """Extra callback fields, so a partial run is never read as a full pass."""
         row = self.db.get_run(run_id) or {}
@@ -2853,6 +3127,10 @@ class _RunTimedOut(Exception):
 
 class _WorkflowRefused(Exception):
     """The workflow asks for Docker access the run doesn't have."""
+
+
+class _RunnerBuildFailed(Exception):
+    """The repository's runner image couldn't be built, and the repository fails the run."""
 
 
 class _CloneFailed(Exception):

@@ -57,6 +57,7 @@ from act_ci.models import (
 from act_ci.reuse import validate_reuse_hours
 from act_ci import run_wait
 from act_ci.run_wait import RunWaiters, RunWaitResult
+from act_ci import runner_build
 from act_ci.queue_policy import (
     DRAIN_WAIT_REASON,
     MAX_ACTIVE_RUNS_LIMIT,
@@ -99,6 +100,14 @@ JOB_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")
 # Choices offered by "Clear old logs" in the admin UI, in days.
 LOG_RETENTION_CHOICES_DAYS = (7, 30, 90, 180, 365)
 MAX_LOG_RETENTION_DAYS = 3650
+
+
+def clean_runner_build_mode(value: Any) -> str:
+    """off, fallback or fail (ACT-41), or ValidationApiError."""
+    try:
+        return runner_build.clean_mode(value)
+    except ValueError as exc:
+        raise ValidationApiError(str(exc)) from exc
 
 
 def validate_job_allowed_networks(text: str) -> list[str]:
@@ -821,6 +830,13 @@ class CiService:
         if not self.db.set_repo_job_allowed_networks(repo_id, networks):
             raise NotFoundError(f"Repository id={repo_id} not found")
         return networks
+
+    def set_runner_build_admin(self, repo_id: int, mode: Any) -> str:
+        """Turn building the runner image from .act-ci/runner.Dockerfile on or off (ACT-41)."""
+        clean = clean_runner_build_mode(mode)
+        if not self.db.set_repo_runner_build(repo_id, clean):
+            raise NotFoundError(f"Repository id={repo_id} not found")
+        return clean
 
     def set_workflow_resource_limit_admin(
         self,

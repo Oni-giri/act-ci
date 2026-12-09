@@ -199,6 +199,23 @@
           </span>
         </div>
 
+        {% set cur_rb = edit_repo.runner_build if edit_repo else 'off' %}
+        <div class="om-field-stack">
+          <label for="runner-build" class="om-label">Build the runner image from the repository</label>
+          <div class="om-select">
+            <select id="runner-build" name="runner_build" class="om-fld">
+              <option value="off" {% if cur_rb == 'off' %}selected{% endif %}>Off</option>
+              <option value="fallback" {% if cur_rb == 'fallback' %}selected{% endif %}>On; if the build fails, use the default runner image</option>
+              <option value="fail" {% if cur_rb == 'fail' %}selected{% endif %}>On; if the build fails, fail the run</option>
+            </select>
+            {{ icon_chevron_down(14) }}
+          </div>
+          <span class="om-hint">
+            Before each run, build <span class="om-mono">.act-ci/runner.Dockerfile</span> from the commit, with the <span class="om-mono">.act-ci</span> folder as the build context, and use it instead of the default runner image.
+            It's rebuilt only when a file in that folder changes. Fork pull request runs never build: they use the default runner image.
+          </span>
+        </div>
+
         <div class="om-field-stack">
           <label for="reuse-hours" class="om-label">Reuse a recent passing result (hours, 0 = off)</label>
           <input id="reuse-hours" type="number" name="reuse_hours" min="0" max="168" class="om-fld om-mono" value="{{ edit_repo.reuse_max_age_hours if edit_repo else 0 }}">
@@ -313,7 +330,7 @@
                 <span class="om-mark om-l-sec">{{ r.credential_type|replace('_', ' ') }}</span>
               {% endif %}
             </td>
-            <td class="om-mono" style="font-size:12px;color:var(--ink-muted)">{{ r.default_image }}{% if allow_dind_jobs and r.allow_dind %} <span class="om-mark om-l-feat" style="margin-left:6px">dind</span>{% endif %}{% if r.reuse_max_age_hours %} <span class="om-mark om-m-all" style="margin-left:6px">reuse {{ r.reuse_max_age_hours }}h</span>{% endif %}</td>
+            <td class="om-mono" style="font-size:12px;color:var(--ink-muted)">{{ r.default_image }}{% if allow_dind_jobs and r.allow_dind %} <span class="om-mark om-l-feat" style="margin-left:6px">dind</span>{% endif %}{% if r.reuse_max_age_hours %} <span class="om-mark om-m-all" style="margin-left:6px">reuse {{ r.reuse_max_age_hours }}h</span>{% endif %}{% if r.runner_build != 'off' %} <span class="om-mark om-l-feat" style="margin-left:6px">builds image</span>{% endif %}</td>
             <td class="om-mono" style="font-size:12.5px;font-variant-numeric:tabular-nums">{{ r.timeout_seconds }} s</td>
             <td style="font-size:12.5px;color:var(--ink-2);white-space:nowrap">
               {% if r.max_active_runs is none and not r.queue_priority and not r.cancel_outdated_branches %}<span style="color:var(--ink-subtle)">default</span>{% endif %}

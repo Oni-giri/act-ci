@@ -46,6 +46,7 @@ from act_ci.security import (
 )
 from act_ci.branch_secrets import default_branch_only_keys
 from act_ci.service import CiService, validate_job_allowed_networks, validate_relative_workspace_path
+from act_ci.service import clean_runner_build_mode
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -909,6 +910,7 @@ async def ui_repos_page(
             ),
             "updated_at": r["updated_at"],
             "job_allowed_networks": str(r.get("job_allowed_networks") or "").split(),
+            "runner_build": str(r.get("runner_build") or "off"),
         }
         repo_items.append(item)
         if edit is not None and r["id"] == edit:
@@ -1000,12 +1002,14 @@ async def ui_create_repo(
     default_branch: str = Form(default=""),
     default_branch_secrets_text: str = Form(default=""),
     job_allowed_networks: str = Form(default=""),
+    runner_build: str = Form(default="off"),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
         allowed_networks = validate_job_allowed_networks(job_allowed_networks)
+        clean_runner_build = clean_runner_build_mode(runner_build)
         secrets_dict = _parse_dotenv_secrets(secrets_text)
         svc.clean_queue_limits(max_active_runs, queue_priority)
         svc.clean_branch_rules(default_branch)
@@ -1034,6 +1038,8 @@ async def ui_create_repo(
         )
         if allowed_networks:
             svc.set_job_allowed_networks_admin(created["id"], job_allowed_networks)
+        if clean_runner_build != "off":
+            svc.set_runner_build_admin(created["id"], clean_runner_build)
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
     except ApiError as exc:
         from urllib.parse import quote_plus
@@ -1067,6 +1073,7 @@ async def ui_update_repo(
     default_branch_marks_shown: str | None = Form(default=None),
     job_allowed_networks: str = Form(default=""),
     job_networks_shown: str | None = Form(default=None),
+    runner_build: str | None = Form(default=None),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
@@ -1074,6 +1081,10 @@ async def ui_update_repo(
     try:
         if job_networks_shown:
             validate_job_allowed_networks(job_allowed_networks)
+        # Left out of the form: keep the repository's setting.
+        clean_runner_build = (
+            None if runner_build is None else clean_runner_build_mode(runner_build)
+        )
         secrets_updates = _parse_dotenv_secrets(secrets_text)
         svc.clean_queue_limits(max_active_runs, queue_priority)
         svc.clean_branch_rules(default_branch)
@@ -1113,6 +1124,8 @@ async def ui_update_repo(
         )
         if job_networks_shown:
             svc.set_job_allowed_networks_admin(repo_id, job_allowed_networks)
+        if clean_runner_build is not None:
+            svc.set_runner_build_admin(repo_id, clean_runner_build)
         return RedirectResponse(url="/repos?flash=Repository+updated", status_code=303)
     except ApiError as exc:
         from urllib.parse import quote_plus
