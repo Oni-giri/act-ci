@@ -64,7 +64,17 @@ def _requests(run_id: str) -> list[tuple[str, str]]:
         ("POST", f"/admin/api/runs/{run_id}"),  # 405
         ("GET", f"/admin/api/runs/{run_id}/logs"),  # 422: no steps
         ("GET", f"/admin/api/runs/{run_id}/logs?steps=" + "x" * (MAX_STEPS_PARAM_CHARS + 1)),  # 422
+        # The router would redirect these to the request's Host, before any check.
+        ("GET", f"/admin/api/runs/{run_id}/"),
+        ("GET", f"/admin/api/runs/{run_id}/logs/?steps=" + STEPS),
+        ("GET", "/admin/api/"),
     ]
+
+
+def _assert_api_headers(resp: Any) -> None:
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["cross-origin-resource-policy"] == "same-origin"
 
 
 def _password_app(settings: Settings) -> FastAPI:
@@ -95,7 +105,7 @@ def test_signed_out_gets_json_401_even_for_get(test_settings: Settings) -> None:
         resp = client.request(method, url)
         assert resp.status_code == 401, (method, url)
         assert resp.json() == {"detail": "Admin login required", "code": "login_required"}
-        assert resp.headers["cache-control"] == "no-store"
+        _assert_api_headers(resp)
         assert "www-authenticate" not in resp.headers
         assert "location" not in resp.headers
     # Pages still redirect to the login page.
@@ -111,6 +121,13 @@ def test_signed_out_gets_json_401_even_for_get(test_settings: Settings) -> None:
     wrong = client.post(f"/admin/api/runs/{run_id}")
     assert wrong.status_code == 405 and wrong.json()["code"] == "method_not_allowed"
     assert wrong.headers["allow"] == "GET"
+    for url in (f"/admin/api/runs/{run_id}/", "/admin/api/"):
+        slash = client.get(url)
+        assert (slash.status_code, slash.json()) == (
+            404, {"detail": "Not Found", "code": "not_found"}
+        ), url
+        assert "location" not in slash.headers
+        _assert_api_headers(slash)
 
 
 def test_refused_clients_get_403_with_the_refusal_message(test_settings: Settings) -> None:
@@ -122,7 +139,8 @@ def test_refused_clients_get_403_with_the_refusal_message(test_settings: Setting
             resp = client.request(method, url)
             assert resp.status_code == 403, (peer, method, url)
             assert resp.json() == {"detail": REFUSED_MESSAGE, "code": "access_refused"}
-            assert resp.headers["cache-control"] == "no-store"
+            assert "location" not in resp.headers
+            _assert_api_headers(resp)
             assert "output" not in resp.text
     forwarded = TestClient(app).get(
         f"/admin/api/runs/{run_id}", headers={"X-Forwarded-For": "8.8.8.8"}
@@ -193,7 +211,8 @@ def test_successful_responses_are_no_store_too(client: TestClient) -> None:
     for url in (f"/admin/api/runs/{run_id}", f"/admin/api/runs/{run_id}/report",
                 f"/admin/api/runs/{run_id}/logs?steps={STEPS}"):
         resp = client.get(url)
-        assert resp.status_code == 200 and resp.headers["cache-control"] == "no-store", url
+        assert resp.status_code == 200, url
+        _assert_api_headers(resp)
         assert resp.headers["content-type"] == "application/json"
 
 

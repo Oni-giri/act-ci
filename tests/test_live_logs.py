@@ -12,6 +12,7 @@ import json
 import random
 import re
 import sqlite3
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,6 +26,7 @@ from act_ci.security import SecretMasker
 from act_ci.ui_routes import ADMIN_PRINCIPAL
 
 SECRET = "supersecretvalue"
+STEPS_ONE = json.dumps([{"job_id": "build", "step_id": "s1", "cursor": None}])
 
 
 def _add_run(
@@ -454,12 +456,48 @@ def test_unknown_steps_runs_and_bad_requests(client: TestClient) -> None:
         json.dumps([{"job_id": "b"}]), json.dumps([{"job_id": "b", "step_id": ""}]),
         json.dumps([{"job_id": "b", "step_id": "s", "cursor": 5}]),
         json.dumps([{"job_id": "b", "step_id": "s"}, {"job_id": "b", "step_id": "s"}]),
+        # Lone surrogates can't be stored or sent back (they gave a 500).
+        json.dumps([{"job_id": "\ud800", "step_id": "s", "cursor": None}]),
+        json.dumps([{"job_id": "b", "step_id": "s\udfff", "cursor": None}]),
+        # Deep nesting can make the JSON parser raise RecursionError.
+        "[" * 10_000 + "]" * 10_000,
+        "[{" * 5_000,
     ]
     for param in bad_params:
         resp = client.get(f"/admin/api/runs/{run_id}/logs", params={"steps": param})
         assert resp.status_code == 422, param
         assert resp.json()["code"] == "invalid_request"
         assert resp.headers["cache-control"] == "no-store"
+
+
+def test_deep_nesting_is_refused_before_parsing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from act_ci import admin_api
+
+    run_id = _add_run(client.app)
+    parsed: list[str] = []
+    monkeypatch.setattr(
+        admin_api, "json", SimpleNamespace(loads=lambda raw: parsed.append(raw) or json.loads(raw))
+    )
+    url = f"/admin/api/runs/{run_id}/logs"
+    for raw in ("[" * 10_000 + "]" * 10_000, '[{"job_id": "b", "step_id": "s", "cursor": [[]]}]'):
+        resp = client.get(url, params={"steps": raw})
+        assert resp.status_code == 422 and resp.json()["code"] == "invalid_request", raw
+    assert parsed == []
+    # Brackets inside strings, and escaped quotes and backslashes, don't count.
+    shallow = r'[{"job_id": "[[[[\"[[", "step_id": "s\\", "cursor": null}]'
+    resp = client.get(url, params={"steps": shallow})
+    assert resp.status_code == 200 and resp.json()["steps"][0]["job_id"] == '[[[["[['
+    assert resp.json()["steps"][0]["step_id"] == "s\\"
+    assert parsed == [shallow]
+
+    def recursion(raw: str) -> Any:
+        raise RecursionError
+
+    monkeypatch.setattr(admin_api, "json", SimpleNamespace(loads=recursion))
+    resp = client.get(url, params={"steps": STEPS_ONE})
+    assert resp.status_code == 422 and resp.json()["code"] == "invalid_request"
 
 
 # ---- Run details and report ----

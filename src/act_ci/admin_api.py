@@ -11,6 +11,7 @@ This module also adds frame protection to every HTML page (``SecurityHeadersMidd
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -117,10 +118,27 @@ FRAME_HEADERS = (
     ("x-frame-options", "DENY"),
     ("x-content-type-options", "nosniff"),
 )
+# On every /admin/api response, errors too: JSON is never sniffed as something else, and other
+# sites can't embed it.
+ADMIN_API_HEADERS = (
+    ("cache-control", "no-store"),
+    ("x-content-type-options", "nosniff"),
+    ("cross-origin-resource-policy", "same-origin"),
+)
+
+
+def _trailing_slash_response(request: Request) -> JSONResponse:
+    """No ``/admin/api`` URL ends with "/". The router would redirect such a URL (to the request's
+    own Host) before any access check: check access, then answer ``404``."""
+    refused = _access_problem(request)
+    if refused is not None:
+        return refused
+    return error_response(404, "Not Found", "not_found")
 
 
 class SecurityHeadersMiddleware:
-    """``no-store`` on every ``/admin/api`` response, and frame protection on every HTML page.
+    """``no-store``, ``nosniff`` and same-origin on every ``/admin/api`` response, and frame
+    protection on every HTML page.
 
     Pure ASGI, so it sees the error responses of exception handlers, and streams pass through.
     Headers a response already sets (such as an artifact download's own CSP) are kept.
@@ -142,13 +160,18 @@ class SecurityHeadersMiddleware:
                 started = True
                 headers = MutableHeaders(scope=message)
                 if admin_api:
-                    headers["cache-control"] = "no-store"
+                    for name, value in ADMIN_API_HEADERS:
+                        headers[name] = value
                 if headers.get("content-type", "").lower().startswith("text/html"):
                     for name, value in FRAME_HEADERS:
                         if name not in headers:
                             headers[name] = value
             await send(message)
 
+        if admin_api and scope["path"].endswith("/"):
+            response = _trailing_slash_response(Request(scope, receive))
+            await response(scope, receive, send_with_headers)
+            return
         try:
             await self.app(scope, receive, send_with_headers)
         except Exception:
@@ -180,13 +203,47 @@ def _report_response(request: Request, run_id: str) -> Response:
     return json_response(live_logs.run_report(request.app.state.service, run_id))
 
 
+# A valid ``steps`` list nests 3 deep at most: the list, a step, a value.
+MAX_STEPS_NESTING = 3
+_JSON_ESCAPE = re.compile(r"\\.", re.DOTALL)
+_JSON_STRING = re.compile(r'"[^"]*"')
+_NOT_BRACKET = re.compile(r"[^\[\]{}]")
+
+
+def _nesting_depth(raw: str) -> int:
+    """How deep the brackets of a JSON text nest, outside strings (linear, no recursion)."""
+    brackets = _NOT_BRACKET.sub("", _JSON_STRING.sub("", _JSON_ESCAPE.sub("", raw)))
+    depth = deepest = 0
+    for ch in brackets:
+        if ch in "[{":
+            depth += 1
+            deepest = max(deepest, depth)
+        else:
+            depth -= 1
+    return deepest
+
+
+def _is_utf8(value: str) -> bool:
+    """False for a string with a lone surrogate (JSON allows "\\ud800"): it can't be stored,
+    looked up or sent back."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _parse_steps(raw: str) -> list[live_logs.StepRequest]:
     def invalid(detail: str) -> AdminApiError:
         return AdminApiError(422, detail, "invalid_request")
 
+    # Deep nesting can make the JSON parser raise RecursionError (Python 3.12): refuse it first.
+    if (raw.count("[") + raw.count("{") > MAX_STEPS_NESTING
+            and _nesting_depth(raw) > MAX_STEPS_NESTING):
+        raise invalid("steps must be a JSON list of steps")
     try:
         items = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise invalid("steps must be a JSON list") from None
     if not isinstance(items, list) or not items:
         raise invalid("steps must be a non-empty JSON list")
@@ -204,6 +261,8 @@ def _parse_steps(raw: str) -> list[live_logs.StepRequest]:
             raise invalid("Each step needs a job_id and a step_id")
         if not 0 < len(job_id) <= MAX_ID_CHARS or not 0 < len(step_id) <= MAX_ID_CHARS:
             raise invalid("A job_id or step_id is empty or too long")
+        if not _is_utf8(job_id) or not _is_utf8(step_id):
+            raise invalid("A job_id or step_id isn't valid text")
         if cursor is not None and (not isinstance(cursor, str) or len(cursor) > 4 * CURSOR_CHARS):
             raise invalid("A cursor must be the string a previous response gave, or null")
         if (job_id, step_id) in seen:
