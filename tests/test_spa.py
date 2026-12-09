@@ -992,3 +992,17 @@ def test_level_3_looks_for_the_startup_success_line_only() -> None:
         "",
     ):
         assert not level3.startup_build_ok(bad), bad
+
+
+def test_ci_checks_the_real_builds_routes_before_the_browser_tests() -> None:
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    workflow = yaml.safe_load((root / ".github" / "workflows" / "frontend.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["browser"]["steps"]
+    runs = [step.get("run", "") for step in steps]
+    check = next(i for i, run in enumerate(runs) if "check_packaged_build(Path('frontend/dist'))" in run)
+    tests = next(i for i, run in enumerate(runs) if "pytest -m browser" in run)
+    download = next(i for i, step in enumerate(steps) if "download-artifact" in step.get("uses", ""))
+    # On the downloaded build itself (the browser tests use a copy with test routes).
+    assert download < check < tests

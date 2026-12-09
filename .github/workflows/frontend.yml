@@ -60,6 +60,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,browser]"
           python -m playwright install --with-deps chromium
+      - name: Check the build against the server (files, build ID, routes vs SPA_PAGE_PATTERNS)
+        # On the real build: the browser tests serve a copy whose manifest lists test routes.
+        run: python -c "from pathlib import Path; from act_ci.spa import check_packaged_build; check_packaged_build(Path('frontend/dist'))"
       - name: Run browser tests
         env:
           ACT_CI_REQUIRE_BROWSER_TESTS: "1"
