@@ -356,6 +356,18 @@ class RunnerWorker:
             )
         return statuses
 
+    def forget_repo_runner_images(self, repo_id: int) -> int:
+        """A repository was removed: forget the runner images built for it (ACT-41)."""
+        removed = 0
+        for state in self.slots:
+            try:
+                removed += runner_build.forget_repo_images(
+                    state.slot.runner_images_path, repo_id
+                )
+            except OSError as exc:
+                logger.warning("Could not update %s: %s", state.slot.runner_images_path, exc)
+        return removed
+
     def busy_slot_count(self) -> int:
         """Slots still running or cleaning up after a run."""
         return sum(1 for st in self.slots if st.task is not None or st.active_run_id is not None)

@@ -118,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         get_busy_slot_count=worker.busy_slot_count,
     )
 
+    service.on_repo_deleted = worker.forget_repo_runner_images
     github = GitHubIntegration(db=db, secret_box=secret_box, settings=cfg, service=service)
     schedules = ScheduleRunner(service)
 

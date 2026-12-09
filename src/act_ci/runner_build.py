@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import stat
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -256,14 +257,37 @@ def load_recorded_images(path: Path) -> dict[str, dict[str, object]]:
 
 def record_image(path: Path, tag: str, image_id: str, *, now: float) -> None:
     """Remember that Act-CI built this image under this tag on the slot."""
-    records = load_recorded_images(path)
-    records[tag] = {"id": image_id, "at": now}
-    newest = sorted(records.items(), key=lambda kv: float(kv[1].get("at") or 0), reverse=True)
-    kept = dict(newest[:MAX_RECORDED_IMAGES])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp")
-    tmp.write_text(json.dumps(kept, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    with _RECORDS_LOCK:
+        records = load_recorded_images(path)
+        records[tag] = {"id": image_id, "at": now}
+        newest = sorted(
+            records.items(), key=lambda kv: float(kv[1].get("at") or 0), reverse=True
+        )
+        kept = dict(newest[:MAX_RECORDED_IMAGES])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.tmp")
+        tmp.write_text(json.dumps(kept, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+
+
+_RECORDS_LOCK = threading.Lock()
+
+
+def forget_repo_images(path: Path, repo_id: int) -> int:
+    """Forget the images built for a removed repository on one slot. Returns how many.
+
+    The images themselves go with the slot's normal image clean-up once they're unused.
+    """
+    prefix = f"{IMAGE_REPOSITORY_PREFIX}/{int(repo_id)}:"
+    with _RECORDS_LOCK:
+        records = load_recorded_images(path)
+        kept = {tag: entry for tag, entry in records.items() if not tag.startswith(prefix)}
+        removed = len(records) - len(kept)
+        if removed:
+            tmp = path.with_name(f"{path.name}.tmp")
+            tmp.write_text(json.dumps(kept, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, path)
+    return removed
 
 
 def recorded_image_id(path: Path, tag: str) -> str | None:

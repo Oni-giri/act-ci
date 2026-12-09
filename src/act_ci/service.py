@@ -279,6 +279,8 @@ class CiService:
         self.get_live_available_ram_mb = get_live_available_ram_mb
         self.queue_control = queue_control or QueueControl()
         self.get_busy_slot_count = get_busy_slot_count
+        # Set by the app: forget what the worker keeps for a removed repository (ACT-41).
+        self.on_repo_deleted: Callable[[int], Any] | None = None
         self.run_waiters = RunWaiters(
             max_seconds=settings.run_wait_max_seconds,
             max_waiters=settings.run_wait_max_waiters,
@@ -868,13 +870,29 @@ class CiService:
 
     def delete_repo_admin(self, repo_id: int) -> bool:
         run_ids = self._repo_run_ids(repo_id)
+        with self.db.connection() as conn:
+            active = [
+                str(r["id"])
+                for r in conn.execute(
+                    "SELECT id FROM runs WHERE repo_id = ? AND status IN ('queued', 'running')",
+                    (repo_id,),
+                ).fetchall()
+            ]
+        # Runs, steps, schedules (ACT-39) and artifact rows (ACT-36) go with the repository.
         deleted = self.db.delete_repo(repo_id)
+        for run_id in active if deleted else ():
+            self.run_waiters.notify(run_id)  # their waiters get "not found" now (ACT-38)
         if deleted and run_ids:
             # The database deletes the runs' artifact rows with them; delete the files too.
             try:
                 self.artifact_store().delete_runs(run_ids)
             except (OSError, sqlite3.Error) as exc:
                 logger.warning("Couldn't delete artifacts of a removed repository: %s", exc)
+        if deleted and self.on_repo_deleted is not None:
+            try:
+                self.on_repo_deleted(repo_id)
+            except Exception as exc:  # noqa: BLE001 - the repository is already removed
+                logger.warning("Couldn't forget the removed repository's runner images: %s", exc)
         return deleted
 
     def _repo_run_ids(self, repo_id: int) -> list[str]:

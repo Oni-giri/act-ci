@@ -686,3 +686,93 @@ def test_clean_drops_rows_even_without_an_artifacts_folder(tmp_path: Path) -> No
     shutil.rmtree(store.root)
     assert store.clean()["missing"] == 1
     assert store.list_files(run_id) == [] and store.run_summary(run_id) is None
+
+
+# ---------------------------------------------------------------------------
+# Drain mode (ACT-33) with schedules (ACT-39) and waiters (ACT-38)
+# ---------------------------------------------------------------------------
+
+
+async def test_drain_holds_schedules_and_releases_only_waiters_on_queued_runs(
+    tmp_path: Path,
+) -> None:
+    app = _gh_app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    svc.run_waiters.recheck_seconds = 60.0
+    repo = db.get_repo_by_name("app")
+    create_schedule_admin(
+        svc, repo["id"], cron="0 3 * * *", ref="main",
+        now=datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc),
+    )
+    runner = ScheduleRunner(svc)
+    day1 = datetime(2026, 3, 3, 3, 0, 5, tzinfo=timezone.utc)
+    day2 = datetime(2026, 3, 4, 3, 0, 5, tzinfo=timezone.utc)
+    scheduled = runner.tick(day1)[0]["run_id"]
+    with db.connection(write=True) as conn:
+        conn.execute("UPDATE runs SET status = 'running' WHERE id = ?", (scheduled,))
+    queued = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main")).id
+
+    on_running = asyncio.create_task(svc.wait_for_run(ADMIN_PRINCIPAL, scheduled, 30))
+    on_queued = asyncio.create_task(svc.wait_for_run(ADMIN_PRINCIPAL, queued, 30))
+    await asyncio.sleep(0.05)
+    svc.set_drain_mode(ADMIN_PRINCIPAL, True)
+
+    released = await asyncio.wait_for(on_queued, 3)
+    assert released.wait_ended == "draining" and released.hint
+    await asyncio.sleep(0.05)
+    assert not on_running.done()  # a running run still finishes while draining
+    assert runner.tick(day2) == []  # held: nothing started, nothing skipped
+    with db.connection() as conn:
+        held = conn.execute("SELECT next_run_at FROM run_schedules").fetchone()[0]
+    assert held.startswith("2026-03-04T03:00")
+    # A new wait on a queued run returns at once while draining.
+    assert (await svc.wait_for_run(ADMIN_PRINCIPAL, queued, 30)).wait_ended == "draining"
+
+    db.finish_run(scheduled, status="passed", exit_code=0)
+    assert (await asyncio.wait_for(on_running, 3)).conclusion == "passed"
+    svc.set_drain_mode(ADMIN_PRINCIPAL, False)
+    resumed = runner.tick(day2)
+    assert [r["result"] for r in resumed] == ["started"]  # one catch-up run
+
+
+# ---------------------------------------------------------------------------
+# Removing a repository removes its schedules, artifacts and built runner image records
+# ---------------------------------------------------------------------------
+
+
+async def test_removing_a_repository_removes_what_the_new_features_kept(tmp_path: Path) -> None:
+    from act_ci import runner_build
+    from act_ci.models import NotFoundError
+
+    app = _app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    svc.run_waiters.recheck_seconds = 60.0
+    svc.create_repo_admin(
+        name="other", git_url="https://github.com/example/other.git", credential_type="none"
+    )
+    repo, other = db.get_repo_by_name("app"), db.get_repo_by_name("other")
+    create_schedule_admin(svc, repo["id"], cron="0 3 * * *", ref="main")
+    create_schedule_admin(svc, other["id"], cron="0 4 * * *", ref="main")
+    run_id = _failed_run(app)
+    _keep(app, run_id, tmp_path, {"junit/junit.xml": JUNIT_XML})
+    folder = svc.artifact_store().root / run_id
+    assert folder.is_dir()
+    records = app.state.worker.slots[0].slot.runner_images_path
+    mine = runner_build.image_tag(repo["id"], "a" * 64)
+    theirs = runner_build.image_tag(other["id"], "b" * 64)
+    runner_build.record_image(records, mine, "sha256:" + "1" * 64, now=1.0)
+    runner_build.record_image(records, theirs, "sha256:" + "2" * 64, now=2.0)
+    queued = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main")).id
+    waiter = asyncio.create_task(svc.wait_for_run(ADMIN_PRINCIPAL, queued, 30))
+    await asyncio.sleep(0.05)
+
+    assert svc.delete_repo_admin(repo["id"])
+
+    with pytest.raises(NotFoundError):
+        await asyncio.wait_for(waiter, 3)  # woken at once, not after the re-check
+    assert [s["repo_id"] for s in _schedule_rows(app)] == [other["id"]]
+    with db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM run_artifacts").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM run_artifact_sets").fetchone()[0] == 0
+    assert not folder.exists()
+    assert set(runner_build.load_recorded_images(records)) == {theirs}

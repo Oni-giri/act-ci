@@ -647,7 +647,7 @@ Then add a Dockerfile at **`.act-ci/runner.Dockerfile`**. Before each run, Act-C
 - **Limits:** a build may take 30 minutes, and counts towards the run's timeout. With RAM and CPU budgets on (`docker-compose.multi.yml`), each build step gets the run's RAM (without swap) and CPUs.
 - **Security:** the build gets no secrets, clone credentials, build arguments, registry logins or host folders. Its steps use the sidecar's default network, so the [job firewall](#what-jobs-can-reach-on-the-network) and the run's allowed networks apply, as for jobs. Its output is in the run's log, with secrets masked.
 - **Fork pull requests:** runs of untrusted fork code never build. They use the repository's **Default Runner Image**, and the log says so, so a fork can't put an image under a tag that later trusted runs would use.
-- **Image cleanup:** the built image is kept while runs use it, like any other image, and deleted once no run has used it for `ACT_CI_PRUNE_UNTIL` (default 7 days), so images of old hashes go away. The next run after that builds it again. Each slot builds its own copy.
+- **Image cleanup:** the built image is kept while runs use it, like any other image, and deleted once no run has used it for `ACT_CI_PRUNE_UNTIL` (default 7 days), so images of old hashes go away. The next run after that builds it again. Each slot builds its own copy. Removing a repository makes Act-CI forget the images it built for it, so they're never reused, and the same cleanup deletes them.
 - **Repositories allowed to use Docker** control the slot's Docker, so they could change the image under a tag. Act-CI remembers the image it built for each tag on each slot and builds again if the tag points to another image, but such repositories can still change base images and the build cache, so only turn Docker on for repositories you trust.
 
 See [Runner images with tools preinstalled](docs/runner-images.md) for an example Dockerfile.
@@ -659,7 +659,7 @@ See [Runner images with tools preinstalled](docs/runner-images.md) for an exampl
 Open **Backup** in the admin pages and select **Download backup**, or run `python -m act_ci backup --out FILE` (`--out -` writes to standard output, for example `docker compose exec -T web python -m act_ci backup --out - > act-ci-backup.tar.gz`). Backups are safe to make while runs are active, and each one is recorded in the Activity log.
 
 - **The master key is not in the backup**, so a stolen backup doesn't reveal your secrets. Back it up separately: it's `master.key` in the data folder, or `ACT_CI_MASTER_KEY` if you set it. Without it, the saved credentials and secrets in a backup can't be used. The Backup page shows where it is.
-- Run artifacts and the dependency cache in the data folder aren't in the backup either.
+- Run artifacts and the dependency cache in the data folder aren't in the backup either. Schedules, rerun links and the other settings in the database are. After a restore, artifacts whose files aren't in the data folder are removed from the run pages.
 - To restore, stop Act-CI and run `python -m act_ci restore FILE` with the same data folder and the master key in place. It checks the file, the database and the key before changing anything, refuses a backup from a newer Act-CI, and keeps the old database as `act_ci.db.before-restore-<time>`.
 
 See [backups and restore](docs/vps.md#3-backups-database-and-master-key) for the Docker Compose commands.
