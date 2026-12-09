@@ -12,6 +12,10 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     versioning-strategy: increase
+    # Major versions (React, React Router, Vite, TypeScript...) are migrations, done by hand.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       react:
         patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
@@ -24,9 +28,17 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
 
-  # Base images in the Dockerfile (Node build stage, Python runtime), pinned by digest.
+  # The Dockerfile's base images (the Node build stage and the Python runtime). Both are pinned by
+  # digest, so this also proposes new digests of the same tag (security fixes).
   - package-ecosystem: docker
     directory: "/"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # A new Node or Python major is a migration, done by hand.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # The tag's Python version (3.12) counts as a minor version; changing it is a migration too.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-minor"]

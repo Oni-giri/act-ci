@@ -10,6 +10,7 @@ import gzip
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 import anyio
@@ -1006,3 +1007,29 @@ def test_ci_checks_the_real_builds_routes_before_the_browser_tests() -> None:
     download = next(i for i, step in enumerate(steps) if "download-artifact" in step.get("uses", ""))
     # On the downloaded build itself (the browser tests use a copy with test routes).
     assert download < check < tests
+
+
+def test_dependabot_leaves_major_versions_and_python_minors_to_people() -> None:
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    config = yaml.safe_load((root / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    by_kind = {u["package-ecosystem"]: u for u in config["updates"]}
+    for kind in ("docker", "npm"):
+        assert {"dependency-name": "*", "update-types": ["version-update:semver-major"]} in by_kind[
+            kind
+        ]["ignore"], kind
+    assert {"dependency-name": "python", "update-types": ["version-update:semver-minor"]} in by_kind[
+        "docker"
+    ]["ignore"]
+
+
+def test_every_base_image_is_pinned_by_digest() -> None:
+    root = Path(__file__).resolve().parents[1]
+    froms = [
+        line for line in (root / "Dockerfile").read_text(encoding="utf-8").splitlines()
+        if line.startswith("FROM ")
+    ]
+    assert len(froms) == 2
+    for line in froms:
+        assert re.search(r"@sha256:[0-9a-f]{64}\b", line), line
