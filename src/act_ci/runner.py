@@ -947,11 +947,33 @@ class RunnerWorker:
             except asyncio.CancelledError:
                 break
 
-    async def _keep_run_artifacts(self, run_id: str, run_tmp_dir: Path) -> None:
+    async def _keep_run_artifacts(
+        self, run_id: str, run_tmp_dir: Path, *, untrusted: bool = False
+    ) -> None:
         """Copy the run's uploaded artifacts out of its temporary folder (ACT-36). Problems
-        are logged and noted on the run, and never change its result."""
+        are logged and noted on the run, and never change its result.
+
+        Fork pull request runs (and reruns of them) keep nothing: their jobs get no route to the
+        artifact proxy, and anything they left in act's folder is untrusted (ACT-3).
+        """
         source = run_tmp_dir / "artifacts"
         if not self.artifacts.enabled or not source.is_dir():
+            return
+        if untrusted:
+            try:
+                uploaded = any(source.iterdir())
+            except OSError:
+                uploaded = False
+            if uploaded:
+                with contextlib.suppress(Exception):
+                    self._append_system_step(
+                        run_id,
+                        step_id="artifacts",
+                        step_name="Keep artifacts",
+                        status="skipped",
+                        exit_code=None,
+                        text="Fork pull request runs don't keep artifacts.\n",
+                    )
             return
         try:
             result = await asyncio.to_thread(self.artifacts.collect, run_id, source)
@@ -1642,7 +1664,7 @@ class RunnerWorker:
         finally:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
             # act has stopped by now, so its uploads are complete: keep them first (ACT-36).
-            await self._keep_run_artifacts(run_id, run_tmp_dir)
+            await self._keep_run_artifacts(run_id, run_tmp_dir, untrusted=untrusted)
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
             cache, slot_state.cache = slot_state.cache, None
