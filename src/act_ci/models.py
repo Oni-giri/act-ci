@@ -396,6 +396,14 @@ class RunArtifactsView(BaseModel):
         description="True if a size limit or a full disk stopped some files being kept.",
     )
     note: str = ""
+    download_allowed: bool = Field(
+        default=True,
+        description=(
+            "Whether this token may download the files. Viewer tokens can only list them unless "
+            "the server sets ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD=1, because Act-CI can't hide "
+            "secrets inside artifact files."
+        ),
+    )
     kept_at: str | None = None
     expires_at: str | None = Field(
         default=None, description="When they'll be deleted (UTC), or null if they don't expire."

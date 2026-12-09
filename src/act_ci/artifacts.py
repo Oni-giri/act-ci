@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import errno
 import gzip
+import itertools
 import logging
 import os
 import re
@@ -53,6 +54,13 @@ logger = logging.getLogger("act_ci.artifacts")
 MIB = 1024 * 1024
 # Stops runs that upload thousands of small files (v3 uploads every file separately).
 MAX_FILES_PER_RUN = 2000
+# Files and folders looked at in act's folder, kept or not: a job can create many more.
+MAX_SCANNED_ENTRIES = 10 * MAX_FILES_PER_RUN
+# What jobs may send to act's artifact server in one run, on top of the per-run limit: request
+# headers and the small JSON calls around each upload.
+UPLOAD_MARGIN_BYTES = 1024 * 1024
+# While act runs, uploads stop when the disk with act's folder has less free space than this.
+MIN_FREE_BYTES = 256 * 1024 * 1024
 MAX_NAME_CHARS = 255
 MAX_PATH_CHARS = 1024
 # How deep folders inside one artifact may go.
@@ -80,9 +88,58 @@ def _truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in ("1", "true", "yes")
 
 
-def artifact_server_enabled(settings: Settings) -> bool:
-    """act's artifact server runs if it's asked for, or if artifacts are kept."""
-    return _truthy(os.environ.get("ACT_CI_ARTIFACT_SERVER")) or settings.artifacts_max_mb > 0
+def artifact_server_requested() -> bool:
+    """``ACT_CI_ARTIFACT_SERVER=1``: the admin asked for act's artifact server explicitly."""
+    return _truthy(os.environ.get("ACT_CI_ARTIFACT_SERVER"))
+
+
+def artifact_server_enabled(settings: Settings, *, untrusted: bool = False) -> bool:
+    """act's artifact server runs if it's asked for, or if artifacts are kept.
+
+    Fork pull request runs keep nothing, so they only get it when it's asked for explicitly.
+    """
+    if untrusted:
+        return artifact_server_requested()
+    return artifact_server_requested() or settings.artifacts_max_mb > 0
+
+
+def upload_allowance(run_max_bytes: int) -> int:
+    """Bytes jobs may send to act's artifact server in one run (ACT_CI_ARTIFACTS_RUN_MAX_MB
+    plus a little for the HTTP around the uploads)."""
+    return run_max_bytes + UPLOAD_MARGIN_BYTES + run_max_bytes // 20
+
+
+@dataclass
+class FolderUse:
+    bytes: int = 0
+    entries: int = 0
+    too_many: bool = False  # stopped counting at ``max_entries``
+
+
+def folder_use(folder: Path, *, max_entries: int = MAX_SCANNED_ENTRIES) -> FolderUse:
+    """Bytes in the regular files below ``folder``, without following links. Stops counting
+    after ``max_entries`` files and folders."""
+    use = FolderUse()
+    stack = [str(folder)]
+    while stack:
+        try:
+            it = os.scandir(stack.pop())
+        except OSError:
+            continue
+        with it:
+            for entry in it:
+                use.entries += 1
+                if use.entries > max_entries:
+                    use.too_many = True
+                    return use
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+                    elif entry.is_file(follow_symlinks=False):
+                        use.bytes += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue
+    return use
 
 
 def safe_download_name(name: str) -> str:
@@ -121,6 +178,8 @@ class CollectResult:
     bytes: int = 0
     truncated: bool = False
     skipped: int = 0
+    scanned: int = 0  # files and folders looked at in act's folder
+    scan_stopped: bool = False
     notes: list[str] = field(default_factory=list)
     evicted_runs: list[str] = field(default_factory=list)
 
@@ -258,8 +317,14 @@ class ArtifactStore:
         result = CollectResult()
         if not self.enabled or not _RUN_ID_RE.fullmatch(run_id):
             return result
-        candidates = list(_find_uploads(source, result))
-        if not candidates and not result.skipped:
+        # One more than can be kept, so the limit below still says the run had more.
+        candidates = list(itertools.islice(_find_uploads(source, result), MAX_FILES_PER_RUN + 1))
+        if result.scan_stopped:
+            result.truncated = True
+            result.notes.append(
+                f"Stopped looking after {MAX_SCANNED_ENTRIES} files and folders in the uploads."
+            )
+        if not candidates and not result.skipped and not result.scan_stopped:
             return result
         with self._lock:
             self._collect_locked(run_id, candidates, result)
@@ -532,10 +597,25 @@ class _Upload:
     gzipped: bool
 
 
+def _scan_sorted(folder: str | Path, result: CollectResult) -> list[os.DirEntry[str]]:
+    """A folder's entries by name, counted against MAX_SCANNED_ENTRIES for the whole walk."""
+    room = MAX_SCANNED_ENTRIES - result.scanned
+    if room <= 0:
+        result.scan_stopped = True
+        return []
+    with os.scandir(folder) as it:
+        entries = list(itertools.islice(it, room + 1))
+    if len(entries) > room:
+        entries = entries[:room]
+        result.scan_stopped = True
+    result.scanned += len(entries)
+    return sorted(entries, key=lambda e: e.name)
+
+
 def _find_uploads(source: Path, result: CollectResult) -> Iterator[_Upload]:
     """Walk ``<source>/<workflow run id>/<artifact>/...`` without following symlinks."""
     try:
-        top = sorted(os.scandir(source), key=lambda e: e.name)
+        top = _scan_sorted(source, result)
     except OSError:
         return
     for run_dir in top:
@@ -543,7 +623,7 @@ def _find_uploads(source: Path, result: CollectResult) -> Iterator[_Upload]:
             result.skipped += 1
             continue
         try:
-            artifacts = sorted(os.scandir(run_dir.path), key=lambda e: e.name)
+            artifacts = _scan_sorted(run_dir.path, result)
         except OSError:
             continue
         for art_dir in artifacts:
@@ -560,7 +640,7 @@ def _walk_artifact(
         result.skipped += 1
         return
     try:
-        entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        entries = _scan_sorted(folder, result)
     except OSError:
         return
     for entry in entries:

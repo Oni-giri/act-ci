@@ -2167,6 +2167,7 @@ class CiService:
         return RunArtifactsView(
             run_id=row["id"],
             keeping_enabled=store.enabled,
+            download_allowed=self._may_download_artifacts(principal),
             files=files,
             total_bytes=int(summary.get("total_bytes") or 0),
             truncated=bool(summary.get("truncated")),
@@ -2175,12 +2176,26 @@ class CiService:
             expires_at=summary.get("expires_at"),
         )
 
+    def _may_download_artifacts(self, principal: Principal) -> bool:
+        """Logs are masked, artifacts can't be (Playwright traces hold logins), so viewers
+        only download them when the server allows it."""
+        return principal.role != "viewer" or bool(self.settings.artifacts_viewer_download)
+
     def open_run_artifact(
         self, principal: Principal, run_id: str, file_id: int
     ) -> tuple[KeptFile, IO[bytes]]:
         """Check access and open one kept file. The caller closes it."""
         action = "runs.artifacts.download"
         row = self._run_for_artifacts(principal, run_id, action)
+        if not self._may_download_artifacts(principal):
+            self._audit(
+                principal, action, "denied:viewer", repo_name=row["repo_name"], run_id=row["id"]
+            )
+            raise ForbiddenError(
+                "Viewer tokens can list artifacts but not download them: Act-CI can't hide "
+                "secrets inside artifact files. An admin can allow it with "
+                "ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD=1."
+            )
         store = self.artifact_store()
         kept = store.get_file(row["id"], file_id)
         handle: IO[bytes] | None = None

@@ -220,7 +220,8 @@ services:
   # Optional: lets jobs upload artifacts that Act-CI keeps (ACT_CI_ARTIFACTS_MAX_MB). Start it
   # with COMPOSE_PROFILES=artifacts. Like the cache proxy, it's only on the jobs network, and only
   # passes requests on to act's artifact server in web through the cache-run folder.
-  # It needs an image newer than 0.3.0, which includes act-ci-artifact-proxy.
+  # It needs an image newer than 0.3.0, which includes act-ci-artifact-proxy: with the 0.3.0 pin
+  # above, this service restarts again and again ("executable file not found") until the pin moves.
   artifacts:
     image: *act-ci-image  # the same image as web
     profiles: ["artifacts"]

@@ -437,8 +437,13 @@ def test_viewers_cannot_list_or_download_private_run_artifacts(tmp_path: Path) -
     with TestClient(app) as client:
         pub = client.get(f"/api/v1/runs/{public}/artifacts", headers=_headers(viewer))
         assert pub.status_code == 200 and len(pub.json()["files"]) == 2
+        assert pub.json()["download_allowed"] is False
         url = pub.json()["files"][0]["download_url"]
-        assert client.get(url, headers=_headers(viewer)).status_code == 200
+        # Logs are masked but artifacts can't be: viewers list them, but don't download them.
+        denied = client.get(url, headers=_headers(viewer))
+        assert denied.status_code == 403
+        assert "ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD" in denied.text
+        assert client.get(url, headers=_headers(op)).status_code == 200
 
         assert client.get(
             f"/api/v1/runs/{private}/artifacts", headers=_headers(viewer)
@@ -725,3 +730,70 @@ def test_act_gets_the_artifact_server_when_artifacts_are_kept(tmp_path: Path) ->
         artifact_dir=tmp_path / "art",
     )
     assert cmd[cmd.index("--artifact-server-path") + 1] == str(tmp_path / "art")
+
+
+def test_viewers_download_artifacts_only_when_the_server_allows_it(tmp_path: Path) -> None:
+    """Review 4 A5: ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD=1 lets viewers download public runs'
+    artifacts; private runs stay closed to them."""
+    app = _app(tmp_path, artifacts_viewer_download=True)
+    svc = app.state.service
+    _, viewer = svc.create_token(name="viewer", role="viewer")
+    public = _kept_run(app, tmp_path)
+    with TestClient(app) as client:
+        listed = client.get(f"/api/v1/runs/{public}/artifacts", headers=_headers(viewer)).json()
+        assert listed["download_allowed"] is True
+        assert client.get(listed["files"][0]["download_url"], headers=_headers(viewer)).status_code == 200
+    denied = [e for e in app.state.db.list_audit_logs() if e["result"] == "denied:viewer"]
+    assert denied == []
+
+
+def test_viewer_download_setting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("ACT_CI_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD", raising=False)
+    assert load_settings().artifacts_viewer_download is False
+    monkeypatch.setenv("ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD", "1")
+    assert load_settings().artifacts_viewer_download is True
+
+
+def test_collect_stops_walking_a_folder_with_too_many_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 4 A9: every file act's folder holds used to be listed in memory first."""
+    monkeypatch.setattr(artifacts_mod, "MAX_SCANNED_ENTRIES", 50)
+    monkeypatch.setattr(artifacts_mod, "MAX_FILES_PER_RUN", 20)
+    app = _app(tmp_path)
+    run_id = _run(app)
+    source = tmp_path / "act-artifacts"
+    for i in range(200):
+        _write(source / "1" / "many" / f"f{i:04d}.txt", b"x")
+    seen: list[int] = []
+    real = artifacts_mod._find_uploads
+
+    def counting(*args, **kwargs):
+        for upload in real(*args, **kwargs):
+            seen.append(1)
+            yield upload
+
+    monkeypatch.setattr(artifacts_mod, "_find_uploads", counting)
+    result = _store(app).collect(run_id, source)
+    assert result.truncated
+    assert len(seen) <= 21  # stops one past what can be kept
+    assert result.files == 20
+    assert any("Stopped looking after 50" in n for n in result.notes) or any(
+        "20 files" in n for n in result.notes
+    )
+
+    # A folder with more entries than are looked at says so.
+    run2 = _run(app)
+    monkeypatch.setattr(artifacts_mod, "MAX_FILES_PER_RUN", 2000)
+    result = _store(app).collect(run2, source)
+    assert result.truncated and result.files <= 50
+    assert any("Stopped looking after 50 files and folders" in n for n in result.notes)
+
+
+def test_folder_use_counts_bytes_and_stops_early(tmp_path: Path) -> None:
+    for i in range(30):
+        _write(tmp_path / "a" / f"{i}", b"12345")
+    use = artifacts_mod.folder_use(tmp_path)
+    assert use.bytes == 150 and not use.too_many
+    assert artifacts_mod.folder_use(tmp_path, max_entries=10).too_many

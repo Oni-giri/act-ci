@@ -283,3 +283,131 @@ async def test_act_listens_on_loopback_and_tells_jobs_the_proxys_address(
     assert argv[argv.index("--artifact-server-addr") + 1] == "127.0.0.1"
     assert argv[argv.index("--artifact-server-port") + 1] == "34567"
     assert call["url"] == "http://10.20.0.3:8757/"
+
+
+# ---- Review 4: upload limits (A4) and fork runs (A7) ----
+
+
+async def test_relay_cuts_uploads_past_the_runs_allowance(tmp_path: Path) -> None:
+    """act's server has no size limit and writes into the data folder: the relay counts what
+    jobs send and closes everything past the allowance, until the next run."""
+    received = bytearray()
+
+    async def fake_act_server(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while data := await reader.read(65536):
+            received.extend(data)
+        writer.close()
+
+    act = await asyncio.start_server(fake_act_server, LOCAL, 0)
+    act_port = act.sockets[0].getsockname()[1]
+    relay = ArtifactRelay(tmp_path / "relay.sock", act_port)
+    await relay.start()
+    exceeded: list[int] = []
+    relay.limit_uploads(100_000, on_exceeded=lambda: exceeded.append(relay.sent_bytes))
+
+    async def send(payload: bytes) -> bytes:
+        reader, writer = await asyncio.open_unix_connection(str(relay.socket_path))
+        try:
+            writer.write(payload)
+            await writer.drain()
+            writer.write_eof()
+        except (ConnectionError, OSError):
+            pass
+        try:
+            data = await asyncio.wait_for(reader.read(), 5)
+        except (ConnectionError, OSError):
+            data = b""
+        writer.close()
+        return data
+
+    try:
+        await send(b"x" * 60_000)
+        await asyncio.sleep(0.05)
+        assert len(received) == 60_000 and not exceeded
+        await send(os.urandom(3_000_000))
+        await asyncio.sleep(0.05)
+        assert len(exceeded) == 1 and relay.blocked
+        assert len(received) <= 100_000
+        # Further connections are closed at once, so nothing more reaches act.
+        await send(b"y" * 10)
+        await asyncio.sleep(0.05)
+        assert len(received) <= 100_000 and len(exceeded) == 1
+
+        relay.limit_uploads(None)  # the next run
+        before = len(received)
+        await send(b"z" * 10)
+        await asyncio.sleep(0.05)
+        assert len(received) == before + 10
+    finally:
+        act.close()
+        await relay.close()
+
+
+async def test_relay_refuses_everything_between_runs(
+    test_settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker, svc = _artifact_worker(test_settings, tmp_path)
+    _record_firewall(monkeypatch)
+    _record_act(worker, monkeypatch)
+    try:
+        assert (await _run(worker, svc)).status == "passed"
+        relay = worker._artifact_relays[worker.slots[0].slot.slot_id]
+        assert relay.blocked
+    finally:
+        await worker.stop()
+
+
+async def test_act_is_stopped_when_direct_uploads_pass_the_limit(
+    test_settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the relay (jobs reach act directly), the watcher measures act's folder and stops
+    act once jobs uploaded more than the run may keep."""
+    import time
+
+    stub = tmp_path / "stub_act.py"
+    stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys, time\n"
+        "if '--artifact-server-path' in sys.argv:\n"
+        "    root = sys.argv[sys.argv.index('--artifact-server-path') + 1]\n"
+        "    os.makedirs(os.path.join(root, '1', 'big'), exist_ok=True)\n"
+        "    with open(os.path.join(root, '1', 'big', 'big.zip'), 'wb') as f:\n"
+        "        f.write(os.urandom(3 * 1024 * 1024))\n"
+        "    time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setattr(runner_module, "ARTIFACT_WATCH_SECONDS", 0.05)
+    worker, svc = _artifact_worker(
+        test_settings, tmp_path, address=None, act_binary=str(stub), artifacts_run_max_mb=1
+    )
+    _record_firewall(monkeypatch)
+    monkeypatch.setattr(worker, "_clone_and_checkout", _fake_clone(MAIN))
+    started = time.monotonic()
+    try:
+        final = await _run(worker, svc)
+    finally:
+        await worker.stop()
+    assert time.monotonic() - started < 20
+    assert final.status == "failed"
+    assert "ACT_CI_ARTIFACTS_RUN_MAX_MB" in (final.error_message or "")
+    log = svc.get_run_logs(ADMIN_PRINCIPAL, final.id).raw_log
+    assert "Artifact upload limit" in log or "act is stopped" in log
+    files = svc.list_run_artifacts(ADMIN_PRINCIPAL, final.id).files
+    assert all(f.size_bytes <= 1024 * 1024 for f in files)
+
+
+def test_fork_runs_get_no_artifact_server_unless_asked_for(
+    test_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A7: fork runs keep nothing, so act doesn't start an artifact server for them."""
+    import dataclasses
+
+    from act_ci.artifacts import artifact_server_enabled
+
+    keeping = dataclasses.replace(test_settings, artifacts_max_mb=50)
+    monkeypatch.delenv("ACT_CI_ARTIFACT_SERVER", raising=False)
+    assert artifact_server_enabled(keeping)
+    assert not artifact_server_enabled(keeping, untrusted=True)
+    monkeypatch.setenv("ACT_CI_ARTIFACT_SERVER", "1")
+    assert artifact_server_enabled(keeping, untrusted=True)

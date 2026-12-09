@@ -27,7 +27,13 @@ import httpx
 
 from act_ci import __version__ as ACT_CI_VERSION
 from act_ci.artifact_relay import ArtifactRelay, artifact_server_port
-from act_ci.artifacts import ArtifactStore, artifact_server_enabled
+from act_ci.artifacts import (
+    MIN_FREE_BYTES,
+    ArtifactStore,
+    artifact_server_enabled,
+    folder_use,
+    upload_allowance,
+)
 from act_ci.cache_proxy import ARTIFACTS as ARTIFACT_PROXY
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
 from act_ci import github_store
@@ -98,6 +104,8 @@ logger = logging.getLogger("act_ci.runner")
 CACHE_CLEAN_SECONDS = 3600
 # How often expired kept artifacts are deleted (ACT-36).
 ARTIFACT_CLEAN_SECONDS = 3600
+# How often act's artifact folder is measured while a run uploads to it.
+ARTIFACT_WATCH_SECONDS = 2.0
 
 # Docker's output can include warnings. Container IDs and volume names never contain spaces.
 _CONTAINER_ID_RE = re.compile(r"[0-9a-f]{12,64}")
@@ -1513,6 +1521,7 @@ class RunnerWorker:
                     slot_state=slot_state,
                     event_path=event_path,
                     act_cwd=act_cwd,
+                    untrusted=untrusted,
                 )
             finally:
                 # What it has seen so far stays in image_watcher.refs.
@@ -1649,6 +1658,11 @@ class RunnerWorker:
             final_status = "failed"
             final_exit_code = 1
             final_error = masker.mask(str(exc))
+        except _ArtifactUploadsStopped as exc:
+            # The "Artifact upload limit" step already says why.
+            final_status = "failed"
+            final_exit_code = 1
+            final_error = masker.mask(str(exc))
         except _CloneFailed as exc:
             final_status = "failed"
             final_exit_code = exc.exit_code
@@ -1682,6 +1696,11 @@ class RunnerWorker:
             cache, slot_state.cache = slot_state.cache, None
             slot_state.remote_refs = ""
             slot_state.artifact_url = None
+            relay = self._artifact_relays.get(slot.slot_id)
+            if relay is not None:
+                # Until the next run sets its own allowance, nothing gets through.
+                relay.limit_uploads(0)
+                relay.block()
             try:
                 if cache is not None:
                     await asyncio.to_thread(self._close_run_cache, cache, save=act_finished)
@@ -2297,6 +2316,7 @@ class RunnerWorker:
         slot_state: SlotState | None = None,
         event_path: Path | None = None,
         act_cwd: Path | None = None,
+        untrusted: bool = False,
     ) -> int:
         target_state = slot_state or self.slots[0]
         target_slot = target_state.slot
@@ -2312,7 +2332,9 @@ class RunnerWorker:
             os.close(fd)
 
         allow_dind = bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind"))
-        enable_art = artifact_server_enabled(self.settings)
+        # Fork pull request runs keep nothing, so act gets no artifact server for them unless
+        # ACT_CI_ARTIFACT_SERVER=1 asks for one.
+        enable_art = artifact_server_enabled(self.settings, untrusted=untrusted)
         artifact_dir: Path | None = None
         artifact_addr: str | None = None
         runtime_url: str | None = None
@@ -2503,11 +2525,17 @@ class RunnerWorker:
         reader_task = asyncio.create_task(_stream_stdout())
         timed_out = False
         cancelled = False
+        uploads_stopped: list[str] = []
+        upload_watch = self._start_artifact_upload_limit(
+            run_id, target_state, artifact_dir, uploads_stopped
+        )
 
         try:
             while proc.returncode is None:
                 if self._is_cancelled(run_id, target_state):
                     cancelled = True
+                    break
+                if uploads_stopped:
                     break
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
@@ -2519,7 +2547,7 @@ class RunnerWorker:
                 except asyncio.TimeoutError:
                     continue
 
-            if cancelled or timed_out:
+            if cancelled or timed_out or uploads_stopped:
                 await self._terminate_process_group(proc)
                 if target_slot.cgroup_ctl is not None and self.settings.budgets_enabled:
                     with contextlib.suppress(CgroupCtlError):
@@ -2528,6 +2556,10 @@ class RunnerWorker:
                     slot=target_slot, ignore_errors=True
                 )
         finally:
+            if upload_watch is not None:
+                upload_watch.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await upload_watch
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(reader_task, timeout=3.0)
             if not reader_task.done():
@@ -2539,7 +2571,105 @@ class RunnerWorker:
             raise _RunCancelled()
         if timed_out:
             raise _RunTimedOut()
+        if uploads_stopped:
+            raise _ArtifactUploadsStopped(f"{uploads_stopped[0]} The run was stopped.")
         return int(proc.returncode or 0)
+
+    # ---- Upload limit for act's artifact server (review 4 A4) ----
+
+    def _start_artifact_upload_limit(
+        self,
+        run_id: str,
+        slot_state: SlotState,
+        artifact_dir: Path | None,
+        uploads_stopped: list[str],
+    ) -> asyncio.Task[None] | None:
+        """Keep jobs from uploading more than the run may keep, while act runs.
+
+        act's artifact server has no limit and writes into the data folder, next to the
+        database. Two guards:
+
+        - Through the slot's relay (Compose), the relay counts the bytes jobs send and closes
+          their connections past the allowance, so the upload fails and the run goes on.
+        - A watcher measures act's folder every few seconds. Past the allowance, with too many
+          files, or with the disk nearly full, it closes the relay; when jobs reach act directly
+          (no relay), it stops act instead, and the run fails.
+        """
+        if artifact_dir is None or not self.artifacts.enabled:
+            return None  # ACT_CI_ARTIFACT_SERVER=1 without keeping: as before, no limit
+        allowance = upload_allowance(self.artifacts.run_max_bytes)
+        relay = (
+            self._artifact_relays.get(slot_state.slot.slot_id)
+            if slot_state.artifact_url
+            else None
+        )
+        limit_mb = self.settings.artifacts_run_max_mb
+        over_limit = (
+            f"Jobs uploaded more artifact data than this run may keep ({limit_mb} MB, "
+            "ACT_CI_ARTIFACTS_RUN_MAX_MB)."
+        )
+        noted: list[str] = []
+
+        def note(reason: str) -> None:
+            if noted:
+                return
+            noted.append(reason)
+            then = (
+                "Uploads that are still running fail, and further uploads in this run are "
+                "refused." if relay is not None else "act is stopped, so the run fails."
+            )
+            self._append_system_step(
+                run_id,
+                step_id="artifacts-limit",
+                step_name="Artifact upload limit",
+                status="failed",
+                exit_code=None,
+                text=f"{reason} {then}\n",
+            )
+
+        if relay is not None:
+            relay.limit_uploads(allowance, on_exceeded=lambda: note(over_limit))
+        return asyncio.create_task(
+            self._watch_artifact_uploads(
+                artifact_dir, allowance, over_limit, relay, note, uploads_stopped
+            ),
+            name=f"act-ci-artifact-limit-{run_id}",
+        )
+
+    async def _watch_artifact_uploads(
+        self,
+        artifact_dir: Path,
+        allowance: int,
+        over_limit: str,
+        relay: ArtifactRelay | None,
+        note: Any,
+        uploads_stopped: list[str],
+    ) -> None:
+        while True:
+            await asyncio.sleep(ARTIFACT_WATCH_SECONDS)
+            try:
+                use = await asyncio.to_thread(folder_use, artifact_dir)
+                free = (await asyncio.to_thread(shutil.disk_usage, artifact_dir)).free
+            except OSError:
+                continue
+            reason = None
+            if use.bytes > allowance:
+                reason = over_limit
+            elif use.too_many:
+                reason = "Jobs uploaded more artifact files than Act-CI looks at in one run."
+            elif use.bytes > 0 and free < MIN_FREE_BYTES:
+                reason = (
+                    "The disk with Act-CI's data folder is nearly full, so artifact uploads "
+                    "were stopped."
+                )
+            if reason is None:
+                continue
+            note(reason)
+            if relay is not None:
+                relay.block()
+            else:
+                uploads_stopped.append(reason)
+            return
 
     async def _terminate_process_group(
         self, proc: asyncio.subprocess.Process
@@ -3224,6 +3354,10 @@ class _WorkflowRefused(Exception):
 
 class _RunnerBuildFailed(Exception):
     """The repository's runner image couldn't be built, and the repository fails the run."""
+
+
+class _ArtifactUploadsStopped(Exception):
+    """Jobs uploaded more artifacts than allowed, and act had to be stopped to end it."""
 
 
 class _CloneFailed(Exception):
