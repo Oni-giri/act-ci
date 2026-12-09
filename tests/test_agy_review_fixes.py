@@ -603,3 +603,144 @@ async def test_rerun_statuses_use_the_original_runs_context(
     assert recorder.posted == [
         (sha, "pending", context), (sha, "failure", context), (sha, "success", context)
     ]
+
+
+# ---- F-04, F-05, F-15: restoring and downloading backups ----
+
+
+def _backup_of_a_server(tmp_path: Path) -> tuple[Path, Path]:
+    from act_ci import backup
+    from tests.test_backup_restore import KEY, _app_with_secrets, _close
+
+    source = tmp_path / "source"
+    _close(_app_with_secrets(source))
+    archive, _ = backup.write_backup_file(source, tmp_path / "backup.tar.gz", env_key=KEY)
+    return source, archive
+
+
+def test_restore_moves_an_old_write_ahead_log_aside_when_the_database_is_gone(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    from act_ci import backup
+    from act_ci.db import Database
+    from tests.test_backup_restore import KEY
+
+    source, archive = _backup_of_a_server(tmp_path)
+    # Writes after the backup sit in the write-ahead log; then the database file is lost.
+    live = sqlite3.connect(source / "act_ci.db")
+    live.execute("PRAGMA journal_mode=WAL")
+    live.execute("PRAGMA wal_autocheckpoint=0")
+    live.execute("DELETE FROM repos")
+    live.commit()
+    wal = source / "act_ci.db-wal"
+    assert wal.stat().st_size > 0
+    stale = wal.read_bytes()
+    (source / "act_ci.db").unlink()
+    live.close()  # SQLite can't checkpoint into the missing file
+    if not wal.exists():
+        wal.write_bytes(stale)
+    result = backup.restore_backup(archive, source, env_key=KEY)
+    assert result["previous_database"] is None
+    assert not wal.exists() and not (source / "act_ci.db-shm").exists()
+    assert list(source.glob("act_ci.db.before-restore-*-wal"))
+    assert [r["name"] for r in Database(source / "act_ci.db").list_repos()] == ["app"]
+
+
+def test_restores_in_the_same_second_keep_every_old_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime, timezone
+
+    from act_ci import backup
+    from tests.test_backup_restore import KEY
+
+    source, archive = _backup_of_a_server(tmp_path)
+    monkeypatch.setattr(backup, "_utc_now", lambda: datetime(2026, 1, 2, tzinfo=timezone.utc))
+    first = backup.restore_backup(archive, source, env_key=KEY)["previous_database"]
+    second = backup.restore_backup(archive, source, env_key=KEY)["previous_database"]
+    assert first and second and first != second
+    assert Path(first).exists() and Path(second).exists()
+
+
+def test_unsigned_database_is_refused_before_it_is_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import tarfile
+
+    from act_ci import backup
+    from tests.test_backup_restore import KEY
+
+    source, good = _backup_of_a_server(tmp_path)
+    written: list[str] = []
+    real_ensure = backup._ensure_free_space
+
+    def watch(work: Path, size: int) -> None:
+        written.append(str(size))
+        real_ensure(work, size)
+
+    monkeypatch.setattr(backup, "_ensure_free_space", watch)
+    payload = b"\0" * (1024 * 1024)
+    manifest = json.dumps({
+        "format": backup.FORMAT, "format_version": backup.FORMAT_VERSION,
+        "database": backup.DB_NAME, "database_bytes": len(payload), "database_sha256": "0" * 64,
+    }).encode()
+
+    def archive(path: Path, entries: list[tuple[str, bytes]], **tar_args: Any) -> Path:
+        with tarfile.open(path, "w:gz", **tar_args) as tar:
+            for name, data in entries:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        return path
+
+    cases = {
+        "database first": archive(
+            tmp_path / "a.tar.gz",
+            [(backup.DB_NAME, payload), (backup.MANIFEST_NAME, manifest)],
+        ),
+        "unsigned manifest first": archive(
+            tmp_path / "b.tar.gz",
+            [(backup.MANIFEST_NAME, manifest), (backup.DB_NAME, payload)],
+        ),
+        "global pax header": archive(
+            tmp_path / "c.tar.gz",
+            [(backup.MANIFEST_NAME, manifest)],
+            format=tarfile.PAX_FORMAT, pax_headers={"comment": "x" * 1000},
+        ),
+    }
+    for name, path in cases.items():
+        with pytest.raises(backup.BackupError):
+            backup.restore_backup(path, source, env_key=KEY)
+        assert written == [], name
+    # A signed backup whose database isn't the size its manifest says is refused too.
+    with tarfile.open(good, "r:gz") as tar:
+        signed = tar.extractfile(backup.MANIFEST_NAME).read()  # type: ignore[union-attr]
+    longer = archive(
+        tmp_path / "d.tar.gz", [(backup.MANIFEST_NAME, signed), (backup.DB_NAME, payload)]
+    )
+    with pytest.raises(backup.BackupError, match="damaged"):
+        backup.restore_backup(longer, source, env_key=KEY)
+    assert written == []
+    backup.restore_backup(good, source, env_key=KEY)
+    assert len(written) == 1
+
+
+def test_backup_gate_frees_itself_when_stale_and_old_downloads_cant_free_new_ones() -> None:
+    import time
+
+    from act_ci.backup import BackupGate
+
+    gate = BackupGate(stale_seconds=0.05)
+    stuck = gate.try_start()
+    assert stuck and gate.busy
+    time.sleep(0.08)
+    assert not gate.busy  # the page's button works again when a new download would
+    current = gate.try_start()
+    assert current and current != stuck
+    gate.finish(stuck)  # the stuck download ends at last
+    assert gate.busy and gate.try_start() is None
+    gate.finish(current)
+    assert not gate.busy

@@ -670,7 +670,7 @@ Open **Backup** in the admin pages and select **Download backup**, or run `pytho
 
 - **The master key is not in the backup**, so a stolen backup doesn't reveal your secrets. Back it up separately: it's `master.key` in the data folder, or `ACT_CI_MASTER_KEY` if you set it. Without it, the saved credentials and secrets in a backup can't be used. The Backup page shows where it is.
 - Run artifacts and the dependency cache in the data folder aren't in the backup either. Schedules, rerun links and the other settings in the database are. After a restore, artifacts whose files aren't in the data folder are removed from the run pages.
-- To restore, stop Act-CI and run `python -m act_ci restore FILE` with the same data folder and the master key in place. It checks the file's signature (made with a key derived from the master key, so a backup changed after it was made is refused), the database and the key before changing anything, refuses a backup from a newer Act-CI, and keeps the old database as `act_ci.db.before-restore-<time>`.
+- To restore, stop Act-CI and run `python -m act_ci restore FILE` with the same data folder and the master key in place. It checks the file's signature (made with a key derived from the master key, so a backup changed after it was made is refused), the database and the key before changing anything, refuses a backup from a newer Act-CI, and keeps the old database as `act_ci.db.before-restore-<time>` (with its `-wal` and `-shm` files, which are moved aside even when the database file itself is missing). The signature is checked before the database is copied out of the file.
 
 See [backups and restore](docs/vps.md#3-backups-database-and-master-key) for the Docker Compose commands.
 
