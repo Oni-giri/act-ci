@@ -144,6 +144,7 @@ Workflows should never cache secrets. Repositories allowed to use Docker can sti
      - *HTTPS Read-Only Token / PAT* (for example, a fine-grained GitHub Personal Access Token with read-only `Contents` access).
      - *SSH Read-Only Deploy Key* (private key for a repository deploy key without write access).
    - **Default Runner Image:** Container image mapped to `ubuntu-latest` / `ubuntu-24.04` / `ubuntu-22.04` / `ubuntu-20.04` (defaults to `catthehacker/ubuntu:act-22.04`).
+   - **Build the runner image from the repository:** optional, off by default, see [Build the runner image from the repository](#build-the-runner-image-from-the-repository).
    - **Per-Run Timeout:** Maximum run wall-clock duration in seconds before overdue containers are terminated (`timed_out`).
    - **Workflow Secrets:** Optional `KEY=VALUE` lines passed to `act`.
    - **Max Active Runs** and **Queue Priority:** optional, see [Sharing the queue fairly](#sharing-the-queue-fairly).
@@ -519,6 +520,26 @@ curl -sS -X POST "$ACT_CI_URL/mcp" \
     }
   }'
 ```
+
+### Build the runner image from the repository
+
+This is **off by default**. Turn it on when editing the repository, with one of:
+
+- **On; if the build fails, use the default runner image:** the run goes on with the repository's **Default Runner Image**. The **Build runner image** step in the run's log shows as failed, with the reason and a `WARNING` line.
+- **On; if the build fails, fail the run:** the run stops before any job starts, with the reason in the log.
+
+Then add a Dockerfile at **`.act-ci/runner.Dockerfile`**. Before each run, Act-CI builds it on the run's slot Docker and uses the image instead of the default runner image, for the same `ubuntu-*` labels. Jobs with `container:` or other `runs-on` labels don't use it. A commit without the file uses the default runner image.
+
+- **Build context:** the `.act-ci` folder only. `COPY` can't reach other files in the repository. The folder can't hold symbolic links or special files, and is limited to 64 MB and 1000 files and folders.
+- **Rebuilds:** the image is tagged `act-ci-runner/<repository id>:<hash>`, where the hash covers every file in `.act-ci` (paths, contents and executable bits). Runs reuse the image until a file there changes. Changes elsewhere in the repository don't rebuild it. A base image tag that changes upstream doesn't either: pin versions, or change a file (even a comment) to rebuild.
+- **Builder:** Docker's classic builder, as the Act-CI image has no BuildKit client. `# syntax=` lines and BuildKit-only features such as `RUN --mount` don't work.
+- **Limits:** a build may take 30 minutes, and counts towards the run's timeout. With RAM and CPU budgets on (`docker-compose.multi.yml`), each build step gets the run's RAM (without swap) and CPUs.
+- **Security:** the build gets no secrets, clone credentials, build arguments, registry logins or host folders. Its steps use the sidecar's default network, so the [job firewall](#what-jobs-can-reach-on-the-network) and the run's allowed networks apply, as for jobs. Its output is in the run's log, with secrets masked.
+- **Fork pull requests:** runs of untrusted fork code never build. They use the repository's **Default Runner Image**, and the log says so, so a fork can't put an image under a tag that later trusted runs would use.
+- **Image cleanup:** the built image is kept while runs use it, like any other image, and deleted once no run has used it for `ACT_CI_PRUNE_UNTIL` (default 7 days), so images of old hashes go away. The next run after that builds it again. Each slot builds its own copy.
+- **Repositories allowed to use Docker** control the slot's Docker, so they could change the image under a tag. Act-CI remembers the image it built for each tag on each slot and builds again if the tag points to another image, but such repositories can still change base images and the build cache, so only turn Docker on for repositories you trust.
+
+See [Runner images with tools preinstalled](docs/runner-images.md) for an example Dockerfile.
 
 ---
 

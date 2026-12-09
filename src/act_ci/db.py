@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS repos (
     max_active_runs INTEGER,
     queue_priority INTEGER NOT NULL DEFAULT 0,
     cancel_outdated_branches INTEGER NOT NULL DEFAULT 0 CHECK (cancel_outdated_branches IN (0, 1)),
-    default_branch TEXT NOT NULL DEFAULT ''
+    default_branch TEXT NOT NULL DEFAULT '',
+    runner_build TEXT NOT NULL DEFAULT 'off' CHECK (runner_build IN ('off', 'fallback', 'fail'))
 );
 
 CREATE TABLE IF NOT EXISTS global_settings (
@@ -848,6 +849,31 @@ class Database:
                         self._move_step_logs_to_chunks(conn)
                         conn.execute(
                             "INSERT INTO schema_migrations (version, applied_at) VALUES (15, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
+                # Migration 22: build a repository's runner image from its Dockerfile (ACT-41)
+                cur22 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 22"
+                ).fetchone()
+                if not cur22:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        repo_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(repos)").fetchall()
+                        }
+                        if "runner_build" not in repo_cols:
+                            conn.execute(
+                                "ALTER TABLE repos ADD COLUMN runner_build TEXT NOT NULL "
+                                "DEFAULT 'off' CHECK (runner_build IN ('off', 'fallback', 'fail'))"
+                            )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (22, ?)",
                             (now,),
                         )
                         conn.execute("COMMIT;")
@@ -2783,6 +2809,15 @@ class Database:
             ),
         ).fetchone()
         return dict(row) if row else None
+
+    def set_repo_runner_build(self, repo_id: int, mode: str) -> bool:
+        """Off, or build the runner image and fall back or fail if the build fails (ACT-41)."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET runner_build = ?, updated_at = ? WHERE id = ?",
+                (mode, utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
 
     def set_repo_branch_rules(
         self, repo_id: int, *, cancel_outdated_branches: bool, default_branch: str
