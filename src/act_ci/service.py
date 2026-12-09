@@ -17,6 +17,7 @@ _UNSET: Any = object()
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci import github_store
 from act_ci.git_refs import unsafe_ref_reason
+from act_ci.failed_tests import RunFailuresResponse, build_run_failures
 from act_ci.job_network import parse_networks
 from act_ci.db import (
     LOG_CLEARED_PREFIX,
@@ -1977,6 +1978,39 @@ class CiService:
             failed_jobs=failed_jobs,
             **wait_fields,
         )
+
+    def get_run_failures(self, principal: Principal, run_id: str) -> RunFailuresResponse:
+        """A run's failed tests and failed-step excerpts. Same access rules as its logs."""
+        self._require_role(
+            principal,
+            ("admin", "operator", "viewer"),
+            action="runs.failures",
+            run_id=run_id,
+        )
+        row = self.db.get_run(run_id)
+        if not row:
+            self._audit(principal, "runs.failures", "not_found", run_id=run_id)
+            raise NotFoundError(f"Run '{run_id}' not found")
+        if row["is_private"] and principal.role == "viewer":
+            self._audit(
+                principal,
+                "runs.failures",
+                "denied:private_run",
+                repo_name=row["repo_name"],
+                run_id=row["id"],
+            )
+            raise ForbiddenError("Viewer tokens cannot read logs of private runs")
+
+        masker = self.build_masker_for_repo(self.db.get_repo_by_id(row["repo_id"]))
+        view = build_run_failures(row, self.db.list_run_steps(run_id), masker.mask)
+        self._audit(
+            principal,
+            "runs.failures",
+            "ok",
+            repo_name=row["repo_name"],
+            run_id=row["id"],
+        )
+        return view
 
     def cancel_run(self, principal: Principal, run_id: str) -> RunPublicView:
         self._require_role(

@@ -133,6 +133,19 @@
   </div>
   {% endif %}
 
+  {% if failures_text %}
+  <section class="om-card" id="run-failures-card">
+    <div class="om-card-h">
+      <h2 class="om-card-t">{% if failures.failed_tests %}Failed tests{% else %}Failure summary{% endif %}</h2>
+      {% if failures.formats %}<span class="om-mono" style="font-size:12px;color:var(--ink-subtle)">{{ failures.formats|join(', ') }}</span>{% endif %}
+    </div>
+    <div class="om-card-b">
+      <pre id="run-failures-pre" class="om-log-pre">{% for piece in failures_text|text_pieces %}{{ piece }}{% endfor %}</pre>
+      <p class="om-hint" style="margin:8px 0 0">Read from the step logs. Agents get the same summary with the MCP tool <span class="om-mono">get_run_failures</span>.</p>
+    </div>
+  </section>
+  {% endif %}
+
   {% if overlay_info.overlay or overlay_info.replacement_workflow %}
   <section class="om-card">
     <div class="om-card-h">

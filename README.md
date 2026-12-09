@@ -353,6 +353,10 @@ curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" \
 curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" \
   "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/logs"
 
+# Failed tests only: a small summary instead of the full logs
+curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" \
+  "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/failures"
+
 # Cancel a queued or running job
 curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
   "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/cancel"
@@ -382,6 +386,17 @@ The answer is short: `status`, `finished`, `conclusion` (the final status, once 
 - `wait_ended`: `finished`, `timeout`, or one of these, which return the current status without waiting: `too_many_waiters` (more than `ACT_CI_RUN_WAIT_MAX_WAITERS` calls, or 10 for one token, are waiting), `draining` (the run is queued and [drain mode](#drain-before-a-restart) is on, so it won't start yet), or `shutting_down`.
 
 Many MCP clients and HTTP proxies stop a request after 60 to 120 seconds, so keep `timeout_seconds` below your client's limit and call again if needed. Waiting callers use no thread and don't load the database; Act-CI wakes them when a run ends, and checks each run again every 5 seconds in case it ended some other way. Turning on drain mode releases callers waiting for queued runs, and stopping Act-CI releases all of them, at once.
+
+### Failed tests summary
+
+`GET /api/v1/runs/{run_id}/failures`, the MCP tool `get_run_failures` and the run page list a failed run's failing tests: job, step, test name, file and line when known, and a short error. Act-CI reads them from the step logs, so the test output has to be in the log:
+
+- `go test -json` lines (for example `go test -json ./...`), and plain `go test` output.
+- JUnit XML printed to the log (for example `cat junit.xml` in a step with `if: always()`).
+- Playwright's JSON report printed to the log (`npx playwright test --reporter=json`), and the failures Playwright's `list` and `line` reporters print.
+- pytest's short summary (`FAILED tests/test_a.py::test_x - ...`), Jest, Vitest and `cargo test` failure output.
+
+A failed step with no recognised tests gets the last 30 lines of its log instead. The summary lists at most 50 tests, with errors cut to 600 characters, and is worked out when you ask for it, so it doesn't slow runs down. It follows the same rules as the logs: viewers can't read it for private runs, and secrets are masked. XML with a DTD is ignored.
 
 ### Drain before a restart
 
@@ -498,6 +513,7 @@ Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer toke
 - `get_run_status` *(viewer, operator)*
 - `get_run_log` *(viewer: non-private runs only; operator: all runs)*
 - `wait_for_run` *(viewer, operator: waits until a run finishes, see [Wait for a run to finish](#wait-for-a-run-to-finish))*
+- `get_run_failures` *(viewer: non-private runs only; operator: all runs)*: a failed run's failing tests in one small answer; see [Failed tests summary](#failed-tests-summary)
 - `trigger_run` *(operator)*
 - `cancel_run` *(operator)*
 - `get_queue_status` *(viewer, operator)*
