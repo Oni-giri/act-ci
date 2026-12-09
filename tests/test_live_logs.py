@@ -382,8 +382,10 @@ def test_two_mib_limit_and_late_output(client: TestClient) -> None:
     run_id = _add_run(client.app)
     browser = Browser(client, run_id)
     block = (f"{SECRET} " + "y" * 1000 + "\n") * 1024
-    while len(_full_read(client.app, run_id)) < MAX_STEP_LOG_CHARS:
+    stored = 0
+    while stored < MAX_STEP_LOG_CHARS:
         _write(client.app, run_id, block)
+        stored += len(block)
         browser.poll_until_complete()
         assert browser.shows() == _full_read(client.app, run_id)
     assert browser.shows().endswith(STEP_LOG_TRUNCATION_MARKER)
