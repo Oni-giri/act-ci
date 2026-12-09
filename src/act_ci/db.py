@@ -2775,6 +2775,20 @@ class Database:
                 steps.append(step)
             return steps
 
+    def run_steps_fingerprint(self, run_id: str) -> tuple[int, int, int]:
+        """(steps, total log characters, last step row) of a run, without reading any log.
+        Changes when a step is added, its log grows, or its log is cleared."""
+        with self.connection(write=False) as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS n, COALESCE(SUM(log_chars), 0) AS chars,
+                       COALESCE(MAX(id), 0) AS last
+                FROM run_steps WHERE run_id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+        return int(row["n"]), int(row["chars"]), int(row["last"])
+
     def count_run_steps_by_status(self, run_ids: list[str]) -> dict[str, dict[str, int]]:
         """Return ``{run_id: {step_status: count}}`` without loading any log text."""
         counts: dict[str, dict[str, int]] = {run_id: {} for run_id in run_ids}

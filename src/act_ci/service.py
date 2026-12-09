@@ -22,11 +22,13 @@ from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Setting
 from act_ci import github_store, rerun_failed
 from act_ci.git_refs import unsafe_ref_reason
 from act_ci.failed_tests import RunFailuresResponse, build_run_failures
+from act_ci.failures_cache import RunFailuresCache
 from act_ci.job_network import parse_networks
 from act_ci.db import (
     LOG_CLEARED_PREFIX,
     VALID_CREDENTIAL_TYPES,
     VALID_ROLES,
+    TERMINAL_RUN_STATUSES,
     VALID_RUN_STATUSES,
     Database,
 )
@@ -2089,13 +2091,29 @@ class CiService:
             raise ForbiddenError("Viewer tokens cannot read logs of private runs")
 
         masker = self.build_masker_for_repo(self.db.get_repo_by_id(row["repo_id"]))
-        view = build_run_failures(
-            row,
-            self.db.list_run_steps(run_id),
-            masker.mask,
-            # Test reports the run kept as artifacts (ACT-36), read only if a step failed.
-            reports=iter_artifact_reports(self.artifact_store(), row["id"]),
-        )
+        # A finished run's summary is built once, then kept until its logs, artifacts or
+        # secrets change: building it reads every log, in the shared pool that reads logs.
+        cache_key = None
+        if row["status"] in TERMINAL_RUN_STATUSES:
+            cache_key = (
+                row["status"],
+                row.get("finished_at"),
+                self.db.run_steps_fingerprint(row["id"]),
+                self.artifact_store().files_fingerprint(row["id"]),
+                masker.fingerprint(),
+            )
+        cache = self.failures_cache()
+        view = cache.get(row["id"], cache_key) if cache_key is not None else None
+        if view is None:
+            view = build_run_failures(
+                row,
+                self.db.list_run_steps(run_id),
+                masker.mask,
+                # Test reports the run kept as artifacts (ACT-36), read only if a step failed.
+                reports=iter_artifact_reports(self.artifact_store(), row["id"]),
+            )
+            if cache_key is not None:
+                cache.put(row["id"], cache_key, view)
         self._audit(
             principal,
             "runs.failures",
@@ -2104,6 +2122,13 @@ class CiService:
             run_id=row["id"],
         )
         return view
+
+    def failures_cache(self) -> RunFailuresCache:
+        cache = getattr(self, "_failures_cache", None)
+        if cache is None:
+            cache = RunFailuresCache()
+            self._failures_cache = cache
+        return cache
 
     # ---- Kept run artifacts (ACT-36): the same access rules as the run's logs ----
 

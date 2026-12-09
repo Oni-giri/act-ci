@@ -9,12 +9,20 @@ of common test runners (go test, pytest, Playwright, Jest, Vitest, cargo test).
 
 Everything here reads untrusted input: sizes are limited, XML with a DTD is refused (so no entity
 expansion and no external entities), and the output has a cap on tests and on text length.
+
+The work is limited too, because a job controls its own log and reports, and summaries are built
+in the shared pool that reads logs: repeated tests are dropped before anything is worked out for
+them, names are built from parts already cut short, and a ``SummaryBudget`` (time, plus the
+characters searched for Go file names) stops one summary early. A summary cut short says so
+(``incomplete`` and ``truncated``).
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Protocol
 from xml.parsers import expat
@@ -42,6 +50,53 @@ MAX_TRACKED = 10_000  # distinct tests remembered while reading one source
 MAX_RAW_TEXT = 8 * 1024  # text kept per test before it's cleaned and shortened
 MAX_PLAYWRIGHT_NODES = 200_000
 MAX_PLAYWRIGHT_DEPTH = 64
+# Text is masked before it's cut, with this much more than is kept, so a secret that crosses
+# the cut is still masked whole.
+MASK_OVERLAP_CHARS = 8 * 1024
+# Work limits for one run's summary.
+SUMMARY_SECONDS = 3.0
+MAX_GO_FILE_SCAN_CHARS = 8 * 1024 * 1024  # characters searched for "file.go:line", all tests
+GO_FILE_LOOKBACK = 200  # longest path before ".go:"
+
+
+class _OutOfBudget(Exception):
+    pass
+
+
+class SummaryBudget:
+    """How much work one summary may do. Once spent, the summary stops and says it's incomplete."""
+
+    def __init__(
+        self,
+        seconds: float = SUMMARY_SECONDS,
+        *,
+        go_file_chars: int = MAX_GO_FILE_SCAN_CHARS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._clock = clock
+        self._deadline = clock() + seconds
+        self.go_file_chars = go_file_chars
+        self.exhausted = False
+        self._ticks = 0
+
+    def check(self) -> None:
+        """Raise _OutOfBudget when the time is up."""
+        if self.exhausted or self._clock() > self._deadline:
+            self.exhausted = True
+            raise _OutOfBudget()
+
+    def tick(self) -> None:
+        """A cheap check for tight loops: looks at the clock every 64 calls."""
+        self._ticks += 1
+        if self._ticks & 63 == 0 or self.exhausted:
+            self.check()
+
+    def spend_go_file_chars(self, chars: int) -> bool:
+        """False when no more text may be searched for Go file names."""
+        if self.go_file_chars <= 0:
+            return False
+        self.go_file_chars -= chars
+        return True
 
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]{0,512}(?:\x07|\x1b\\)|\x1b[@-_]")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -69,20 +124,25 @@ class TestSummary:
     failed: list[FailedTest] = field(default_factory=list)
     total_failed: int = 0
     formats: list[str] = field(default_factory=list)
+    incomplete: bool = False  # the work limit stopped reading early
 
     @property
     def truncated(self) -> bool:
-        return self.total_failed > len(self.failed)
+        return self.incomplete or self.total_failed > len(self.failed)
 
 
 class _Collector:
-    def __init__(self, max_tests: int, mask: Mask | None) -> None:
+    def __init__(
+        self, max_tests: int, mask: Mask | None, budget: SummaryBudget | None = None
+    ) -> None:
         self.max_tests = max(0, max_tests)
         self.mask = mask
+        self.budget = budget or SummaryBudget()
         self.summary = TestSummary()
         self._keys: set[tuple[str, str | None]] = set()
 
     def add(self, test: FailedTest) -> None:
+        self.budget.tick()
         # Compare full names: two long names can be the same once shortened.
         key = ((test.name or "")[:MAX_RAW_TEXT], (test.file or "")[:MAX_RAW_TEXT] or None)
         if key in self._keys:
@@ -114,9 +174,13 @@ def strip_ansi(text: str) -> str:
 def _clean(text: str | None, limit: int, mask: Mask | None, *, one_line: bool = False) -> str:
     if not text:
         return ""
-    text = str(text)[: max(limit * 4, MAX_RAW_TEXT)]
-    if mask is not None:  # before shortening, so a secret cut in half can't slip through
-        text = mask(text)
+    cut = max(limit * 4, MAX_RAW_TEXT)
+    text = str(text)
+    if mask is not None:
+        # Mask before cutting, with some text past the cut, so a secret that crosses the cut is
+        # masked whole and no part of it can show.
+        text = mask(text[: cut + MASK_OVERLAP_CHARS])
+    text = text[:cut]
     text = _CONTROL_RE.sub("", strip_ansi(text).replace("\r\n", "\n").replace("\r", "\n"))
     if one_line:
         text = " ".join(text.split())
@@ -134,9 +198,11 @@ def _dedent(lines: list[str]) -> list[str]:
 
 
 def _append_limited(parts: list[str], size: list[int], text: str) -> None:
-    if size[0] >= MAX_RAW_TEXT:
+    # Keeps MASK_OVERLAP_CHARS more than _clean shows, so it can mask before it cuts.
+    room = MAX_RAW_TEXT + MASK_OVERLAP_CHARS
+    if size[0] >= room:
         return
-    text = text[: MAX_RAW_TEXT - size[0]]
+    text = text[: room - size[0]]
     parts.append(text)
     size[0] += len(text)
 
@@ -152,11 +218,33 @@ def _go_name(pkg: str, test: str) -> str:
     return f"{pkg}.{test}" if pkg else test
 
 
-def _go_file(error: str) -> tuple[str | None, int | None]:
-    match = _GO_FILE_RE.search(error)
-    if not match:
+_GO_PATH_CHARS = frozenset("_.-/")
+_GO_LINE_RE = re.compile(r"\d{1,7}\b")
+
+
+def _is_go_path_char(ch: str) -> bool:
+    return ch.isalnum() or ch in _GO_PATH_CHARS
+
+
+def _go_file(error: str, budget: SummaryBudget | None = None) -> tuple[str | None, int | None]:
+    """The first ``path/to/file.go:123`` in ``error`` (as ``_GO_FILE_RE`` would find it).
+
+    Looks for ``.go:`` and reads the path backwards from there, so it stays linear even on
+    long runs of letters, where the regular expression backtracks at every position.
+    """
+    if not error or (budget is not None and not budget.spend_go_file_chars(len(error))):
         return None, None
-    return match.group(1), int(match.group(2))
+    pos = error.find(".go:")
+    while pos >= 0:
+        line = _GO_LINE_RE.match(error, pos + 4)
+        if line:
+            start = pos
+            while start > 0 and pos - start < GO_FILE_LOOKBACK and _is_go_path_char(error[start - 1]):
+                start -= 1
+            if start < pos:
+                return error[start : pos + 3], int(line.group(0))
+        pos = error.find(".go:", pos + 1)
+    return None, None
 
 
 def _drop_failed_parents(failed: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -207,6 +295,10 @@ def _parse_go_json(lines: Iterable[str], out: _Collector) -> bool:
                 failed.append((pkg, test))
             else:
                 failed_pkgs.append((pkg, str(event.get("FailedBuild") or "")))
+        out.budget.tick()
+    # The same failure reported again adds nothing: drop repeats before working on them.
+    failed = list(dict.fromkeys(failed))
+    failed_pkgs = list(dict.fromkeys(failed_pkgs))
 
     def output_of(key: tuple[str, str]) -> str:
         parts = outputs.get(key)
@@ -217,14 +309,14 @@ def _parse_go_json(lines: Iterable[str], out: _Collector) -> bool:
         error = "".join(
             ln for ln in output_of((pkg, test)).splitlines(keepends=True) if not _GO_MARKER_RE.match(ln)
         )
-        file, line_no = _go_file(error)
+        file, line_no = _go_file(error, out.budget)
         out.add(FailedTest(_go_name(pkg, test), file, line_no, error, "go-test-json"))
     for pkg, build in failed_pkgs:
         if pkg in pkgs_with_tests:
             continue
         error = output_of((build, "")) if build and build != pkg else ""
         error += output_of((pkg, ""))
-        file, line_no = _go_file(error)
+        file, line_no = _go_file(error, out.budget)
         out.add(FailedTest(pkg or "(go package)", file, line_no, error, "go-test-json"))
     return seen
 
@@ -268,6 +360,7 @@ def _parse_junit(data: bytes | str, out: _Collector) -> bool:
     state: dict[str, Any] = {"root": None, "case": None, "failure": None, "file": []}
 
     def start(name: str, attrs: dict[str, str]) -> None:
+        out.budget.tick()
         if state["root"] is None:
             if name not in ("testsuites", "testsuite"):
                 raise _NotJunit()
@@ -330,6 +423,10 @@ def _parse_junit(data: bytes | str, out: _Collector) -> bool:
         parser.Parse(data, True)
     except (_UnsafeXml, _NotJunit):
         return False
+    except _OutOfBudget:
+        for test in found:  # what was read before the limit still counts
+            out.add(test)
+        raise
     except (expat.ExpatError, ValueError, RecursionError):
         # A cut-off report (for example a truncated log) still lists the failures before the cut.
         if state["root"] is None:
@@ -344,37 +441,55 @@ def _parse_junit(data: bytes | str, out: _Collector) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _short(value: Any, limit: int = MAX_NAME_CHARS * 2) -> str:
+    """A title or name part, cut before it's used to build anything (``_clean`` masks and cuts
+    it again for display)."""
+    return value[:limit] if isinstance(value, str) else str(value or "")[:limit]
+
+
 def _parse_playwright(report: Any, out: _Collector) -> bool:
     if not isinstance(report, dict) or not isinstance(report.get("suites"), list):
         return False
     visited = 0
-    stack: list[tuple[Any, tuple[str, ...], int]] = [(s, (), 0) for s in reversed(report["suites"])]
+    # (suite, the titles above it joined and already cut short, depth)
+    stack: list[tuple[Any, str, int]] = [(s, "", 0) for s in reversed(report["suites"])]
     while stack and visited < MAX_PLAYWRIGHT_NODES:
-        suite, titles, depth = stack.pop()
+        suite, prefix, depth = stack.pop()
         visited += 1
+        out.budget.tick()
         if not isinstance(suite, dict):
             continue
         title = suite.get("title")
         # The top suite of each file is named after the file; it's in ``file`` already.
         if isinstance(title, str) and title and title != suite.get("file"):
-            titles = titles + (title,)
+            prefix = (f"{prefix} › {_short(title)}" if prefix else _short(title))[:MAX_RAW_TEXT]
+        suite_file = _short(suite.get("file"), MAX_FILE_CHARS * 2)
         for spec in suite.get("specs") or ():
             visited += 1
+            if visited >= MAX_PLAYWRIGHT_NODES:
+                break
             if not isinstance(spec, dict):
                 continue
+            spec_name: str | None = None  # built once, for the first failing test
             for test in spec.get("tests") or ():
                 visited += 1
+                if visited >= MAX_PLAYWRIGHT_NODES:
+                    break
+                out.budget.tick()
                 if not isinstance(test, dict) or test.get("status") != "unexpected":
                     continue
-                name = " › ".join(titles + (str(spec.get("title") or ""),))
+                if spec_name is None:
+                    spec_title = _short(spec.get("title"))
+                    spec_name = f"{prefix} › {spec_title}" if prefix else spec_title
+                name = spec_name
                 project = test.get("projectName")
                 if isinstance(project, str) and project:
-                    name = f"[{project}] {name}"
+                    name = f"[{_short(project)}] {name}"
                 line = spec.get("line")
                 out.add(
                     FailedTest(
                         name,
-                        str(spec.get("file") or suite.get("file") or "") or None,
+                        _short(spec.get("file"), MAX_FILE_CHARS * 2) or suite_file or None,
                         line if isinstance(line, int) else None,
                         _playwright_error(test.get("results")),
                         "playwright-json",
@@ -382,8 +497,9 @@ def _parse_playwright(report: Any, out: _Collector) -> bool:
                 )
         children = suite.get("suites")
         if isinstance(children, list) and depth < MAX_PLAYWRIGHT_DEPTH:
-            stack.extend((child, titles, depth + 1) for child in reversed(children))
-    for err in report.get("errors") or ():
+            stack.extend((child, prefix, depth + 1) for child in reversed(children))
+    errors = report.get("errors")
+    for err in itertools.islice(errors if isinstance(errors, list) else (), MAX_TRACKED):
         if isinstance(err, dict):
             out.add(FailedTest("(Playwright error)", None, None, str(err.get("message") or ""), "playwright-json"))
     return True
@@ -419,16 +535,28 @@ def summarize_report(
     *,
     mask: Mask | None = None,
     max_tests: int = MAX_TESTS,
+    budget: SummaryBudget | None = None,
 ) -> TestSummary | None:
     """Summarize one test report file: JUnit XML, Playwright JSON or ``go test -json`` output.
 
     Returns None when the file isn't a report this module reads, is larger than
     ``MAX_REPORT_BYTES``, or is unsafe (XML with a DTD). Pass ``mask`` (the run's secret masker)
-    so secrets are masked before text is shortened.
+    so secrets are masked before text is shortened. When ``budget`` runs out, returns what was
+    found so far, marked ``incomplete``.
     """
     if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_REPORT_BYTES:
         return None
-    out = _Collector(max_tests, mask)
+    out = _Collector(max_tests, mask, budget)
+    try:
+        return _summarize_report(file_name, data, out)
+    except _OutOfBudget:
+        out.summary.incomplete = True
+        return out.summary
+
+
+def _summarize_report(file_name: str, data: bytes, out: _Collector) -> TestSummary | None:
+    mask = out.mask
+    out.budget.check()
     head = bytes(data[:4096]).lstrip(b"\xef\xbb\xbf \t\r\n")
     lower_name = (file_name or "").lower()
     is_xml = head.startswith(b"<") or lower_name.endswith(".xml")
@@ -473,6 +601,7 @@ def _embedded_junit(text: str, out: _Collector) -> bool:
         end = text.find(closing, start)
         end = len(text) if end < 0 else end + len(closing)
         end = min(end, start + MAX_REPORT_BYTES)
+        out.budget.check()
         if _parse_junit(text[start:end], out):
             found = True
         pos = max(end, match.end())
@@ -485,6 +614,7 @@ def _embedded_playwright(text: str, out: _Collector) -> bool:
     for count, match in enumerate(_PLAYWRIGHT_START_RE.finditer(text)):
         if count >= MAX_EMBEDDED_REPORTS:
             break
+        out.budget.check()
         start = text.index("{", match.start())
         try:
             report, _ = decoder.raw_decode(text[start : start + MAX_REPORT_BYTES])
@@ -511,6 +641,7 @@ _GO_PKG_RE = re.compile(r"^(?:FAIL|ok)\s+(\S+)\s")
 
 def _text_go(lines: list[str], out: _Collector) -> None:
     pending: list[tuple[str, str]] = []  # (test, error) not yet given a package
+    pending_names: set[str] = set()
     run_output: dict[str, tuple[list[str], list[int]]] = {}
     current: str | None = None
     results: list[tuple[str, str, str]] = []
@@ -520,22 +651,27 @@ def _text_go(lines: list[str], out: _Collector) -> None:
         keep = set(names)
         results.extend((pkg, t, e) for t, e in pending if (pkg, t) in keep)
         pending.clear()
+        pending_names.clear()
 
     for i, line in enumerate(lines):
+        out.budget.tick()
         match = _GO_FAIL_RE.match(line)
         if match:
+            name = match.group(2)
+            current = None
+            # A test reported again adds nothing: skip it before collecting its output.
+            if name in pending_names or len(pending) >= MAX_TRACKED:
+                continue
             indent = len(match.group(1))
             body: list[str] = []
             for nxt in lines[i + 1 : i + 60]:
                 if not nxt.strip() or _indent(nxt) <= indent or nxt.lstrip().startswith("--- "):
                     break
                 body.append(nxt)
-            name = match.group(2)
             if not body and name in run_output:
                 body = ["".join(run_output[name][0])]
-            if len(pending) < MAX_TRACKED:
-                pending.append((name, "\n".join(body)))
-            current = None
+            pending.append((name, "\n".join(body)))
+            pending_names.add(name)
             continue
         match = _GO_RUN_RE.match(line)
         if match:
@@ -550,8 +686,12 @@ def _text_go(lines: list[str], out: _Collector) -> None:
             parts = run_output.setdefault(current, ([], [0]))
             _append_limited(parts[0], parts[1], line + "\n")
     flush("")
+    seen: set[tuple[str, str]] = set()
     for pkg, test, error in results:
-        file, line_no = _go_file(error)
+        if (pkg, test) in seen:
+            continue
+        seen.add((pkg, test))
+        file, line_no = _go_file(error, out.budget)
         out.add(FailedTest(_go_name(pkg, test), file, line_no, error, "go-test"))
 
 
@@ -559,6 +699,7 @@ def _text_pytest(lines: list[str], out: _Collector) -> None:
     # No regular expressions on whole lines here or below where a line can be long: string
     # methods stay linear on hostile output.
     for line in lines:
+        out.budget.tick()
         if line.startswith("FAILED "):
             rest = line[7:]
         elif line.startswith("ERROR "):
@@ -591,6 +732,7 @@ def _text_playwright(lines: list[str], out: _Collector) -> None:
     has_summary = False
     section: str | None = None
     for i, line in enumerate(lines):
+        out.budget.tick()
         if "›" not in line and not _PW_SUMMARY_RE.match(line):
             section = None if not line.strip() else section
             continue
@@ -608,6 +750,7 @@ def _text_playwright(lines: list[str], out: _Collector) -> None:
         if item and section == "failed" and len(failed_keys) < MAX_TRACKED:
             failed_keys.add((item.group("project"), item.group("file"), _pw_title(item)))
     for n, (i, header) in enumerate(headers):
+        out.budget.tick()
         key = (header.group("project"), header.group("file"), _pw_title(header))
         if has_summary and key not in failed_keys:
             continue  # flaky: passed on retry
@@ -642,6 +785,7 @@ def _line_in(error: str, file: str | None) -> int | None:
 def _text_jest(lines: list[str], out: _Collector) -> None:
     file: str | None = None
     for i, line in enumerate(lines):
+        out.budget.tick()
         if "FAIL" not in line and "●" not in line:
             continue
         match = _VITEST_RE.match(line)
@@ -677,6 +821,7 @@ _CARGO_PANIC_RE = re.compile(r"panicked at ([^\s:]{1,300}):(\d{1,7}):\d{1,7}")
 
 def _text_cargo(lines: list[str], out: _Collector) -> None:
     for i, line in enumerate(lines):
+        out.budget.tick()
         if not line.startswith("---- "):
             continue
         match = _CARGO_RE.match(line)
@@ -701,14 +846,28 @@ def _text_cargo(lines: list[str], out: _Collector) -> None:
 
 
 def summarize_log(
-    text: str, *, mask: Mask | None = None, max_tests: int = MAX_TESTS
+    text: str,
+    *,
+    mask: Mask | None = None,
+    max_tests: int = MAX_TESTS,
+    budget: SummaryBudget | None = None,
 ) -> TestSummary:
     """Find failed tests in one step's log text.
 
     Reports printed to the log (``go test -json`` lines, JUnit XML, Playwright JSON) come first;
-    test runner output is read only when the log has no such report.
+    test runner output is read only when the log has no such report. When ``budget`` runs out,
+    returns what was found so far, marked ``incomplete``.
     """
-    out = _Collector(max_tests, mask)
+    out = _Collector(max_tests, mask, budget)
+    try:
+        _summarize_log(text, out)
+    except _OutOfBudget:
+        out.summary.incomplete = True
+    return out.summary
+
+
+def _summarize_log(text: str, out: _Collector) -> None:
+    out.budget.check()
     text = strip_ansi(text[:MAX_STEP_SCAN_CHARS])
     lines = text.splitlines()
     structured = False
@@ -730,7 +889,6 @@ def summarize_log(
             _text_jest(short, out)
         if "---- " in text:
             _text_cargo(short, out)
-    return out.summary
 
 
 def failure_excerpt(
@@ -794,6 +952,9 @@ class RunFailuresResponse(BaseModel):
     truncated: bool
     formats: list[str]
     failed_steps: list[FailedStepView]
+    # True when the summary stopped early because reading the logs and reports took too long:
+    # more failed tests may exist than it counts.
+    incomplete: bool = False
 
 
 def _is_job_summary_step(step: dict[str, Any]) -> bool:
@@ -806,12 +967,17 @@ def build_run_failures(
     mask: Mask,
     *,
     reports: Iterable[ReportFile] | None = None,
+    budget: SummaryBudget | None = None,
 ) -> RunFailuresResponse:
     """Summarize a run's failed tests from its step logs (``Database.list_run_steps`` rows).
 
     ``reports`` are test report files kept from the run's artifacts. They're read only when a
-    step failed, after the logs, and a report that can't be read is skipped.
+    step failed, after the logs, and a report that can't be read is skipped. The whole summary
+    stays within ``budget`` (by default ``SUMMARY_SECONDS``); if it runs out, the result has
+    what was found so far and says it's ``incomplete``.
     """
+    budget = budget or SummaryBudget()
+    incomplete = False
     failed_steps = [s for s in steps if s.get("status") == "failed"]
     tests: list[FailedTestView] = []
     total = 0
@@ -826,17 +992,21 @@ def build_run_failures(
         return masked[id(step)]
 
     if failed_steps:
-        budget = MAX_RUN_SCAN_CHARS
+        chars_left = MAX_RUN_SCAN_CHARS
         # Failed steps first; a later step may print a report, e.g. with ``if: failure()``.
         ordered = failed_steps + [s for s in steps if s.get("status") != "failed"]
         seen: set[tuple[str, str, str | None]] = set()
         for step in ordered:
-            if not step.get("log_text") or budget <= 0:
+            if not step.get("log_text") or chars_left <= 0:
                 continue
+            if budget.exhausted:
+                incomplete = True
+                break
             # Mask the whole log before cutting it, so no secret is cut in half.
-            log = masked_log(step)[: min(budget, MAX_STEP_SCAN_CHARS)]
-            budget -= len(log)
-            summary = summarize_log(log, mask=mask, max_tests=MAX_TESTS)
+            log = masked_log(step)[: min(chars_left, MAX_STEP_SCAN_CHARS)]
+            chars_left -= len(log)
+            summary = summarize_log(log, mask=mask, max_tests=MAX_TESTS, budget=budget)
+            incomplete = incomplete or summary.incomplete
             job = mask(step.get("job_name") or "")
             step_name = mask(step.get("step_name") or "")
             found = 0
@@ -868,8 +1038,12 @@ def build_run_failures(
                 if fmt not in formats:
                     formats.append(fmt)
 
-        if reports is not None:
-            total += _add_report_tests(reports, mask, tests, formats)
+        if reports is not None and not budget.exhausted:
+            added, reports_incomplete = _add_report_tests(reports, mask, tests, formats, budget)
+            total += added
+            incomplete = incomplete or reports_incomplete
+        elif reports is not None:
+            incomplete = True
 
     jobs_with_failed_steps = {
         s.get("job_id") for s in failed_steps if not _is_job_summary_step(s)
@@ -906,9 +1080,10 @@ def build_run_failures(
         private=bool(run.get("is_private")),
         failed_tests=tests,
         failed_tests_total=total,
-        truncated=total > len(tests),
+        truncated=incomplete or total > len(tests),
         formats=formats,
         failed_steps=step_views,
+        incomplete=incomplete,
     )
 
 
@@ -917,8 +1092,10 @@ def _add_report_tests(
     mask: Mask,
     tests: list[FailedTestView],
     formats: list[str],
-) -> int:
-    """Add the failed tests of kept report files. Returns how many new failed tests they had.
+    budget: SummaryBudget,
+) -> tuple[int, bool]:
+    """Add the failed tests of kept report files. Returns how many new failed tests they had,
+    and whether the budget ran out first.
 
     A test already found in a log (same name and file) isn't counted again. Never raises
     because of a report: a bad one is skipped.
@@ -927,6 +1104,8 @@ def _add_report_tests(
     added = 0
     iterator = iter(reports)
     while True:
+        if budget.exhausted:
+            return added, True
         try:
             report = next(iterator)
         except StopIteration:
@@ -934,7 +1113,9 @@ def _add_report_tests(
         except Exception:  # noqa: BLE001 - reading artifacts must never break the summary
             break
         try:
-            summary = summarize_report(report.file_name, report.data, mask=mask, max_tests=MAX_TESTS)
+            summary = summarize_report(
+                report.file_name, report.data, mask=mask, max_tests=MAX_TESTS, budget=budget
+            )
         except Exception:  # noqa: BLE001 - same: a report we can't read is skipped
             continue
         if summary is None:
@@ -967,7 +1148,9 @@ def _add_report_tests(
             for fmt in summary.formats:
                 if fmt not in formats:
                     formats.append(fmt)
-    return added
+        if summary.incomplete:
+            return added, True
+    return added, False
 
 
 def failures_text(view: RunFailuresResponse) -> str:
@@ -976,7 +1159,7 @@ def failures_text(view: RunFailuresResponse) -> str:
     if view.failed_tests:
         shown = len(view.failed_tests)
         count = f"{view.failed_tests_total} failed test{'s' if view.failed_tests_total != 1 else ''}"
-        out.append(count + (f" (first {shown} shown)" if view.truncated else ""))
+        out.append(count + (f" (first {shown} shown)" if view.failed_tests_total > shown else ""))
         for test in view.failed_tests:
             where = ""
             if test.file:
@@ -986,6 +1169,12 @@ def failures_text(view: RunFailuresResponse) -> str:
             out.append(f"{origin}: {test.name}{where}")
             for line in test.error.splitlines():
                 out.append(f"    {line}")
+    if view.incomplete:
+        out.append("")
+        out.append(
+            "The summary stopped early because reading the logs and reports took too long, so "
+            "there may be more failed tests. The full logs are below."
+        )
     for step in view.failed_steps:
         if step.excerpt is None:
             continue

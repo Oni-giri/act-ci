@@ -256,6 +256,16 @@ class ArtifactStore:
             ).fetchall()
         return [_kept(r) for r in rows]
 
+    def files_fingerprint(self, run_id: str) -> tuple[int, int, int]:
+        """(files, total bytes, last row) of a run's kept files, for cache keys."""
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(size_bytes), 0) AS b, "
+                "COALESCE(MAX(id), 0) AS last FROM run_artifacts WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+        return int(row["n"]), int(row["b"]), int(row["last"])
+
     def run_summary(self, run_id: str) -> dict[str, Any] | None:
         with self.db.connection() as conn:
             row = conn.execute(

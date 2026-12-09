@@ -323,6 +323,13 @@ class SecretMasker:
             out.append(b64)
         return out
 
+    def fingerprint(self) -> str:
+        """Changes when the masked values change, without revealing them (for cache keys)."""
+        digest = hashlib.sha256()
+        for needle in self._needles:
+            digest.update(len(needle).to_bytes(8, "big") + needle.encode("utf-8", "replace"))
+        return digest.hexdigest()
+
     def mask(self, text: str | None) -> str:
         if not text:
             return ""
