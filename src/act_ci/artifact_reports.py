@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import zipfile
+import zlib
 from dataclasses import dataclass
 from typing import IO, Iterator
 
@@ -266,7 +267,7 @@ def _zip_reports(
                     with archive.open(info) as member:
                         data = _read_limited(member, limit, budget)
                 except (zipfile.BadZipFile, OSError, ValueError, EOFError, RuntimeError,
-                        NotImplementedError, zipfile.LargeZipFile):
+                        NotImplementedError, zipfile.LargeZipFile, zlib.error):
                     continue  # damaged, encrypted or an unsupported compression
                 if data is None:
                     continue
