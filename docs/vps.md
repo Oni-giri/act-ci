@@ -28,11 +28,23 @@ ACT_CI_LISTEN_PORT=8755
 # Required whenever ACT_CI_LISTEN_HOST is not loopback, and recommended even behind a proxy.
 ACT_CI_ADMIN_PASSWORD=replace-with-a-long-random-password
 
+# Docker inside workflow jobs is off. Turning it on lets jobs of the repositories you
+# allow it for control the privileged Docker sidecar, which probably means root on
+# this server, including the master key, the database and every secret. Set it to 1
+# only if a repository you fully trust needs Docker in its jobs.
+ACT_CI_ALLOW_DIND_JOBS=0
+
 # Optional: pin a specific release digest (defaults to the version in docker-compose.vps.yml)
 # ACT_CI_IMAGE=ghcr.io/oni-giri/act-ci:0.2.1@sha256:dd94abe288c193c776bd80af19c06f4feb2a8085e47f298a52ce380b95cb1a37
+
+# Optional: the dependency cache (see the README). Needs an image newer than 0.2.1.
+# ACT_CI_CACHE_MAX_MB=5120
+# COMPOSE_PROFILES=cache
 EOF
 chmod 600 .env
 ```
+
+`ACT_CI_ALLOW_DIND_JOBS` defaults to `0` in `docker-compose.vps.yml` and `docker-compose.multi.yml`. Versions up to 0.2.1 set it to `1`, so check this when you update. If a repository needs Docker in its jobs, set `ACT_CI_ALLOW_DIND_JOBS=1` in `.env`, then turn on **Allow Docker inside workflow jobs** for that repository only. Every other repository keeps it off.
 
 Start the stack:
 
@@ -54,7 +66,7 @@ tailscale serve --bg http://127.0.0.1:8755
 tailscale serve status
 ```
 
-Your browser UI, `/api/v1/*`, and `/mcp` are now reachable at `https://<your-host>.<your-tailnet>.ts.net` only to devices on your tailnet. **Keep `ACT_CI_ADMIN_PASSWORD` set.** Jobs on the server may be able to reach this address too, and without a password Act-CI refuses to open the admin pages through a proxy. With it, browser UI routes require sign-in, while `/api/*` and `/mcp` continue using bearer tokens.
+Your browser UI, `/api/v1/*`, and `/mcp` are now reachable at `https://<your-host>.<your-tailnet>.ts.net` only to devices on your tailnet. **Keep `ACT_CI_ADMIN_PASSWORD` set.** Jobs are blocked from the tailnet by default (see [What jobs can reach on the network](../README.md#what-jobs-can-reach-on-the-network)), but a repository you allow it for, or one allowed to use Docker inside jobs, may reach this address too, and without a password Act-CI refuses to open the admin pages through a proxy. With it, browser UI routes require sign-in, while `/api/*` and `/mcp` continue using bearer tokens.
 
 ### Option B: Caddy (HTTPS reverse proxy)
 
@@ -133,6 +145,7 @@ Store `BACKUP_DIR` off the VPS in encrypted storage. You do **not** need to back
      ```
    - Wait until the list is empty (`[]`).
 2. **Take a backup** of `/data/act_ci.db` and `/data/master.key` (see Section 3) before upgrading — schema migrations run automatically on startup.
+   - **From 0.2.1 or older:** the first start moves all step logs into a new format. It needs free disk space about the size of all saved logs, and afterwards 0.2.1 shows empty logs for every run. To go back, restore this backup (Section 5) rather than starting 0.2.1 on the upgraded database.
 3. **Update `ACT_CI_IMAGE`** in `.env` (or pull an updated `docker-compose.vps.yml`) to the new release digest from [GitHub Releases](https://github.com/Oni-giri/act-ci/releases).
 4. **Pull and restart only `web`** (unless the DinD sidecar image changed):
    ```bash
@@ -166,3 +179,20 @@ If an update misbehaves:
    docker compose -p act-ci -f docker-compose.vps.yml up -d web
    curl -fsS http://127.0.0.1:8755/healthz
    ```
+
+---
+
+## 6. Running a run's jobs in parallel
+
+By default, `act` runs a run's jobs one after another (`ACT_CI_CONCURRENT_JOBS=1`). On a server with idle cores, a higher value can make runs faster, but each job that runs at the same time needs its own RAM, so measure first:
+
+1. Note the duration and peak RAM of a few runs on their run pages. Without `ACT_CI_RAM_BUDGET_MB` and `ACT_CI_CPU_BUDGET`, peaks are sampled and can miss short spikes, so also watch `free -m` on the server during a run.
+2. Only raise the value if about twice the heaviest job's RAM still fits, with room to spare, in the server's RAM (or in the run's RAM limit when you set a budget).
+3. Add it to `.env`, then restart `web` (check for active runs first, see [Updates](#4-updates)):
+   ```bash
+   echo 'ACT_CI_CONCURRENT_JOBS=2' >> .env
+   docker compose -p act-ci -f docker-compose.vps.yml up -d web
+   ```
+4. Run the same workflow again and compare the duration and peak RAM. Keep the new value only if runs are faster and none ran out of memory; otherwise remove the line and restart `web` again.
+
+See [Running a run's jobs in parallel](../README.md#running-a-runs-jobs-in-parallel) in the README for details.

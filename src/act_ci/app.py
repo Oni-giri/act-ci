@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
+import signal
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -19,13 +23,59 @@ from act_ci.config import (
     validate_scheduler_settings,
 )
 from act_ci.db import Database
+from act_ci.github_integration import GitHubIntegration
+from act_ci.github_routes import github_admin_router, github_webhook_router
 from act_ci.log_reads import LogReadPool
 from act_ci.mcp_server import mcp_router
-from act_ci.models import ApiError
+from act_ci.models import ApiError, Principal
+from act_ci.queue_policy import QueueControl
 from act_ci.runner import RunnerWorker
 from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
 from act_ci.ui_routes import AdminLoginRedirect, ui_router
+
+
+logger = logging.getLogger(__name__)
+
+DRAIN_SIGNAL_PRINCIPAL = Principal(
+    role="admin", token_id=None, token_name="signal", source="admin"
+)
+
+
+def _drain_from_signal(service: CiService, draining: bool) -> None:
+    status = service.set_drain_mode(DRAIN_SIGNAL_PRINCIPAL, draining)
+    logger.warning(
+        "Drain mode %s by signal (%d active runs, %d queued)",
+        "on" if draining else "off",
+        status.active_runs,
+        status.queued_runs,
+    )
+
+
+def install_drain_signal_handlers(service: CiService) -> list[signal.Signals]:
+    """SIGUSR1 turns drain mode on and SIGUSR2 turns it off (for example `docker compose kill -s SIGUSR1`)."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return []
+    installed: list[signal.Signals] = []
+    for sig, draining in ((signal.SIGUSR1, True), (signal.SIGUSR2, False)):
+        try:
+            loop.add_signal_handler(sig, _drain_from_signal, service, draining)
+        except (NotImplementedError, RuntimeError, ValueError):
+            # Not the main thread (for example in tests), or not supported here.
+            continue
+        installed.append(sig)
+    return installed
+
+
+def remove_drain_signal_handlers(installed: list[signal.Signals]) -> None:
+    if not installed:
+        return
+    loop = asyncio.get_running_loop()
+    for sig in installed:
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+            loop.remove_signal_handler(sig)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -47,6 +97,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     login_limiter = LoginRateLimiter()
     worker = RunnerWorker(db=db, secret_box=secret_box, settings=cfg)
+    queue_control = QueueControl()
+    worker.queue_control = queue_control
     service = CiService(
         db=db,
         secret_box=secret_box,
@@ -56,16 +108,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         on_run_cancelled_immediately=worker.schedule_callback,
         get_healthy_slots=worker.healthy_slot_ids,
         get_live_available_ram_mb=worker.get_live_available_ram_mb,
+        queue_control=queue_control,
+        get_busy_slot_count=worker.busy_slot_count,
     )
+
+    github = GitHubIntegration(db=db, secret_box=secret_box, settings=cfg, service=service)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if cfg.enable_worker:
             await worker.start()
+            await github.start()
+        drain_signals = install_drain_signal_handlers(service) if cfg.enable_worker else []
         try:
             yield
         finally:
+            remove_drain_signal_handlers(drain_signals)
             if cfg.enable_worker:
+                await github.stop()
                 await worker.stop()
 
     app = FastAPI(
@@ -86,6 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.worker = worker
     app.state.service = service
     app.state.log_reads = LogReadPool()
+    app.state.github = github
 
     @app.exception_handler(AdminLoginRedirect)
     async def handle_admin_login_redirect(
@@ -141,6 +202,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(api_router)
+    app.include_router(github_webhook_router)
     app.include_router(mcp_router)
     app.include_router(ui_router)
+    app.include_router(github_admin_router)
     return app

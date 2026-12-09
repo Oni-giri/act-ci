@@ -169,6 +169,32 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "GET /api/v1/repos/{repo}/limits",
+        "method": "GET",
+        "route_template": "/api/v1/repos/{repo}/limits",
+        "path": lambda w: "/api/v1/repos/demo-repo/limits",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 200,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "PUT /api/v1/repos/{repo}/limits",
+        "method": "PUT",
+        "route_template": "/api/v1/repos/{repo}/limits",
+        "path": lambda w: "/api/v1/repos/demo-repo/limits",
+        "json": lambda w: {"workflow": ".github/workflows/ci.yml", "ram_mb": 2048},
+        "expected": {
+            "operator": 200,
+            "viewer": 403,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
         "id": "POST /api/v1/runs",
         "method": "POST",
         "route_template": "/api/v1/runs",
@@ -259,6 +285,49 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
             "revoked_token": 401,
         },
     },
+    {
+        "id": "GET /api/v1/queue",
+        "method": "GET",
+        "route_template": "/api/v1/queue",
+        "path": lambda w: "/api/v1/queue",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 200,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "POST /api/v1/queue/drain",
+        "method": "POST",
+        "route_template": "/api/v1/queue/drain",
+        "path": lambda w: "/api/v1/queue/drain",
+        "json": {"draining": True},
+        "expected": {
+            "operator": 200,
+            "viewer": 403,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        # The GitHub webhook ignores bearer tokens. It's off by default, so it answers 404 to
+        # everyone until an admin turns it on. It isn't audited while off, so requests from
+        # anyone can't fill the audit log (ACT-4).
+        "id": "POST /api/v1/github/webhook (off by default)",
+        "audited": False,
+        "method": "POST",
+        "route_template": "/api/v1/github/webhook",
+        "path": lambda w: "/api/v1/github/webhook",
+        "json": lambda w: {"zen": "hello"},
+        "expected": {
+            "operator": 404,
+            "viewer": 404,
+            "no_token": 404,
+            "revoked_token": 404,
+        },
+    },
 ]
 
 # Every MCP tool in MCP_TOOLS_SPEC must have an explicit entry here!
@@ -282,6 +351,28 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
             "git_url": "https://github.com/example/mcp-registered.git",
             "credential_type": "global",
         },
+        "expected": {
+            "operator": "ok",
+            "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:get_resource_limits",
+        "tool": "get_resource_limits",
+        "args": lambda w: {"repo": "demo-repo"},
+        "expected": {
+            "operator": "ok",
+            "viewer": "ok",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:set_resource_limits",
+        "tool": "set_resource_limits",
+        "args": lambda w: {"repo": "demo-repo", "ram_mb": 2048, "cpus": None},
         "expected": {
             "operator": "ok",
             "viewer": "denied",
@@ -359,6 +450,28 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
         "id": "mcp:cancel_run",
         "tool": "cancel_run",
         "args": lambda w: {"run_id": w["cancel_run_id"]},
+        "expected": {
+            "operator": "ok",
+            "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:get_queue_status",
+        "tool": "get_queue_status",
+        "args": lambda w: {},
+        "expected": {
+            "operator": "ok",
+            "viewer": "ok",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:set_drain_mode",
+        "tool": "set_drain_mode",
+        "args": lambda w: {"draining": True},
         "expected": {
             "operator": "ok",
             "viewer": "denied",
@@ -453,7 +566,7 @@ def test_api_permission_matrix(
 
     # Every single API call (including reads, 401s, and 403s) MUST produce an audit row!
     audit_after = app_instance.state.db.count_audit_logs()
-    assert audit_after == audit_before + 1
+    assert audit_after == audit_before + (1 if case.get("audited", True) else 0)
 
 
 @pytest.mark.parametrize(
@@ -523,14 +636,18 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
     assert set(op_tools) == {
         "list_repos",
         "register_repo",
+        "get_resource_limits",
+        "set_resource_limits",
         "list_recent_runs",
         "get_run_status",
         "get_run_log",
         "trigger_run",
         "cancel_run",
+        "get_queue_status",
+        "set_drain_mode",
     }
 
-    # Viewer sees only the 4 read tools (trigger_run and cancel_run filtered out)
+    # Viewer sees only the read tools (trigger_run, cancel_run and set_drain_mode filtered out)
     vw_resp = client.post(
         "/mcp",
         json={"jsonrpc": "2.0", "id": 11, "method": "tools/list"},
@@ -540,9 +657,11 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
     vw_tools = [t["name"] for t in vw_resp.json()["result"]["tools"]]
     assert set(vw_tools) == {
         "list_repos",
+        "get_resource_limits",
         "list_recent_runs",
         "get_run_status",
         "get_run_log",
+        "get_queue_status",
     }
 
     # GET /mcp without token -> 401; with token -> 405

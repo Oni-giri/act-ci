@@ -72,7 +72,8 @@ class TriggerRunRequest(BaseModel):
         description=(
             "When true (requires group), cancels older queued or running runs in the same "
             "repository and group. Do not use for deployments: cancelling does not undo work "
-            "already performed."
+            "already performed. Send false to turn off the repository's 'cancel outdated "
+            "branch runs' setting for this run."
         ),
     )
     ram_mb: int | None = Field(
@@ -87,6 +88,21 @@ class TriggerRunRequest(BaseModel):
         le=256,
         allow_inf_nan=False,
         description="Optional CPU core limit for this run (up to the server's CPU budget).",
+    )
+    job: str | None = Field(
+        default=None,
+        max_length=100,
+        description=(
+            "Optional job ID to run instead of the whole workflow (act -j). Jobs it needs "
+            "also run. The run is marked partial, so its result is not a full pass."
+        ),
+    )
+    reuse: bool = Field(
+        default=True,
+        description=(
+            "Only matters if the repository reuses recent passing results (off by default). "
+            "Set to false to always run, for example for anything that deploys."
+        ),
     )
 
 
@@ -124,8 +140,36 @@ class RepoPublicView(BaseModel):
     allow_dind: bool = False
     default_ram_mb: int | None = None
     default_cpus: float | None = Field(default=None, allow_inf_nan=False)
+    reuse_max_age_hours: int = 0
+    max_active_runs: int | None = Field(
+        default=None, description="Most runs of this repository that run at once (null: no limit)."
+    )
+    queue_priority: int = Field(
+        default=0, description="Added to the token's priority; each point is 10 minutes of waiting."
+    )
+    cancel_outdated_branches: bool = Field(
+        default=False,
+        description=(
+            "A newer run on a branch replaces older queued or running runs of the same "
+            "workflow on that branch, and identical queued runs are merged. Never for HEAD, "
+            "main, master, default_branch, tags or commit SHAs."
+        ),
+    )
+    default_branch: str | None = Field(
+        default=None, description="Default branch protected from cancelling (main and master always are)."
+    )
     created_at: str
     updated_at: str
+
+
+class ContainerPeakView(BaseModel):
+    name: str
+    image: str = ""
+    peak_ram_bytes: int = Field(
+        default=0,
+        description="Highest sampled RAM in use (Docker's figure, without inactive page cache).",
+    )
+    peak_cpu_percent: float = Field(default=0.0, allow_inf_nan=False)
 
 
 class RunResourceMetricsView(BaseModel):
@@ -143,6 +187,18 @@ class RunResourceMetricsView(BaseModel):
     requested_cpus: float | None = Field(default=None, allow_inf_nan=False)
     ram_limit_source: str | None = None
     cpu_limit_source: str | None = None
+    sampled_peak_ram_bytes: int | None = Field(
+        default=None,
+        description=(
+            "Highest sampled RAM in use across all containers, without inactive page cache. "
+            "peak_ram_bytes is the cgroup peak when measurement_source is cgroup_v2, "
+            "which also counts page cache."
+        ),
+    )
+    containers: list[ContainerPeakView] | None = Field(
+        default=None,
+        description="Sampled peaks per container, highest RAM first (single-run details only).",
+    )
 
 
 class RunPublicView(BaseModel):
@@ -169,6 +225,20 @@ class RunPublicView(BaseModel):
     group: str | None = None
     replaced_by_run_id: str | None = None
     resources: RunResourceMetricsView | None = None
+    job: str | None = None
+    partial: bool = Field(
+        default=False,
+        description="True when only some jobs ran (a job was chosen), so a pass is not a full pass.",
+    )
+    reused: bool = Field(
+        default=False,
+        description="True when nothing ran: the result was copied from an identical recent pass.",
+    )
+    reused_from_run_id: str | None = None
+    merged_into_existing: bool | None = Field(
+        default=None,
+        description="Set on a trigger response when an identical queued run was returned instead of a new one.",
+    )
 
 
 class StepLogView(BaseModel):
@@ -181,6 +251,7 @@ class StepLogView(BaseModel):
     exit_code: int | None
     started_at: str | None
     finished_at: str | None
+    duration_seconds: float | None = None
     log: str
 
 
@@ -198,3 +269,71 @@ class RunLogsResponse(BaseModel):
     private: bool
     jobs: list[JobLogGroupView]
     raw_log: str
+    partial: bool = False
+
+
+class SetResourceLimitsRequest(BaseModel):
+    """Set or clear a repository's default limits, or one workflow's limits.
+
+    A missing or null value clears that limit. Without ``workflow``, the repository's
+    defaults change; with it, only that workflow's limits change.
+    """
+
+    workflow: str | None = Field(
+        default=None,
+        max_length=512,
+        description="Workflow file, e.g. .github/workflows/ci.yml. Leave out to set the repository's defaults.",
+    )
+    ram_mb: int | None = Field(
+        default=None,
+        description="RAM limit in MiB (64 to the server's run RAM budget). Null clears it.",
+    )
+    cpus: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        description="CPU core limit (above 0, up to the server's CPU budget). Null clears it.",
+    )
+
+
+class WorkflowLimitView(BaseModel):
+    workflow: str
+    ram_mb: int | None = None
+    cpus: float | None = Field(default=None, allow_inf_nan=False)
+    updated_at: str
+
+
+class ServerLimitsView(BaseModel):
+    enforced: bool
+    ram_budget_mb: int | None = None
+    cpu_budget: float | None = Field(default=None, allow_inf_nan=False)
+    default_run_ram_mb: int | None = None
+    default_run_cpus: float | None = Field(default=None, allow_inf_nan=False)
+
+
+class ResourceLimitsView(BaseModel):
+    repo: str
+    default_ram_mb: int | None = None
+    default_cpus: float | None = Field(default=None, allow_inf_nan=False)
+    workflows: list[WorkflowLimitView]
+    server: ServerLimitsView
+    order: list[str] = ["request", "workflow", "repo", "default"]
+
+
+class SetDrainRequest(BaseModel):
+    draining: bool = Field(
+        ...,
+        description=(
+            "True stops new runs from starting while active runs finish; queued runs stay "
+            "queued. False lets the queue continue."
+        ),
+    )
+
+
+class QueueStatusView(BaseModel):
+    draining: bool
+    drain_started_at: str | None = None
+    active_runs: int
+    queued_runs: int
+    safe_to_restart: bool = Field(
+        description="True while draining once no run is active, so a restart fails no run."
+    )

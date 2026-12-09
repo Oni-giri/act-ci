@@ -71,6 +71,19 @@
           </div>
         </div>
 
+        <div class="om-form-grid-3">
+          <div class="om-field-stack">
+            <label for="tok-max-active" class="om-label">Max active runs</label>
+            <input id="tok-max-active" type="number" name="max_active_runs" min="1" max="1000" class="om-fld om-mono" placeholder="No limit">
+            <span class="om-hint">Most runs started with this token that run at the same time. Blank means no limit.</span>
+          </div>
+          <div class="om-field-stack">
+            <label for="tok-priority" class="om-label">Queue priority</label>
+            <input id="tok-priority" type="number" name="queue_priority" min="-10" max="10" class="om-fld om-mono" value="0">
+            <span class="om-hint">From -10 to 10, added to the repository's priority.</span>
+          </div>
+        </div>
+
         <div style="display:flex;justify-content:flex-end">
           <button type="submit" class="om-btn om-btn-p">Create token</button>
         </div>
@@ -92,6 +105,7 @@
             <th>Role</th>
             <th>Prefix</th>
             <th>Status</th>
+            <th>Queue limits</th>
             <th>Last used</th>
             <th>Created</th>
             <th style="text-align:right">Action</th>
@@ -114,6 +128,20 @@
                 {{ status_glyph('revoked') }}
               {% else %}
                 {{ status_glyph('active') }}
+              {% endif %}
+            </td>
+            <td>
+              {% if t.role == 'operator' and not t.revoked_at %}
+              <form method="post" action="/tokens/{{ t.id }}/queue" style="margin:0;display:inline-flex;gap:6px;align-items:center">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label class="om-sr" for="tok-{{ t.id }}-max">Max active runs for {{ t.name }}</label>
+                <input id="tok-{{ t.id }}-max" type="number" name="max_active_runs" min="1" max="1000" class="om-fld om-mono" style="width:84px;padding:4px 8px;font-size:12.5px" value="{{ t.max_active_runs if t.max_active_runs is not none else '' }}" placeholder="No limit" title="Max active runs">
+                <label class="om-sr" for="tok-{{ t.id }}-pri">Queue priority for {{ t.name }}</label>
+                <input id="tok-{{ t.id }}-pri" type="number" name="queue_priority" min="-10" max="10" class="om-fld om-mono" style="width:64px;padding:4px 8px;font-size:12.5px" value="{{ t.queue_priority }}" title="Queue priority">
+                <button type="submit" class="om-btn om-btn-g om-btn-sm">Save</button>
+              </form>
+              {% else %}
+                <span style="color:var(--ink-subtle);font-size:12.5px">-</span>
               {% endif %}
             </td>
             <td class="om-mono" style="font-size:12px;color:var(--ink-muted);font-variant-numeric:tabular-nums">{{ t.last_used_at or 'Never' }}</td>

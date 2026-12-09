@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "act-ci"
-version = "0.2.1"
+version = "0.3.0"
 description = "Self-hosted GitHub Actions CI service powered by nektos/act for Umbrel"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -31,6 +31,7 @@ dev = [
 
 [project.scripts]
 act-ci = "act_ci.cli:main"
+act-ci-cache-proxy = "act_ci.cache_proxy:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -10,10 +10,17 @@
       <p class="om-hint" style="margin:4px 0 0">Clone targets, runner container images, timeouts and encrypted workflow secrets.</p>
     </div>
     <div style="flex:1"></div>
-    <div class="om-card" style="padding:7px 12px;display:inline-flex;align-items:center;gap:8px;font-size:12.5px">
-      <span class="om-st om-st-ok" aria-hidden="true"></span>
-      <span>Slot ready · <span class="om-mono">slot-0</span></span>
-    </div>
+    {% set slot_glyphs = {'ready': ('om-st-ok', 'Ready'), 'busy': ('om-st-prog', 'Busy'), 'cleaning': ('om-st-spec', 'Cleaning up'), 'unavailable': ('om-st-ret', 'Unavailable'), 'off': ('om-st-open', 'Runner off')} %}
+    <ul aria-label="Runner slots" style="list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end">
+      {% for slot in slot_statuses %}
+      {% set glyph = slot_glyphs.get(slot.state, ('om-st-open', slot.state|capitalize)) %}
+      <li class="om-card" data-slot-state="{{ slot.state }}" title="{{ slot.detail }}" style="padding:7px 12px;display:inline-flex;align-items:center;gap:8px;font-size:12.5px">
+        <span class="om-st {{ glyph[0] }}" aria-hidden="true"></span>
+        <span><span class="om-mono">{{ slot.slot_id }}</span> · {{ glyph[1] }}{% if slot.run_id %} · <a href="/runs/{{ slot.run_id|urlencode }}" class="om-mono">{{ slot.run_id }}</a>{% endif %}</span>
+        {% if slot.state == 'unavailable' %}<span style="color:var(--ink-subtle)">{{ slot.detail }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
   </header>
 
   {% if error %}
@@ -160,12 +167,88 @@
           </span>
         </div>
 
+        <div class="om-field-stack">
+          <label for="default-branch-secrets-text" class="om-label">Default branch only secrets</label>
+          <textarea id="default-branch-secrets-text" name="default_branch_secrets_text" rows="2" class="om-fld om-mono" placeholder="DEPLOY_TOKEN=..."></textarea>
+          <span class="om-hint">
+            Same format. Use this for deploy keys and anything a branch must not read.
+            Only runs of the latest commit on the default branch get these, as the Git server reports it.
+            Runs of other branches, tags or older commits, and runs with an overlay or replacement workflow, don't.
+          </span>
+          {% if edit_repo and edit_repo.secret_keys %}
+          <input type="hidden" name="default_branch_marks_shown" value="1">
+          <div style="display:flex;flex-wrap:wrap;gap:6px 16px" role="group" aria-label="Stored secrets that are default branch only">
+            {% for key in edit_repo.secret_keys %}
+            <label style="display:inline-flex;align-items:center;gap:6px">
+              <input type="checkbox" name="default_branch_secrets" value="{{ key }}" {% if key in edit_repo.default_branch_secret_keys %}checked{% endif %}>
+              <span class="om-mono">{{ key }}</span>
+            </label>
+            {% endfor %}
+          </div>
+          <span class="om-hint">Ticked stored secrets are default branch only.</span>
+          {% endif %}
+        </div>
+
+        <div class="om-field-stack">
+          <input type="hidden" name="job_networks_shown" value="1">
+          <label for="job-networks" class="om-label">Private networks jobs may reach</label>
+          <textarea id="job-networks" name="job_allowed_networks" rows="2" class="om-fld om-mono" placeholder="192.168.1.20&#10;10.0.5.0/24">{{ edit_repo.job_allowed_networks | join('\n') if edit_repo else '' }}</textarea>
+          <span class="om-hint">
+            With the included Compose files, jobs can't reach private networks, the tailnet, link-local or cloud metadata addresses{% if server_job_networks %}, except <span class="om-mono">{{ server_job_networks | join(', ') }}</span> for every repository{% endif %}.
+            List IP addresses or networks this repository's jobs need, such as a private package server, one per line. Leave empty if unsure.
+          </span>
+        </div>
+
+        <div class="om-field-stack">
+          <label for="reuse-hours" class="om-label">Reuse a recent passing result (hours, 0 = off)</label>
+          <input id="reuse-hours" type="number" name="reuse_hours" min="0" max="168" class="om-fld om-mono" value="{{ edit_repo.reuse_max_age_hours if edit_repo else 0 }}">
+          <span class="om-hint">
+            If an identical run passed within this many hours, show its result instead of running again.
+            Everything must match: commit, workflow, event, job, overlay, secrets, runner image, act version and limits.
+            Deployments always run. Actions like <span class="om-mono">@v4</span> and outside services can still change, so leave this off if that matters.
+          </span>
+        </div>
+
+        <div class="om-form-grid-3">
+          <div class="om-field-stack">
+            <label for="repo-max-active" class="om-label">Max active runs</label>
+            <input id="repo-max-active" type="number" name="max_active_runs" min="1" max="1000" class="om-fld om-mono" value="{{ edit_repo.max_active_runs if edit_repo and edit_repo.max_active_runs is not none else '' }}" placeholder="No limit">
+            <span class="om-hint">Most runs of this repository that run at the same time. Others wait, and runs of other repositories go first. Blank means no limit.</span>
+          </div>
+          <div class="om-field-stack">
+            <label for="repo-priority" class="om-label">Queue priority</label>
+            <input id="repo-priority" type="number" name="queue_priority" min="-10" max="10" class="om-fld om-mono" value="{{ edit_repo.queue_priority if edit_repo else 0 }}">
+            <span class="om-hint">From -10 to 10, added to the token's priority. Each point lets a run go ahead of runs queued up to 10 minutes earlier.</span>
+          </div>
+        </div>
+
+        {% set cur_cob = (edit_repo and edit_repo.cancel_outdated_branches) %}
+        <div class="om-panel" style="display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <div style="display:flex;flex-direction:column;gap:2px">
+              <span class="om-label">Cancel outdated branch runs</span>
+              <span class="om-hint">A new run on a branch replaces older queued or running runs of the same workflow on that branch, and identical queued runs are merged. Never for HEAD, main, master, the default branch, tags or commit SHAs. Requests can still turn it off.</span>
+            </div>
+            <input id="cob-input" type="hidden" name="cancel_outdated_branches" value="1" {% if not cur_cob %}disabled{% endif %}>
+            <button type="button" role="switch" aria-checked="{{ 'true' if cur_cob else 'false' }}" aria-label="Cancel outdated branch runs" class="om-switch" data-om-switch="cob-input"></button>
+          </div>
+          <div class="om-field-stack om-field-narrow">
+            <label for="repo-default-branch" class="om-label">Default branch</label>
+            <input id="repo-default-branch" type="text" name="default_branch" class="om-fld om-mono" maxlength="255" value="{{ edit_repo.default_branch if edit_repo else '' }}" placeholder="main">
+            <span class="om-hint">Runs on it are never cancelled. <span class="om-mono">main</span> and <span class="om-mono">master</span> never are either.</span>
+          </div>
+        </div>
+
         {% if allow_dind_jobs %}
         {% set cur_dind = (edit_repo and edit_repo.allow_dind) %}
         <div class="om-panel" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
           <div style="display:flex;flex-direction:column;gap:2px">
-            <span class="om-label">Allow Docker inside workflow jobs</span>
-            <span class="om-hint">Exposes the isolated sidecar Docker daemon and shared temp mounts to workflow steps. Leave off for untrusted repositories.</span>
+            <span class="om-label">Allow Docker inside workflow jobs <span class="om-mark om-m-block" style="margin-left:6px">risky</span></span>
+            <span class="om-hint">Exposes the isolated sidecar Docker daemon and shared temp mounts to workflow steps.</span>
+            <span class="om-hint" id="dind-risk" style="color:var(--text-danger)">
+              Anyone who can push a branch of this repository can probably take over the server: the Docker sidecar is privileged, so a job can reach Act-CI's master key, its database and every repository's secrets, and get past the block on private networks.
+              Only turn this on for a repository whose every branch you trust, on a server that holds nothing else.
+            </span>
           </div>
           <input id="allow-dind-input" type="hidden" name="allow_dind" value="1" {% if not cur_dind %}disabled{% endif %}>
           <button type="button" role="switch" aria-checked="{{ 'true' if cur_dind else 'false' }}" aria-label="Allow Docker inside workflow jobs" class="om-switch" data-om-switch="allow-dind-input"></button>
@@ -208,6 +291,7 @@
             <th>Credential</th>
             <th>Runner image</th>
             <th>Timeout</th>
+            <th>Queue</th>
             <th>Secrets</th>
             <th style="text-align:right">Actions</th>
           </tr>
@@ -229,11 +313,17 @@
                 <span class="om-mark om-l-sec">{{ r.credential_type|replace('_', ' ') }}</span>
               {% endif %}
             </td>
-            <td class="om-mono" style="font-size:12px;color:var(--ink-muted)">{{ r.default_image }}{% if allow_dind_jobs and r.allow_dind %} <span class="om-mark om-l-feat" style="margin-left:6px">dind</span>{% endif %}</td>
+            <td class="om-mono" style="font-size:12px;color:var(--ink-muted)">{{ r.default_image }}{% if allow_dind_jobs and r.allow_dind %} <span class="om-mark om-l-feat" style="margin-left:6px">dind</span>{% endif %}{% if r.reuse_max_age_hours %} <span class="om-mark om-m-all" style="margin-left:6px">reuse {{ r.reuse_max_age_hours }}h</span>{% endif %}</td>
             <td class="om-mono" style="font-size:12.5px;font-variant-numeric:tabular-nums">{{ r.timeout_seconds }} s</td>
+            <td style="font-size:12.5px;color:var(--ink-2);white-space:nowrap">
+              {% if r.max_active_runs is none and not r.queue_priority and not r.cancel_outdated_branches %}<span style="color:var(--ink-subtle)">default</span>{% endif %}
+              {% if r.max_active_runs is not none %}<span class="om-mark om-m-all">max {{ r.max_active_runs }}</span>{% endif %}
+              {% if r.queue_priority %}<span class="om-mark om-l-feat">priority {{ '%+d'|format(r.queue_priority) }}</span>{% endif %}
+              {% if r.cancel_outdated_branches %}<span class="om-mark om-l-feat">cancels outdated</span>{% endif %}
+            </td>
             <td style="font-variant-numeric:tabular-nums;color:var(--ink-2)">
               {% if r.secret_keys %}
-                {{ r.secret_keys|length }} key(s)
+                {{ r.secret_keys|length }} key(s){% if r.default_branch_secret_keys %} · {{ r.default_branch_secret_keys|length }} default branch only{% endif %}
               {% else %}
                 <span style="color:var(--ink-subtle)">0 keys</span>
               {% endif %}
@@ -247,6 +337,7 @@
                   <button type="submit" class="om-btn om-btn-g om-btn-sm">Run HEAD</button>
                 </form>
                 <a href="/repos?edit={{ r.id }}" class="om-btn om-btn-g om-btn-sm">Edit</a>
+                <a href="/repos/{{ r.id }}/limits" class="om-btn om-btn-g om-btn-sm">Limits</a>
                 <form method="post" action="/repos/{{ r.id }}/delete" style="margin:0">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="om-btn om-btn-d om-btn-sm om-hold" data-om-hold-form>
@@ -267,4 +358,26 @@
     </div>
     {% endif %}
   </section>
+
+  {% if cache_bytes is not none %}
+  <section class="om-card">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Dependency cache</h2>
+      <span class="om-hint" style="margin-left:auto">{{ cache_bytes|filesize }} of {{ cache_max_bytes|filesize }}</span>
+    </div>
+    <form method="post" action="/repos/clear-cache">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="om-card-b" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between">
+        {% if cache_problem %}
+        <span class="om-st om-st-ret">Not working: {{ cache_problem }}</span>
+        {% endif %}
+        <span class="om-hint" style="max-width:560px">Each repository has its own cache. Runs of the latest commit on a branch save to that branch's entries, and read them before the default branch's. If you clear it, later runs may be slower until it's filled again.</span>
+        <button type="submit" class="om-btn om-btn-d om-btn-sm om-hold" data-om-hold-form>
+          <span class="om-hold-fill" style="width:0%"></span>
+          <span>Hold to clear cache</span>
+        </button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
 {% endblock %}

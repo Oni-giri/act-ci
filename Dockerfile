@@ -56,8 +56,8 @@ COPY src ./src
 
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir . && \
-    mkdir -p /data /var/run/dind && \
-    chown -R actci:actci /app /data /var/run/dind
+    mkdir -p /data /var/run/dind /var/run/actci-cache && \
+    chown -R actci:actci /app /data /var/run/dind /var/run/actci-cache
 
 ENV ACT_CI_DATA_DIR=/data \
     ACT_CI_HOST=0.0.0.0 \

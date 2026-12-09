@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% block title %}GitHub · Act-CI{% endblock %}
+{% block page_col_class %}om-page-col-settings{% endblock %}
+
+{% block content %}
+  <header class="om-page-h">
+    <div>
+      <h1 class="om-page-t">GitHub</h1>
+      <p class="om-hint" style="margin:4px 0 0">Optional: run CI for new pull request commits, approve fork pull requests, and post results to GitHub. Everything here is off until you turn it on.</p>
+    </div>
+  </header>
+
+  {% if error %}
+  <div class="om-alert" role="alert">
+    <div style="display:flex;flex-direction:column;gap:4px">
+      <strong style="font-weight:600">{{ error }}</strong>
+    </div>
+  </div>
+  {% endif %}
+
+  <section class="om-card" aria-label="Fork commits waiting for approval">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Fork commits waiting for approval</h2>
+      <span class="om-hint" style="margin-left:auto">{{ waiting|length }} waiting</span>
+    </div>
+    <div class="om-card-b" style="display:flex;flex-direction:column;gap:12px">
+      <p style="margin:0;color:var(--ink-2)">
+        Code from forks never runs on its own. Approving runs <strong>only this commit</strong>, without secrets, saved credentials or Docker access.
+        Check the changes on GitHub first, including workflow files. Each new commit needs a new approval.
+      </p>
+      {% if waiting %}
+      <div style="overflow-x:auto">
+        <table class="om-table">
+          <thead>
+            <tr><th>Repository</th><th>Pull request</th><th>From</th><th>Commit</th><th style="text-align:right">Approve</th></tr>
+          </thead>
+          <tbody>
+            {% for c in waiting %}
+            <tr>
+              <td>{{ c.repo_name }}</td>
+              <td class="om-mono">#{{ c.pr_number }}</td>
+              <td class="om-mono" style="font-size:12.5px">{{ c.head_repo or "(deleted fork)" }}{% if c.head_ref %}:{{ c.head_ref }}{% endif %}</td>
+              <td class="om-mono" style="font-size:12.5px">{{ c.head_sha }}</td>
+              <td style="text-align:right">
+                <form method="post" action="/github/commits/{{ c.id }}/approve" style="margin:0;display:inline-flex;gap:6px;align-items:center">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <label class="om-sr" for="approver-{{ c.id }}">Your name</label>
+                  <input id="approver-{{ c.id }}" type="text" name="approved_by" class="om-fld" required maxlength="64" placeholder="Your name" style="width:140px">
+                  <button type="submit" class="om-btn om-btn-p om-btn-sm">Approve and run</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="om-empty">Nothing waiting.</div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="om-card" aria-label="Repositories">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Repositories</h2>
+    </div>
+    <div class="om-card-b" style="display:flex;flex-direction:column;gap:12px">
+      <p style="margin:0;color:var(--ink-2)">
+        <strong>Run new PR commits</strong>: Act-CI checks GitHub every {{ gh.poll_seconds }} seconds and runs each new pull request commit once. A newer commit replaces the older run of the same PR.
+        Pull requests already open when you turn this on only run after their next commit.
+        <strong>Post results</strong>: shows each run's result on its commit in GitHub.
+      </p>
+      {% if repos %}
+      <div style="overflow-x:auto">
+        <table class="om-table">
+          <thead>
+            <tr><th>Repository</th><th>GitHub</th><th>Run new PR commits</th><th>Post results</th><th style="text-align:right"></th></tr>
+          </thead>
+          <tbody>
+            {% for r in repos %}
+            <tr>
+              <td>{{ r.name }}</td>
+              <td class="om-mono" style="font-size:12.5px">{{ r.github_repo or "Not a github.com URL" }}</td>
+              <td><input form="gh-repo-{{ r.id }}" type="checkbox" name="pr_auto_run" value="1" aria-label="Run new PR commits for {{ r.name }}" {% if r.pr_auto_run %}checked{% endif %} {% if not r.github_repo %}disabled{% endif %}></td>
+              <td><input form="gh-repo-{{ r.id }}" type="checkbox" name="post_statuses" value="1" aria-label="Post results for {{ r.name }}" {% if r.post_statuses %}checked{% endif %} {% if not r.github_repo %}disabled{% endif %}></td>
+              <td style="text-align:right">
+                <form id="gh-repo-{{ r.id }}" method="post" action="/github/repos/{{ r.id }}" style="margin:0">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button type="submit" class="om-btn om-btn-g om-btn-sm" {% if not r.github_repo %}disabled{% endif %}>Save</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="om-empty">Add a repository first.</div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="om-card">
+    <div class="om-card-h">
+      <h2 class="om-card-t">GitHub tokens</h2>
+    </div>
+    <form method="post" action="/github/settings">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="om-card-b" style="display:flex;flex-direction:column;gap:14px">
+        <p style="margin:0;color:var(--ink-2)">
+          Two separate fine-grained tokens. Both are encrypted at rest, never shown again, never given to workflows, and masked in logs.
+        </p>
+        <div class="om-form-grid-3">
+          <div class="om-field-stack">
+            <label for="gh-read-token" class="om-label">Pull request token (read-only) {% if gh.has_read_token %}<span class="om-mark om-l-sec">saved</span>{% endif %}</label>
+            <input id="gh-read-token" type="password" name="read_token" autocomplete="off" class="om-fld om-mono" placeholder="{% if gh.has_read_token %}Leave blank to keep{% else %}github_pat_...{% endif %}">
+            <span class="om-hint">Repository permission <span class="om-mono">Pull requests: Read-only</span>. Optional for public repositories, but without it GitHub allows only 60 checks an hour.</span>
+            {% if gh.has_read_token %}<label class="om-hint"><input type="checkbox" name="clear_read_token" value="1"> Remove this token</label>{% endif %}
+          </div>
+          <div class="om-field-stack">
+            <label for="gh-status-token" class="om-label">Commit status token {% if gh.has_status_token %}<span class="om-mark om-l-sec">saved</span>{% endif %}</label>
+            <input id="gh-status-token" type="password" name="status_token" autocomplete="off" class="om-fld om-mono" placeholder="{% if gh.has_status_token %}Leave blank to keep{% else %}github_pat_...{% endif %}">
+            <span class="om-hint">Only <span class="om-mono">Commit statuses: Read and write</span>. Needed to post results.</span>
+            {% if gh.has_status_token %}<label class="om-hint"><input type="checkbox" name="clear_status_token" value="1"> Remove this token</label>{% endif %}
+          </div>
+        </div>
+        <div class="om-field-stack">
+          <label for="gh-base-url" class="om-label">Link results to (optional)</label>
+          <input id="gh-base-url" type="text" name="public_base_url" class="om-fld om-mono" value="{{ gh.public_base_url }}" placeholder="https://ci.example.com">
+          <span class="om-hint">The address people use to open Act-CI. If set, results on GitHub link to the run page. Leave blank for no link, for example when Act-CI is only on your private network.</span>
+        </div>
+        <div style="display:flex;justify-content:flex-end">
+          <button type="submit" class="om-btn om-btn-g">Save GitHub tokens</button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <section class="om-card">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Webhook (optional)</h2>
+      {% if gh.webhook_enabled %}
+        <span class="om-st om-st-ok">On</span>
+      {% else %}
+        <span class="om-st om-st-open">Off</span>
+      {% endif %}
+    </div>
+    <form method="post" action="/github/webhook-settings">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="om-card-b" style="display:flex;flex-direction:column;gap:14px">
+        <p style="margin:0;color:var(--ink-2)">
+          Only if GitHub can reach this server. Starts PR runs as soon as GitHub sends an event, instead of waiting for the next check. The same rules apply, including fork approvals.
+          Webhook address: <span class="om-mono">{{ gh.webhook_path }}</span>, content type <span class="om-mono">application/json</span>, event <span class="om-mono">Pull requests</span>.
+          Expose only this path, never the whole app: see the README.
+        </p>
+        <div class="om-form-grid-3">
+          <div class="om-field-stack">
+            <label for="gh-webhook-secret" class="om-label">Webhook secret {% if gh.has_webhook_secret %}<span class="om-mark om-l-sec">saved</span>{% endif %}</label>
+            <input id="gh-webhook-secret" type="password" name="webhook_secret" autocomplete="off" class="om-fld om-mono" placeholder="{% if gh.has_webhook_secret %}Leave blank to keep{% else %}At least 16 characters{% endif %}">
+            <span class="om-hint">Use the same secret in GitHub. Requests without a valid signature are refused.</span>
+          </div>
+          <div class="om-field-stack">
+            <span class="om-label">Accept webhooks</span>
+            <label><input type="checkbox" name="webhook_enabled" value="1" {% if gh.webhook_enabled %}checked{% endif %}> Turn the webhook on</label>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end">
+          <button type="submit" class="om-btn om-btn-g">Save webhook</button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <section class="om-card" aria-label="Recent pull request commits" style="overflow:hidden">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Recent pull request commits</h2>
+    </div>
+    {% if recent %}
+    <div style="overflow-x:auto">
+      <table class="om-table">
+        <thead>
+          <tr><th>Repository</th><th>PR</th><th>Commit</th><th>From</th><th>State</th><th>Approved by</th><th>Run</th></tr>
+        </thead>
+        <tbody>
+          {% for c in recent %}
+          <tr>
+            <td>{{ c.repo_name }}</td>
+            <td class="om-mono">#{{ c.pr_number }}</td>
+            <td class="om-mono" style="font-size:12.5px">{{ c.head_sha[:12] }}</td>
+            <td>{% if c.is_fork %}<span class="om-mark om-m-block">fork</span>{% else %}<span class="om-mark om-m-all">same repository</span>{% endif %}</td>
+            <td>{{ c.state|replace('_', ' ') }}</td>
+            <td>{% if c.approved_by %}{{ c.approved_by }} <span class="om-hint">{{ c.approved_at }}</span>{% endif %}</td>
+            <td>{% if c.run_id %}<a href="/runs/{{ c.run_id }}" class="om-mono">{{ c.run_id }}</a>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div style="padding:18px"><div class="om-empty">No pull request commits yet.</div></div>
+    {% endif %}
+  </section>
+{% endblock %}

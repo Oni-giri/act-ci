@@ -8,6 +8,9 @@ Starts Act-CI and the isolated Docker-in-Docker sidecar with plain Docker Compos
 4. Polls the live UI endpoint (/runs/{id}/live) and renders the HTML detail page (/runs/{id}) to watch the log update.
 5. Reads the final run status and structured logs over the HTTP MCP endpoint (/mcp).
 6. Verifies the Activity page (/activity) recorded every API and MCP call, and `docker ps -a` inside the DinD sidecar is empty.
+7. Checks the job firewall: the job can't reach this computer through its gateway or the cloud
+   metadata address, but can reach the internet; once the repository allows the gateway, it can.
+   It reaches the dependency cache through the slot's proxy, but no other port on that address.
 """
 
 from __future__ import annotations
@@ -16,8 +19,10 @@ import http.cookiejar
 import json
 import os
 import re
+import socketserver
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -62,6 +67,32 @@ function probe(target, path, extra) {
 })();
 """
 _UI_OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(_COOKIE_JAR))
+
+# Runs in a real job. It tries private addresses, which the sidecar's firewall should block
+# unless the repository allows them (ACT-30), and the internet, which should work.
+NET_PROBE_JS = """
+const net = require("net");
+const dns = require("dns");
+function tryConnect(target) {
+  const [host, port] = target.split(":");
+  return new Promise((done) => {
+    const socket = net.connect({ host, port: Number(port) });
+    socket.setTimeout(5000, () => { socket.destroy(); done("TIMEOUT"); });
+    socket.on("connect", () => { socket.destroy(); done("open"); });
+    socket.on("error", (error) => done(error.code || error.message));
+  });
+}
+(async () => {
+  for (const target of process.argv.slice(2)) {
+    console.log(`NET_PROBE ${target} ${await tryConnect(target)}`);
+  }
+  dns.lookup("github.com", (error, address) => {
+    console.log(`NET_PROBE dns ${error ? error.code : "ok"}`);
+  });
+})();
+"""
+# What a connection blocked by the firewall's REJECT rules looks like to the job.
+BLOCKED_CODES = ("EHOSTUNREACH", "EACCES", "EPERM")
 
 
 def _http(
@@ -112,7 +143,66 @@ def _exec(service: str, command: str, *, stdin: str | None = None) -> str:
     return result.stdout.strip()
 
 
-def _add_admin_probe() -> None:
+class _Listener(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+        self.request.sendall(b"ACTCI_FW_OPEN\n")
+
+
+def _start_host_listener() -> int:
+    """Listen on every address of this computer, which jobs reach through their gateway."""
+    server = socketserver.ThreadingTCPServer(("0.0.0.0", 0), _Listener)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return int(server.server_address[1])
+
+
+def _add_network_probe(gateway: str, port: int, cache_proxy: str) -> list[str]:
+    # The firewall lets jobs reach the cache proxy's port only (ACT-30 with ACT-11), so another
+    # port on the proxy's address stays blocked.
+    proxy_host = cache_proxy.rpartition(":")[0]
+    targets = [
+        f"{gateway}:{port}", "169.254.169.254:80", "github.com:443", f"{proxy_host}:8080"
+    ]
+    repo = "/data/fixtures/smoke-repo"
+    _exec("web", f"cat > {repo}/netprobe.js", stdin=NET_PROBE_JS)
+    steps = (
+        "      - name: Try private addresses and the internet\n"
+        f"        run: node netprobe.js {' '.join(targets)}\n"
+    )
+    _exec("web", f"cat >> {repo}/.github/workflows/ci.yml", stdin=steps)
+    _exec("web", f"cd {repo} && git add . && git commit -q -m 'add network probe'")
+    return targets
+
+
+def _probe_results(job_log: str) -> dict[str, str]:
+    found = re.findall(r"NET_PROBE (\S+) (\S+)", job_log)
+    return {target: result for target, result in found}
+
+
+def _run_and_wait(auth_hdr: dict[str, str]) -> tuple[str, str]:
+    """Trigger a run of smoke-repo over the API, and return its status and job log."""
+    code, body, _ = _http(
+        "POST",
+        "/api/v1/runs",
+        data=json.dumps({"repo": "smoke-repo", "ref": "main"}).encode("utf-8"),
+        headers=auth_hdr,
+        use_cookies=False,
+    )
+    assert code == 201, f"Trigger failed: {code} {body}"
+    run_id = json.loads(body)["id"]
+    for _ in range(180):
+        code, live_body, _ = _http("GET", f"/runs/{run_id}/live")
+        assert code == 200
+        live = json.loads(live_body)
+        if live["run"]["status"] in ("passed", "failed", "cancelled", "timed_out"):
+            break
+        time.sleep(1.0)
+    log = "\n".join(step["log"] for job in live["jobs"] for step in job["steps"])
+    return live["run"]["status"], log
+
+
+def _add_admin_probe() -> str:
+    """Add the admin page probe, and return the cache proxy's address."""
     """Make the job try every address it could use to reach the admin pages."""
     web_addresses = _exec("web", "hostname -i").split()
     gateways = [
@@ -129,6 +219,15 @@ def _add_admin_probe() -> None:
     targets = [f"{address}:8080" for address in web_addresses]
     for gateway in filter(None, " ".join(gateways).split()):
         targets += [f"{gateway}:8755", f"{gateway}:8080"]
+    # The cache proxy is on the jobs network. It must only lead to the cache API.
+    for _ in range(30):
+        proxy = _exec("web", "cat /var/run/actci-cache/slot-0.address 2>/dev/null || true")
+        if proxy:
+            targets.append(proxy)
+            break
+        time.sleep(1.0)
+    else:
+        raise RuntimeError("The cache proxy didn't write its address")
     assert web_addresses and len(targets) > len(web_addresses), targets
     print("==> The job will try to open the admin pages at:", " ".join(targets))
     repo = "/data/fixtures/smoke-repo"
@@ -140,11 +239,17 @@ def _add_admin_probe() -> None:
     )
     _exec("web", f"cat >> {repo}/.github/workflows/ci.yml", stdin=steps)
     _exec("web", f"cd {repo} && git add . && git commit -q -m 'add admin probe'")
+    return proxy
 
 
 def main() -> None:
     print("==> Starting plain Docker Compose stack (web + isolated DinD sidecar)...")
-    compose_env = {**os.environ, "ACT_CI_ALLOW_LOCAL_REPOS": "1"}
+    compose_env = {
+        **os.environ,
+        "ACT_CI_ALLOW_LOCAL_REPOS": "1",
+        "ACT_CI_CACHE_MAX_MB": "100",
+        "COMPOSE_PROFILES": "cache",  # starts the cache proxy
+    }
     subprocess.run(
         ["docker", "compose", "-p", COMPOSE_PROJECT, "up", "-d", "--build"],
         check=True,
@@ -205,6 +310,15 @@ def main() -> None:
                     "    steps:\n"
                     "      - name: Smoke step\n"
                     "        run: echo 'LEVEL3_SMOKE_WORKFLOW_OK'\n"
+                    "      - name: Reach the dependency cache\n"
+                    "        run: |\n"
+                    "          node -e '\n"
+                    "            const path = \"_apis/artifactcache/cache?keys=x&version=y\";\n"
+                    "            fetch(process.env.ACTIONS_CACHE_URL + path).then((r) => {\n"
+                    "              console.log(\"LEVEL3_CACHE_STATUS_\" + r.status);\n"
+                    "              process.exit(r.status === 204 ? 0 : 1);\n"
+                    "            });\n"
+                    "          '\n"
                     "EOF\n"
                     "git add . && git commit -m 'smoke fixture'"
                 ),
@@ -212,7 +326,10 @@ def main() -> None:
             check=True,
         )
 
-        _add_admin_probe()
+        cache_proxy = _add_admin_probe()
+        gateway = _exec("docker", "ip route | awk '/^default/ {print $3}'")
+        listener_port = _start_host_listener()
+        net_targets = _add_network_probe(gateway, listener_port, cache_proxy)
 
         # 1. Create an operator token through the Web UI
         code, tok_html, _ = _http("GET", "/tokens")
@@ -288,9 +405,21 @@ def main() -> None:
                 print("   ", line.strip())
         if final_ui_status != "passed":
             print("==> Run error:", live_data["run"].get("error_message"))
-            print(job_log)
+            for job in live_data["jobs"]:
+                for step in job["steps"]:
+                    print(f"--- {job['job_name']} / {step['step_name']}\n{step['log']}")
         assert "ADMIN_PROBE_BLOCKED" in job_log, "The job's admin page check didn't pass"
         assert final_ui_status == "passed", f"Expected passed, got {final_ui_status}"
+
+        # The firewall blocks private addresses by default, but not the internet.
+        probes = _probe_results(job_log)
+        print("==> Network probes:", probes)
+        assert probes.get(net_targets[0]) in BLOCKED_CODES, probes
+        assert probes.get(net_targets[1]) in BLOCKED_CODES, probes
+        assert probes.get(net_targets[2]) == "open", probes
+        assert probes.get(net_targets[3]) in BLOCKED_CODES, probes
+        assert "LEVEL3_CACHE_STATUS_204" in job_log, "The job couldn't reach the cache proxy"
+        assert probes.get("dns") == "ok", probes
 
         code, detail_html, _ = _http("GET", f"/runs/{run_id}")
         assert code == 200 and "LEVEL3_SMOKE_WORKFLOW_OK" in detail_html
@@ -334,6 +463,36 @@ def main() -> None:
         assert "LEVEL3_SMOKE_WORKFLOW_OK" in mcp_logs["raw_log"]
         print("==> Verified run status & logs over MCP (/mcp)")
 
+        # 5b. Allow the gateway for this repository: now the job can reach it.
+        code, repos_page, _ = _http("GET", "/repos")
+        repo_id = re.search(r"/repos\?edit=(\d+)", repos_page).group(1)  # type: ignore[union-attr]
+        form_edit = urllib.parse.urlencode(
+            {
+                "csrf_token": csrf,
+                "name": "smoke-repo",
+                "git_url": "/data/fixtures/smoke-repo",
+                "credential_type": "none",
+                "default_image": "node:20-bookworm-slim",
+                "timeout_seconds": "180",
+                "job_networks_shown": "1",
+                "job_allowed_networks": gateway,
+            }
+        ).encode("utf-8")
+        code, _, _ = _http(
+            "POST",
+            f"/repos/{repo_id}/edit",
+            data=form_edit,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert code == 200, f"Saving the allowed network failed: {code}"
+        status2, log2 = _run_and_wait(auth_hdr)
+        probes2 = _probe_results(log2)
+        print("==> Network probes with the gateway allowed:", probes2)
+        assert status2 == "passed", status2
+        assert probes2.get(net_targets[0]) == "open", probes2
+        assert probes2.get(net_targets[1]) in BLOCKED_CODES, probes2
+        print("==> Verified the job firewall and a repository's allowed network")
+
         # 6. Verify DinD sidecar has zero leftover job containers
         ps_sidecar = subprocess.run(
             [
@@ -361,6 +520,7 @@ def main() -> None:
         subprocess.run(
             ["docker", "compose", "-p", COMPOSE_PROJECT, "down", "-v"],
             check=False,
+            env=compose_env,  # with the same profile, so the cache proxy stops too
         )
 
 

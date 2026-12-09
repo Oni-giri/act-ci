@@ -141,6 +141,127 @@ x-dind-sidecar: &dind-sidecar
         done
       }
 
+      # >>> act-ci job firewall (ACT-30)
+      # Jobs can't reach private networks, the tailnet, link-local or
+      # cloud metadata addresses, except ones Act-CI allows for the run.
+      # It writes them to $$FW_DIR/allow, then waits for
+      # $$FW_DIR/applied. Keep lines short: umbrelOS rewraps long ones.
+      # "tcp IP:PORT" lines allow one IPv4 TCP port, such as the cache
+      # proxy's (ACT-11).
+      FW_DIR=/var/run/dind/egress
+      FW4="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8"
+      FW4="$$FW4 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16"
+      FW6="::/128 ::1/128 ::ffff:0:0/96 fc00::/7 fe80::/10 fec0::/10"
+      FW_TOOLS="iptables /usr/local/sbin/.iptables-legacy/iptables"
+      FW_TOOLS="$$FW_TOOLS iptables-legacy iptables-nft"
+      IPT4=""; IPT6=""; FW4_CH=ACTCI-B; FW6_CH=ACTCI-B; FW6_HOOK=""
+      fw_new=""; fw_last=""; fw_t=""; fw_b=""; fw_r=""; fw_h=""
+      # Use the iptables that Docker uses: the one with DOCKER-USER.
+      fw_find() {
+        for t in $$FW_TOOLS; do
+          "$$t" -n -L DOCKER-USER >/dev/null 2>&1 || continue
+          IPT4=$$t
+          IPT6=$${t%iptables*}ip6tables$${t##*iptables}
+          return 0
+        done
+        return 1
+      }
+      # $$1 chain, $$2 allowed, $$3 allowed IP:PORT (TCP).
+      # Tool, blocked, reject in fw_t, fw_b, fw_r.
+      fw_fill() {
+        "$$fw_t" -N "$$1" 2>/dev/null || "$$fw_t" -F "$$1" || return 1
+        for o in lo docker0 br-+; do
+          "$$fw_t" -A "$$1" -o "$$o" -j RETURN || return 1
+        done
+        for n in $$2; do
+          "$$fw_t" -A "$$1" -d "$$n" -j RETURN || return 1
+        done
+        for e in $$3; do
+          fw_p="-p tcp -d $${e%:*} --dport $${e##*:}"
+          "$$fw_t" -A "$$1" $$fw_p -j RETURN || return 1
+        done
+        fw_rj="REJECT --reject-with $$fw_r"
+        for n in $$fw_b; do
+          "$$fw_t" -A "$$1" -d "$$n" -j $$fw_rj || return 1
+        done
+      }
+      # Fill the other chain, then switch to it, so no rule goes missing.
+      # $$1 current chain, $$2 allowed, $$3 allowed IP:PORT.
+      # fw_h is the forwarding hook.
+      fw_swap() {
+        fw_new=ACTCI-A
+        [ "$$1" = ACTCI-A ] && fw_new=ACTCI-B
+        fw_fill "$$fw_new" "$$2" "$$3" || return 1
+        for h in OUTPUT "$$fw_h"; do
+          "$$fw_t" -I "$$h" -j "$$fw_new" || return 1
+          while "$$fw_t" -D "$$h" -j "$$1" 2>/dev/null; do :; done
+        done
+        "$$fw_t" -F "$$1" 2>/dev/null || true
+        "$$fw_t" -X "$$1" 2>/dev/null || true
+      }
+      fw_no_ipv6() {
+        echo "act-ci: no IPv6 job firewall, so IPv6 is off" >&2
+        FW6_HOOK=""
+        for f in /proc/sys/net/ipv6/conf/*/disable_ipv6; do
+          echo 1 > "$$f" 2>/dev/null || true
+        done
+      }
+      # $$1 allowed networks, separated by spaces or new lines,
+      # $$2 allowed IPv4 IP:PORT (TCP)
+      fw_apply() {
+        fw_a4=""; fw_a6=""
+        for n in $$1; do
+          case $$n in
+            *:*) fw_a6="$$fw_a6 $$n" ;;
+            *) fw_a4="$$fw_a4 $$n" ;;
+          esac
+        done
+        fw_t=$$IPT4; fw_b=$$FW4; fw_h=DOCKER-USER
+        fw_r=icmp-admin-prohibited
+        fw_swap $$FW4_CH "$$fw_a4" "$$2" || return 1
+        FW4_CH=$$fw_new
+        [ -n "$$FW6_HOOK" ] || return 0
+        fw_t=$$IPT6; fw_b=$$FW6; fw_h=$$FW6_HOOK
+        fw_r=icmp6-adm-prohibited
+        if fw_swap $$FW6_CH "$$fw_a6" ""; then
+          FW6_CH=$$fw_new
+        else
+          fw_no_ipv6
+        fi
+      }
+      fw_watch() {
+        while sleep 1; do
+          fw_want=$$(cat "$$FW_DIR/allow" 2>/dev/null) || fw_want=""
+          [ "$$fw_want" = "$$fw_last" ] && continue
+          fw_last=$$fw_want
+          fw_tok=$$(echo "$$fw_want" | sed -n 's/^token //p')
+          fw_re='[0-9a-fA-F:.]+(/[0-9]+)?'
+          fw_nets=$$(echo "$$fw_want" | grep -Ex "$$fw_re") || fw_nets=""
+          fw_pe='tcp [0-9]{1,3}([.][0-9]{1,3}){3}:[0-9]{1,5}'
+          fw_eps=$$(echo "$$fw_want" | grep -Ex "$$fw_pe") || fw_eps=""
+          fw_eps=$$(echo "$$fw_eps" | sed 's/^tcp //')
+          fw_res=failed
+          fw_apply "$$fw_nets" "$$fw_eps" && fw_res=ok
+          echo "$$fw_res $$fw_tok" > "$$FW_DIR/.applied" || continue
+          mv -f "$$FW_DIR/.applied" "$$FW_DIR/applied" || true
+        done
+      }
+      # Call once dockerd is up, before others can use its socket.
+      fw_start() {
+        rm -rf "$$FW_DIR"
+        for _ in $$(seq 1 120); do
+          fw_find && break
+          sleep 0.5
+        done
+        [ -n "$$IPT4" ] || return 1
+        FW6_HOOK=FORWARD
+        "$$IPT6" -n -L DOCKER-USER >/dev/null 2>&1 && FW6_HOOK=DOCKER-USER
+        "$$IPT6" -n -L >/dev/null 2>&1 || fw_no_ipv6
+        fw_apply "" "" || return 1
+        mkdir -p "$$FW_DIR" && chmod 0777 "$$FW_DIR" || return 1
+        fw_watch &
+      }
+      # <<< act-ci job firewall
       dockerd-entrypoint.sh dockerd \
         --host=unix:///var/run/dind/docker.sock \
         --storage-driver=overlay2 \
@@ -152,6 +273,12 @@ x-dind-sidecar: &dind-sidecar
           exit 1
         fi
         if [ -S /var/run/dind/docker.sock ]; then
+          # Nobody else can use the socket before the firewall is up.
+          if ! fw_start; then
+            echo "act-ci: no job firewall, so stopping" >&2
+            kill -TERM "$$dind_pid" 2>/dev/null || true
+            exit 1
+          fi
           chmod 0666 /var/run/dind/docker.sock
           break
         fi
@@ -214,18 +341,54 @@ services:
       ACT_CI_DEFAULT_RUN_CPUS: "${ACT_CI_DEFAULT_RUN_CPUS:-2}"
       ACT_CI_MAX_SKIP_WAIT_SECONDS: "${ACT_CI_MAX_SKIP_WAIT_SECONDS:-900}"
       ACT_CI_ALLOW_LOCAL_REPOS: "${ACT_CI_ALLOW_LOCAL_REPOS:-0}"
-      ACT_CI_ALLOW_DIND_JOBS: "${ACT_CI_ALLOW_DIND_JOBS:-1}"
+      ACT_CI_ALLOW_DIND_JOBS: "${ACT_CI_ALLOW_DIND_JOBS:-0}"
       ACT_CI_ADMIN_PASSWORD: "${ACT_CI_ADMIN_PASSWORD:-}"
       ACT_CI_LOGIN_PROXIES: "${ACT_CI_LOGIN_PROXIES:-}"
+      ACT_CI_JOB_ALLOWED_NETWORKS: "${ACT_CI_JOB_ALLOWED_NETWORKS:-}"
       ACT_CI_MASTER_KEY: "${ACT_CI_MASTER_KEY:-}"
       ACT_CI_CSRF_SECRET: "${ACT_CI_CSRF_SECRET:-}"
       ACT_CI_CONCURRENT_JOBS: "${ACT_CI_CONCURRENT_JOBS:-1}"
+      ACT_CI_CACHE_MAX_MB: "${ACT_CI_CACHE_MAX_MB:-0}"
+      ACT_CI_CACHE_DIR: /var/run/actci-cache
     volumes:
       - app-data:/data
       - dind-run-0:/var/run/dind-0
       - dind-run-1:/var/run/dind-1
       - dind-ctl-0:/var/run/actci-ctl-0
       - dind-ctl-1:/var/run/actci-ctl-1
+      - cache-run:/var/run/actci-cache
+
+  # Optional: lets jobs use the dependency cache (ACT_CI_CACHE_MAX_MB). Start them with
+  # COMPOSE_PROFILES=cache. Each slot has its own proxy, only on that slot's jobs network. It only
+  # passes requests on to web's cache server through the cache-run folder, so jobs still can't
+  # reach web or the other slot.
+  cache-0:
+    build: .
+    image: ${ACT_CI_IMAGE:-act-ci:local}
+    profiles: ["cache"]
+    restart: unless-stopped
+    init: true
+    command: ["act-ci-cache-proxy"]
+    environment:
+      ACT_CI_CACHE_SLOT: "0"
+    networks:
+      - jobs-0
+    volumes:
+      - cache-run:/var/run/actci-cache
+
+  cache-1:
+    build: .
+    image: ${ACT_CI_IMAGE:-act-ci:local}
+    profiles: ["cache"]
+    restart: unless-stopped
+    init: true
+    command: ["act-ci-cache-proxy"]
+    environment:
+      ACT_CI_CACHE_SLOT: "1"
+    networks:
+      - jobs-1
+    volumes:
+      - cache-run:/var/run/actci-cache
 
 networks:
   jobs-0:
@@ -239,3 +402,4 @@ volumes:
   dind-run-1:
   dind-ctl-0:
   dind-ctl-1:
+  cache-run:

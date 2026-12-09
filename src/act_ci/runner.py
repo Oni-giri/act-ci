@@ -13,7 +13,9 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +24,13 @@ from urllib.parse import urlparse
 
 import httpx
 
+from act_ci import __version__ as ACT_CI_VERSION
+from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
+from act_ci import github_store
+from act_ci.git_refs import is_branch_head
+from act_ci.cache_proxy import read_address as read_cache_proxy_address
+from act_ci.cache_proxy import socket_path as cache_socket_path
+from act_ci.cache_server import CacheServer
 from act_ci.cgroup_ctl import (
     MEASUREMENT_SOURCE_CGROUP_V2,
     CgroupCtlClient,
@@ -30,30 +39,57 @@ from act_ci.cgroup_ctl import (
 )
 from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
+from act_ci.github import parse_github_repo
+from act_ci.github_integration import build_pr_event, github_secret_values
+from act_ci.dep_cache import MIB, CacheAccess, DependencyCache, RunCache, cache_access
 from act_ci.image_cleanup import (
     IMAGE_INSPECT_FORMAT,
     Image,
+    ImageUseWatcher,
     expired_images,
-    load_first_seen,
+    load_last_used,
     parse_images,
     parse_max_age,
-    save_first_seen,
-    update_first_seen,
+    save_last_used,
+    update_last_used,
+)
+from act_ci.reuse import (
+    ReuseInputs,
+    compute_reuse_key,
+    deployment_reason,
+    parse_act_version,
+    parse_image_id,
+    read_workflow_texts,
+    reuse_cutoff_iso,
+)
+from act_ci.job_network import (
+    MAX_NETWORKS,
+    JobNetworkError,
+    apply_allowed_networks,
+    parse_networks,
+    tcp_endpoint_of,
 )
 from act_ci.metrics import (
     MEASUREMENT_SOURCE_SAMPLED,
     DockerStatsSampler,
     SampledRunMetrics,
 )
+from act_ci.queue_policy import QueueControl
 from act_ci.service import (
     compute_duration_seconds,
     is_disallowed_callback_ip,
     validate_callback_url,
+    validate_job_id,
     validate_relative_workspace_path,
 )
 from act_ci.security import SecretBox, SecretMasker
+from act_ci.untrusted import UntrustedCodeRefused, prepare_untrusted_workspace
+from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
 
 logger = logging.getLogger("act_ci.runner")
+
+# How often expired dependency cache entries are deleted.
+CACHE_CLEAN_SECONDS = 3600
 
 # Docker's output can include warnings. Container IDs and volume names never contain spaces.
 _CONTAINER_ID_RE = re.compile(r"[0-9a-f]{12,64}")
@@ -89,8 +125,13 @@ class Slot:
         self.temp_root.mkdir(parents=True, exist_ok=True)
 
     @property
-    def images_first_seen_path(self) -> Path:
+    def images_last_used_path(self) -> Path:
         # Jobs can't reach this folder. It's separate for each slot, like the images.
+        return self.cache_dir.parent / "images-last-used.json"
+
+    @property
+    def images_first_seen_path(self) -> Path:
+        """Where versions before ACT-28 kept the times. Read once, then removed."""
         return self.cache_dir.parent / "images-first-seen.json"
 
     @property
@@ -110,6 +151,15 @@ class SlotState:
     unhealthy_reason: str | None = None
     stuck_run_id: str | None = None
     pruning: bool = False
+    remote_refs: str = ""  # the Git server's refs, read just after checkout
+    cache: ActiveRunCache | None = None
+
+
+@dataclass(frozen=True)
+class ActiveRunCache:
+    server: CacheServer
+    run: RunCache
+    url: str  # given to jobs as ACTIONS_CACHE_URL; it contains the token
 
 
 def parse_act_json_line(line: str) -> dict[str, Any] | None:
@@ -229,6 +279,12 @@ class RunnerWorker:
         self._slots_by_id: dict[str, SlotState] = {
             st.slot.slot_id: st for st in self.slots
         }
+        self.dep_cache = DependencyCache(
+            settings.dependency_cache_dir, settings.cache_max_mb * MIB
+        )
+        self._cache_servers: dict[str, CacheServer] = {}
+        self._cache_servers_lock = threading.Lock()
+        self._cache_clean_task: asyncio.Task[None] | None = None
         self._wake_event = asyncio.Event()
         self._stop_event = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
@@ -236,6 +292,9 @@ class RunnerWorker:
         self._callback_tasks: set[asyncio.Task[None]] = set()
         self._inflight_callback_runs: set[str] = set()
         self._callback_semaphore = asyncio.Semaphore(5)
+        self._act_version_cache: str | None = None
+        # Set by create_app; while it says "draining", no new runs start.
+        self.queue_control: QueueControl | None = None
 
     @property
     def slot(self) -> Slot:
@@ -250,6 +309,53 @@ class RunnerWorker:
             for st in self.slots
             if st.healthy and st.task is None and st.active_run_id is None and not st.pruning
         ]
+
+    def slot_statuses(self) -> list[dict[str, Any]]:
+        """What each slot is doing right now, for the admin pages.
+
+        ``state`` is ``off`` (runner not started), ``unavailable``, ``busy``, ``cleaning``
+        or ``ready``. ``run_id`` is set for a busy slot, ``detail`` explains the state.
+        """
+        worker_running = self._worker_task is not None and not self._worker_task.done()
+        statuses: list[dict[str, Any]] = []
+        for st in self.slots:
+            run_id: str | None = None
+            if not worker_running:
+                state, detail = "off", "The runner is not running, so no runs start"
+            elif not st.healthy:
+                state = "unavailable"
+                detail = st.unhealthy_reason or "Failed a health check"
+                run_id = st.stuck_run_id
+            elif st.active_run_id is not None or st.task is not None:
+                state, detail = "busy", "Running a workflow"
+                run_id = st.active_run_id
+            elif st.pruning:
+                state, detail = "cleaning", "Removing old images"
+            else:
+                state, detail = "ready", "Waiting for a run"
+            statuses.append(
+                {"slot_id": st.slot.slot_id, "state": state, "detail": detail, "run_id": run_id}
+            )
+        return statuses
+
+    def busy_slot_count(self) -> int:
+        """Slots still running or cleaning up after a run."""
+        return sum(1 for st in self.slots if st.task is not None or st.active_run_id is not None)
+
+    def _claim_next(self, avail_ids: list[str]) -> dict[str, Any] | None:
+        """Claim the next run for a free slot, unless drain mode is on."""
+        if self.queue_control is not None and self.queue_control.draining:
+            return None
+        return self.db.claim_next_run(
+            healthy_slots=avail_ids,
+            ram_budget_mb=self.settings.ram_budget_mb,
+            cpu_budget=self.settings.cpu_budget,
+            default_run_ram_mb=self.settings.default_run_ram_mb,
+            default_run_cpus=self.settings.default_run_cpus,
+            max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
+            live_available_ram_mb=self.get_live_available_ram_mb(),
+            allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
+        )
 
     def get_live_available_ram_mb(self) -> int | None:
         if not self.settings.budgets_enabled or not self.settings.check_live_host_ram:
@@ -356,6 +462,8 @@ class RunnerWorker:
             if sid:
                 reserved_by_slot[str(sid)] = str(r["run_id"])
 
+        await asyncio.to_thread(self.dep_cache.start, self._repo_cache_keys())
+
         for st in self.slots:
             st.slot.ensure_dirs()
             self._clear_directory_children(st.slot.workspace_root)
@@ -382,6 +490,10 @@ class RunnerWorker:
             self._prune_task = asyncio.create_task(
                 self._prune_loop(), name="act-ci-image-pruner"
             )
+        if self.dep_cache.enabled:
+            self._cache_clean_task = asyncio.create_task(
+                self._cache_clean_loop(), name="act-ci-cache-cleaner"
+            )
 
     async def stop(self) -> None:
         self._stop_event.set()
@@ -389,7 +501,7 @@ class RunnerWorker:
             st.cancel_event.set()
         self._wake_event.set()
 
-        for task in (self._worker_task, self._prune_task):
+        for task in (self._worker_task, self._prune_task, self._cache_clean_task):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -418,6 +530,8 @@ class RunnerWorker:
             st.cancel_event.clear()
         self._worker_task = None
         self._prune_task = None
+        self._cache_clean_task = None
+        await asyncio.to_thread(self._close_cache_servers)
         self._callback_tasks.clear()
         self._inflight_callback_runs.clear()
 
@@ -483,17 +597,7 @@ class RunnerWorker:
                     avail_ids = self.available_healthy_slot_ids()
                     if not avail_ids:
                         break
-                    live_ram = self.get_live_available_ram_mb()
-                    run_row = self.db.claim_next_run(
-                        healthy_slots=avail_ids,
-                        ram_budget_mb=self.settings.ram_budget_mb,
-                        cpu_budget=self.settings.cpu_budget,
-                        default_run_ram_mb=self.settings.default_run_ram_mb,
-                        default_run_cpus=self.settings.default_run_cpus,
-                        max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
-                        live_available_ram_mb=live_ram,
-                        allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
-                    )
+                    run_row = self._claim_next(avail_ids)
                     if run_row is None:
                         break
                     slot_id = str(run_row.get("assigned_slot") or "")
@@ -559,6 +663,164 @@ class RunnerWorker:
                         st.pruning = False
                         self._wake_event.set()
 
+    def _repo_cache_keys(self) -> set[str]:
+        return {
+            DependencyCache.repo_key(repo["id"], repo["git_url"]) for repo in self.db.list_repos()
+        }
+
+    async def _open_run_cache(
+        self,
+        *,
+        run_row: dict[str, Any],
+        repo_row: dict[str, Any],
+        commit_sha: str,
+        slot_state: SlotState,
+    ) -> ActiveRunCache | None:
+        """Give the run a cache. If there's a problem, the run goes ahead without one."""
+        access = self._cache_plan(run_row, commit_sha, slot_state, untrusted=False)
+        if access is None:
+            return None
+        if not access.usable:
+            logger.info("Run %s can't use the dependency cache", run_row["id"])
+            return None
+
+        def start() -> ActiveRunCache | None:
+            try:
+                server = self._slot_cache_server(slot_state)
+            except OSError as exc:
+                logger.warning("Run %s won't use the dependency cache: %s", run_row["id"], exc)
+                return None
+            base_url = self._cache_base_url(slot_state, server) if server else None
+            if server is None or base_url is None:
+                logger.warning(
+                    "Run %s won't use the dependency cache: %s",
+                    run_row["id"],
+                    self._cache_problem_for(slot_state),
+                )
+                return None
+            run = self.dep_cache.open_run(
+                repo_id=repo_row["id"],
+                git_url=repo_row["git_url"],
+                run_id=run_row["id"],
+                access=access,
+            )
+            if run is None:
+                return None
+            return ActiveRunCache(server, run, server.add_run(run, base_url))
+
+        return await asyncio.to_thread(start)
+
+    async def _let_jobs_reach_the_cache(
+        self, slot_state: SlotState, allowed_networks: list[str]
+    ) -> None:
+        """Open the job firewall for the cache's address and port only (ACT-30 with ACT-11).
+
+        The cache proxy sits on the slot's jobs network, a private address the firewall blocks.
+        If the sidecar can't add the exception, the run goes on without a cache; if it then
+        can't go back to the run's own rules either, the run stops, as for any firewall problem.
+        """
+        cache = slot_state.cache
+        assert cache is not None
+        endpoint = tcp_endpoint_of(cache.url)
+        if endpoint is None:
+            return  # a public or unusual address: the firewall doesn't block it
+        docker_host = slot_state.slot.docker_host
+        try:
+            await apply_allowed_networks(docker_host, allowed_networks, tcp_endpoints=[endpoint])
+            return
+        except JobNetworkError as exc:
+            logger.warning(
+                "Run %s won't use the dependency cache: %s", cache.run.run_id, exc
+            )
+        slot_state.cache = None
+        await asyncio.to_thread(self._close_run_cache, cache, save=False)
+        await apply_allowed_networks(docker_host, allowed_networks)
+
+    def _cache_plan(
+        self,
+        run_row: dict[str, Any],
+        commit_sha: str,
+        slot_state: SlotState,
+        untrusted: bool,
+    ) -> CacheAccess | None:
+        """What the run may do with the dependency cache, or None if it gets no cache."""
+        if not self.dep_cache.enabled or untrusted:
+            return None
+        return cache_access(
+            slot_state.remote_refs,
+            commit_sha,
+            changed=bool(run_row.get("has_overlay") or run_row.get("has_replacement_workflow")),
+            requested_ref=run_row.get("requested_ref"),
+        )
+
+    def _close_run_cache(self, cache: ActiveRunCache, *, save: bool) -> None:
+        # Stop serving the run first, so nothing can change while the entries are saved.
+        stopped = cache.server.remove_run(cache.run)
+        if not stopped:
+            logger.warning("%s is still using its cache, so it won't be saved", cache.run.run_id)
+        self.dep_cache.close_run(cache.run, save=save and stopped)
+
+    def _slot_cache_server(self, slot_state: SlotState) -> CacheServer | None:
+        """The slot's cache server, started the first time it's needed. Call from a thread."""
+        with self._cache_servers_lock:
+            slot_id = slot_state.slot.slot_id
+            server = self._cache_servers.get(slot_id)
+            if server is None:
+                if self.settings.cache_address:
+                    server = CacheServer(address=self.settings.cache_address)
+                elif self.settings.cache_dir is not None:
+                    self.settings.cache_dir.mkdir(parents=True, exist_ok=True)
+                    path = cache_socket_path(self.settings.cache_dir, slot_state.slot.slot_index)
+                    server = CacheServer(socket_path=path)
+                else:
+                    return None
+                self._cache_servers[slot_id] = server
+            return server
+
+    def _cache_base_url(self, slot_state: SlotState, server: CacheServer) -> str | None:
+        """How the slot's jobs reach its cache server. Reads a file, so call it from a thread."""
+        if server.port is not None:
+            return f"http://{self.settings.cache_address}:{server.port}"
+        assert self.settings.cache_dir is not None
+        address = read_cache_proxy_address(self.settings.cache_dir, slot_state.slot.slot_index)
+        return f"http://{address}" if address else None
+
+    def _cache_problem_for(self, slot_state: SlotState) -> str | None:
+        if self.settings.cache_address:
+            return None
+        if self.settings.cache_dir is None:
+            return "set ACT_CI_CACHE_DIR and start the cache proxy, or set ACT_CI_CACHE_ADDRESS"
+        index = slot_state.slot.slot_index
+        if read_cache_proxy_address(self.settings.cache_dir, index) is None:
+            return f"the cache proxy for slot {index} isn't running"
+        return None
+
+    def cache_problem(self) -> str | None:
+        """Why jobs can't reach the cache, or None. Reads files, so call it from a thread."""
+        for slot_state in self.slots:
+            problem = self._cache_problem_for(slot_state)
+            if problem is not None:
+                return problem
+        return None
+
+    def _close_cache_servers(self) -> None:
+        with self._cache_servers_lock:
+            servers, self._cache_servers = list(self._cache_servers.values()), {}
+        for server in servers:
+            server.close()
+
+    async def _cache_clean_loop(self) -> None:
+        """Delete expired entries on its own schedule, even if image cleanup is off."""
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.sleep(CACHE_CLEAN_SECONDS)
+            except asyncio.CancelledError:
+                break
+            try:
+                await asyncio.to_thread(self.dep_cache.clean, self._repo_cache_keys())
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("Could not clean the dependency cache: %s", exc)
+
     async def prune_old_images(self, slot: Slot | None = None) -> tuple[int, str]:
         """Delete old unused images and build cache on one slot's Docker daemon.
 
@@ -581,7 +843,9 @@ class RunnerWorker:
         return rc, f"{image_out}{builder_out}"
 
     async def _delete_expired_images(self, slot: Slot) -> tuple[int, str]:
-        """Delete unused images first seen longer ago than ``prune_until``.
+        """Delete images no run has used for longer than ``prune_until``.
+
+        An image no run has used yet counts from when Act-CI first saw it.
 
         If Docker can't list the images or containers, nothing is deleted.
         """
@@ -619,16 +883,18 @@ class RunnerWorker:
             in_use = set(used)
 
         now = time.time()
-        seen_path = slot.images_first_seen_path
-        first_seen = update_first_seen(load_first_seen(seen_path), listed, now=now)
+        path, legacy_path = slot.images_last_used_path, slot.images_first_seen_path
+        last_used = update_last_used(
+            load_last_used(path, legacy_path), listed, now=now, used=in_use
+        )
         try:
-            save_first_seen(seen_path, first_seen)
+            save_last_used(path, last_used, legacy_path=legacy_path)
         except OSError as exc:
-            return 1, f"Could not save {seen_path}: {exc}\n"
+            return 1, f"Could not save {path}: {exc}\n"
 
         failed, outputs = 0, []
         max_age = parse_max_age(self.settings.prune_until)
-        for image in expired_images(images, first_seen, in_use, now=now, max_age=max_age):
+        for image in expired_images(images, last_used, in_use, now=now, max_age=max_age):
             # No --force, so Docker still refuses to delete an image a container is using.
             rm_rc, rm_out = await self._run_short_cmd(
                 [*docker, "image", "rm", *image.refs], timeout=120.0
@@ -636,6 +902,33 @@ class RunnerWorker:
             failed = failed or rm_rc
             outputs.append(rm_out)
         return failed, "".join(outputs)
+
+    async def _record_image_use(self, slot: Slot, refs: set[str]) -> None:
+        """Note that a run used these images, so cleanup keeps them for ``prune_until``.
+
+        Never raises: if this fails, the images just keep their earlier time.
+        """
+        docker = self.settings.docker_binary
+        if not refs or not shutil.which(docker):
+            return
+        try:
+            # An image deleted since then makes this fail, but the others are still printed.
+            _rc, out = await self._run_short_cmd(
+                [
+                    docker, "-H", slot.docker_host,
+                    "image", "inspect", "--format", "{{.Id}}", "--", *sorted(refs),
+                ]
+            )
+            used = set(_matching_lines(_IMAGE_ID_RE, out))
+            if not used:
+                return
+            now = time.time()
+            path, legacy_path = slot.images_last_used_path, slot.images_first_seen_path
+            last_used = load_last_used(path, legacy_path)
+            last_used.update(dict.fromkeys(used, now))
+            save_last_used(path, last_used, legacy_path=legacy_path)
+        except Exception as exc:
+            logger.warning("Could not note the images used on %s: %s", slot.slot_id, exc)
 
     def _create_stats_sampler(
         self,
@@ -656,6 +949,20 @@ class RunnerWorker:
                 sample_count=m.sample_count,
                 measurement_source=m.measurement_source,
                 oom_killed=m.oom_killed,
+            )
+            self.db.record_sampled_peaks(
+                run_id,
+                sampled_peak_ram_bytes=m.peak_ram_bytes,
+                containers=[
+                    {
+                        "container_id": c.container_id,
+                        "name": c.name,
+                        "image": c.image,
+                        "peak_ram_bytes": c.peak_ram_bytes,
+                        "peak_cpu_percent": c.peak_cpu_percent,
+                    }
+                    for c in m.containers.values()
+                ],
             )
 
         return DockerStatsSampler(
@@ -750,7 +1057,21 @@ class RunnerWorker:
             credential = global_value
             credential_type = global_type if (global_value and global_type != "none") else "none"
         secrets_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
-        masker = SecretMasker([credential, *secrets_dict.values()])
+        mask_values = [
+            credential,
+            *secrets_dict.values(),
+            *github_secret_values(self.db, self.secret_box),
+        ]
+        masker = SecretMasker(mask_values)
+        # Pull request runs started by the GitHub integration. Fork PR code is untrusted: it
+        # gets no secrets, no saved clone credential and no Docker access.
+        pr_commit = github_store.pr_commit_for_run(self.db, run_id)
+        untrusted = bool(pr_commit and pr_commit["is_fork"])
+        if untrusted:
+            credential, credential_type, secrets_dict = "", "none", {}
+            repo_row = {**repo_row, "allow_dind": 0}
+        default_branch_only = default_branch_only_keys(repo_row) & secrets_dict.keys()
+        changed = bool(run_row.get("has_overlay") or run_row.get("has_replacement_workflow"))
 
         workspace_dir = slot.workspace_root / f"ws-{run_id}"
         run_tmp_dir = slot.temp_root / f"tmp-{run_id}"
@@ -765,9 +1086,13 @@ class RunnerWorker:
         cgroup_oom_killed = False
         used_cgroup_v2 = False
         cleanup_ok = True
+        act_finished = False  # only save cache entries if act ended by itself
         ctl = slot.cgroup_ctl if self.settings.budgets_enabled else None
+        image_watcher: ImageUseWatcher | None = None
 
         try:
+            # Never let this run use the previous run's refs or cache.
+            slot_state.remote_refs, slot_state.cache = "", None
             slot.ensure_dirs()
             if workspace_dir.exists():
                 self._rmtree_force(workspace_dir)
@@ -780,6 +1105,28 @@ class RunnerWorker:
             if not await self._cleanup_slot_daemon_containers(slot=slot, ignore_errors=False):
                 raise RuntimeError(
                     "The slot's Docker could not be cleaned, so the run was not started"
+                )
+            # Jobs can reach only the private networks this run is allowed: see job_network.py.
+            # Fork pull request code gets no exceptions at all, not even the server's (ACT-3).
+            allowed_networks = [] if untrusted else self._job_allowed_networks(repo_row)
+            has_firewall = await apply_allowed_networks(slot.docker_host, allowed_networks)
+            if untrusted and not has_firewall:
+                raise RuntimeError(
+                    "Not running this fork pull request: the slot's Docker sidecar has no job "
+                    "firewall (no egress folder next to its Docker socket), so its jobs could "
+                    "reach private networks. Use the Compose files' sidecars."
+                )
+            if has_firewall and allowed_networks:
+                self._append_system_step(
+                    run_id,
+                    step_id="network",
+                    step_name="Network",
+                    status="passed",
+                    exit_code=0,
+                    text=(
+                        "Jobs may also reach these private networks: "
+                        f"{', '.join(allowed_networks)}\n"
+                    ),
                 )
 
             # Step 1: Clone & checkout exact commit
@@ -801,16 +1148,68 @@ class RunnerWorker:
                 masker=masker,
                 deadline=deadline,
                 slot_state=slot_state,
+                read_remote_refs=bool(default_branch_only) and not changed,
+                fork_check_repo_id=None if pr_commit is not None else int(repo_row["id"]),
             )
             self.db.set_run_commit_sha(run_id, commit_sha)
+            if (
+                pr_commit is None
+                and github_store.is_fork_head_sha(self.db, int(repo_row["id"]), commit_sha)
+                and not is_branch_head(slot_state.remote_refs, commit_sha)
+            ):
+                # Asked for by hand (for example with a pull request ref): it isn't linked to
+                # an approved commit, so it would run fork code with secrets (ACT-3). Once the
+                # pull request is merged (fast-forward), the commit is the head of a branch of
+                # this repository on the Git server, and then it's trusted code.
+                raise _CloneFailed(
+                    1,
+                    f"Commit {commit_sha} is from a fork pull request. Fork pull request code "
+                    "only runs after an admin approves the commit on the GitHub page.",
+                )
+            event_path: Path | None = None
+            act_cwd: Path | None = None
+            if pr_commit is not None:
+                event_path, act_cwd = self._prepare_pr_checkout(
+                    pr_commit=pr_commit,
+                    repo_row=repo_row,
+                    commit_sha=commit_sha,
+                    untrusted=untrusted,
+                    workspace_dir=workspace_dir,
+                    run_tmp_dir=run_tmp_dir,
+                )
             self._append_system_step(
                 run_id,
                 step_id="checkout",
                 step_name="Clone repository",
                 status="passed",
                 exit_code=0,
-                text=f"Checked out commit {commit_sha}\n",
+                text=f"Checked out commit {commit_sha}\n"
+                + (
+                    "Untrusted fork pull request: no secrets, saved credentials, Docker access, "
+                    "private network exceptions or dependency cache.\n"
+                    if untrusted
+                    else ""
+                ),
             )
+            run_secrets = choose_run_secrets(
+                secrets_dict,
+                default_branch_only,
+                remote_refs=slot_state.remote_refs,
+                commit_sha=commit_sha,
+                changed=changed,
+            )
+            if run_secrets.withheld:
+                self._append_system_step(
+                    run_id,
+                    step_id="secrets",
+                    step_name="Secrets",
+                    status="passed",
+                    exit_code=0,
+                    text=(
+                        "Not giving this run the secrets marked default branch only ("
+                        f"{', '.join(run_secrets.withheld)}), because {run_secrets.reason}.\n"
+                    ),
+                )
 
             if self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()
@@ -821,6 +1220,51 @@ class RunnerWorker:
                 workspace_dir=workspace_dir,
                 run_tmp_dir=run_tmp_dir,
             )
+
+            if not (self.settings.allow_dind_jobs and repo_row.get("allow_dind")):
+                # Jobs without Docker access mustn't ask act for it (ACT-31): checked after
+                # overlay files and a replacement workflow are written.
+                try:
+                    await asyncio.to_thread(
+                        check_docker_off_workspace,
+                        workspace_dir,
+                        workflow_arg,
+                        run_row.get("event_name") or "push",  # act's default event
+                    )
+                except DockerAccessRefused as exc:
+                    raise _WorkflowRefused(str(exc)) from None
+
+            # Reuse a recent identical pass if the repository allows it (raises _ResultReused).
+            reuse_args: dict[str, Any] = dict(
+                run_row=run_row,
+                repo_row=repo_row,
+                slot=slot,
+                commit_sha=commit_sha,
+                secrets_dict=run_secrets.given,  # what it really gets (ACT-32)
+                workflow_arg=workflow_arg,
+                ram_mb=req_ram_mb,
+                cpus=req_cpus,
+                job_firewall=has_firewall,
+                allowed_networks=allowed_networks,
+                pr_commit=pr_commit,
+                untrusted=untrusted,
+                cache_plan=self._cache_plan(run_row, commit_sha, slot_state, untrusted),
+            )
+            store_key_after_pass = await self._check_for_reusable_result(
+                workspace_dir=workspace_dir, **reuse_args
+            )
+
+            if not untrusted:  # fork pull request code never reads or saves the cache (ACT-3)
+                slot_state.cache = await self._open_run_cache(
+                    run_row=run_row, repo_row=repo_row, commit_sha=commit_sha, slot_state=slot_state
+                )
+            if slot_state.cache is not None and has_firewall:
+                await self._let_jobs_reach_the_cache(slot_state, allowed_networks)
+            if slot_state.cache is not None:
+                # Hide the token everywhere, including in job and step names.
+                masker = SecretMasker(
+                    [*mask_values, slot_state.cache.run.token]
+                )
 
             # Configure whole-run cgroup v2 limits inside the sidecar if enabled
             if ctl is not None:
@@ -837,20 +1281,28 @@ class RunnerWorker:
                     sampler.run_until_stopped(sampler_stop),
                     name=f"act-ci-metrics-{run_id}",
                 )
+            image_watcher = ImageUseWatcher(slot.docker_host, since=time.time())
+            image_watch_task = asyncio.create_task(
+                image_watcher.watch(), name=f"act-ci-images-{run_id}"
+            )
             try:
                 act_rc = await self._invoke_act(
                     run_id=run_id,
                     repo_row=repo_row,
                     run_row=run_row,
-                    secrets_dict=secrets_dict,
+                    secrets_dict=run_secrets.given,
                     workspace_dir=workspace_dir,
                     run_tmp_dir=run_tmp_dir,
                     workflow_arg=workflow_arg,
                     masker=masker,
                     deadline=deadline,
                     slot_state=slot_state,
+                    event_path=event_path,
+                    act_cwd=act_cwd,
                 )
             finally:
+                # What it has seen so far stays in image_watcher.refs.
+                image_watch_task.cancel()
                 sampler_stop.set()
                 if sampler_task is not None:
                     try:
@@ -897,13 +1349,39 @@ class RunnerWorker:
                     text=f"Run terminated by cgroup v2 OOM killer after exceeding {req_ram_mb} MB RAM limit.\n",
                 )
             elif act_rc == 0:
+                act_finished = True
                 final_status = "passed"
                 final_exit_code = 0
             else:
+                # 1 means a job failed. Others may have passed, and their entries can be saved.
+                act_finished = act_rc == 1
                 final_status = "failed"
                 final_exit_code = act_rc
                 final_error = f"act exited with code {act_rc}"
 
+            if final_status == "passed" and store_key_after_pass:
+                # The runner image was pulled during this run, so its ID is known now.
+                late_key, _ = await self._reuse_key_for_run(**reuse_args)
+                if late_key:
+                    self.db.set_run_reuse_key(run_id, late_key)
+
+        except _ResultReused as reused:
+            final_status = "passed"
+            final_exit_code = 0
+            final_error = None
+            self.db.set_run_reused_from(run_id, reused.original_run_id)
+            self._append_system_step(
+                run_id,
+                step_id="reuse",
+                step_name="Reuse a recent passing result",
+                status="passed",
+                exit_code=0,
+                text=(
+                    f"Run {reused.original_run_id} passed at {reused.finished_at} with the same "
+                    "commit, workflow, settings, secrets, runner image and act version, so its "
+                    "result was reused and nothing was run. Use Run again to run it anyway.\n"
+                ),
+            )
         except _RunCancelled:
             final_status = "cancelled"
             final_exit_code = -1
@@ -935,6 +1413,23 @@ class RunnerWorker:
                 status="cancelled",
                 text=f"Run killed after exceeding timeout ({timeout_seconds}s).\n",
             )
+        except _WorkflowRefused as exc:
+            final_status = "failed"
+            final_exit_code = 1
+            final_error = masker.mask(f"Not running this workflow: {exc}")
+            self._append_system_step(
+                run_id,
+                step_id="workflow-check",
+                step_name="Workflow check",
+                status="failed",
+                exit_code=1,
+                text=masker.mask(
+                    f"Not running this workflow: {exc}\n"
+                    "This repository isn't allowed to use Docker inside workflow jobs, so "
+                    "workflows can't ask for more access. See \"What jobs can reach on the "
+                    "network\" in the README.\n"
+                ),
+            )
         except _CloneFailed as exc:
             final_status = "failed"
             final_exit_code = exc.exit_code
@@ -963,7 +1458,17 @@ class RunnerWorker:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
-            cleanup_ok = await self._cleanup_and_reset_slot(slot_state)
+            cache, slot_state.cache = slot_state.cache, None
+            slot_state.remote_refs = ""
+            try:
+                if cache is not None:
+                    await asyncio.to_thread(self._close_run_cache, cache, save=act_finished)
+            finally:
+                try:
+                    if image_watcher is not None:
+                        await self._record_image_use(slot, image_watcher.refs)
+                finally:
+                    cleanup_ok = await self._cleanup_and_reset_slot(slot_state)
 
         finished_row = self.db.finish_run(
             run_id,
@@ -1024,6 +1529,50 @@ class RunnerWorker:
                 run_row.get("callback_url"), run_id, final_status
             )
 
+    def _job_allowed_networks(self, repo_row: dict[str, Any]) -> list[str]:
+        """The server's allowed networks plus the repository's own."""
+        return parse_networks(
+            [
+                *self.settings.job_allowed_networks,
+                *str(repo_row.get("job_allowed_networks") or "").split(),
+            ],
+            limit=2 * MAX_NETWORKS,
+        )
+
+    def _prepare_pr_checkout(
+        self,
+        *,
+        pr_commit: dict[str, Any],
+        repo_row: dict[str, Any],
+        commit_sha: str,
+        untrusted: bool,
+        workspace_dir: Path,
+        run_tmp_dir: Path,
+    ) -> tuple[Path, Path | None]:
+        """Check a PR checkout and write act's event file. Returns (event file, act's cwd)."""
+        expected = str(pr_commit["head_sha"]).lower()
+        if commit_sha.strip().lower() != expected:
+            raise _CloneFailed(
+                1,
+                f"Checked out {commit_sha} but the pull request commit is {expected}; "
+                "not running a different commit",
+            )
+        act_cwd: Path | None = None
+        if untrusted:
+            try:
+                prepare_untrusted_workspace(workspace_dir)
+            except UntrustedCodeRefused as exc:
+                raise _CloneFailed(1, f"Not running this fork pull request: {exc}") from None
+            # act reads .actrc from its working folder, so it runs from an empty one.
+            act_cwd = run_tmp_dir / "act-cwd"
+            act_cwd.mkdir(mode=0o700, exist_ok=True)
+        event_path = run_tmp_dir / "pr-event.json"
+        event_path.write_text(
+            json.dumps(build_pr_event(pr_commit, parse_github_repo(repo_row.get("git_url")))),
+            encoding="utf-8",
+        )
+        return event_path, act_cwd
+
     def _is_cancelled(
         self, run_id: str, slot_state: SlotState | None = None
     ) -> bool:
@@ -1071,6 +1620,8 @@ class RunnerWorker:
         masker: SecretMasker,
         deadline: float,
         slot_state: SlotState | None = None,
+        read_remote_refs: bool = False,
+        fork_check_repo_id: int | None = None,
     ) -> str:
         git_env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -1246,6 +1797,22 @@ class RunnerWorker:
             run_id,
             slot_state,
         )
+        if fork_check_repo_id is not None and github_store.is_fork_head_sha(
+            self.db, fork_check_repo_id, commit_sha
+        ):
+            read_remote_refs = True  # to see if a branch of this repository has it (ACT-3)
+        if slot_state is not None and (read_remote_refs or self.dep_cache.enabled):
+            # Read after checkout, so a push in between can only make the checks stricter. If
+            # this fails, the run just doesn't get the secrets that need it, or the cache.
+            refs_rc, refs_out = await self._exec_git_allow_fail(
+                [git, "ls-remote", "origin", "HEAD", "refs/heads/*", "refs/tags/*"],
+                workspace_dir,
+                git_env,
+                deadline,
+                run_id,
+                slot_state,
+            )
+            slot_state.remote_refs = refs_out if refs_rc == 0 else ""
         # Wipe credentials from run_tmp_dir immediately after git clone completes!
         for p in run_tmp_dir.iterdir():
             if p.is_file():
@@ -1427,6 +1994,9 @@ class RunnerWorker:
         artifact_addr: str | None = None,
         artifact_port: int | None = None,
         slot: Slot | None = None,
+        job: str | None = None,
+        event_path: Path | None = None,
+        cache_url: str | None = None,
     ) -> list[str]:
         """Build nektos/act v0.2.98 invocation using verified flags only (copy mode, JSON output)."""
         target_slot = slot or self.slot
@@ -1443,7 +2013,7 @@ class RunnerWorker:
                 "--pull=false",
                 "--concurrent-jobs",
                 str(max(1, self.settings.concurrent_jobs)),
-                "--no-cache-server",
+                "--no-cache-server",  # Act-CI runs its own: see cache_server.py
                 "--action-cache-path",
                 str(target_slot.cache_dir / "actions"),
                 "--container-daemon-socket",
@@ -1452,6 +2022,15 @@ class RunnerWorker:
                 str(secret_file),
             ]
         )
+        if cache_url is not None:
+            cmd.extend(["--env", f"ACTIONS_CACHE_URL={cache_url}"])
+        if not allow_dind:
+            # Raw sockets could send packets the job firewall doesn't expect (ACT-30). Jobs
+            # allowed Docker can turn the firewall off anyway, and may need ping.
+            cmd.extend(["--container-cap-drop", "NET_RAW"])
+            # act restricts workflow container options and host folder volumes itself when
+            # it has no Docker socket ("auto"); say so explicitly, so nothing can turn it off.
+            cmd.extend(["--container-options-policy", "restrict"])
         if allow_dind:
             cmd.extend(
                 [
@@ -1467,8 +2046,14 @@ class RunnerWorker:
             cmd.extend(["--artifact-server-port", str(port)])
         for label in ACT_PLATFORM_LABELS:
             cmd.extend(["-P", f"{label}={default_image}"])
+        if event_path is not None:
+            cmd.extend(["--eventpath", str(event_path)])
         if workflow_arg:
             cmd.extend(["-W", workflow_arg])
+        # Checked again here: the job ID becomes an act argument.
+        safe_job = validate_job_id(job)
+        if safe_job:
+            cmd.extend(["-j", safe_job])
         return cmd
 
     async def _invoke_act(
@@ -1484,6 +2069,8 @@ class RunnerWorker:
         masker: SecretMasker,
         deadline: float,
         slot_state: SlotState | None = None,
+        event_path: Path | None = None,
+        act_cwd: Path | None = None,
     ) -> int:
         target_state = slot_state or self.slots[0]
         target_slot = target_state.slot
@@ -1521,6 +2108,9 @@ class RunnerWorker:
             artifact_dir=artifact_dir,
             artifact_addr=artifact_addr,
             slot=target_slot,
+            job=run_row.get("job_filter"),
+            event_path=event_path,
+            cache_url=target_state.cache.url if target_state.cache is not None else None,
         )
 
         act_home = run_tmp_dir / "act-home"
@@ -1538,7 +2128,7 @@ class RunnerWorker:
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            cwd=str(workspace_dir),
+            cwd=str(act_cwd or workspace_dir),
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -1871,7 +2461,8 @@ class RunnerWorker:
             return
         if not self.db.claim_callback_delivery(run_id):
             return
-        payload = {"run_id": run_id, "status": status}
+        payload: dict[str, Any] = {"run_id": run_id, "status": status}
+        payload.update(self._callback_result_details(run_id))
         allow_loopback = self.settings.allow_loopback_callbacks
         try:
             validate_callback_url(callback_url, allow_loopback=allow_loopback)
@@ -1902,6 +2493,189 @@ class RunnerWorker:
             logger.warning("Callback delivery failed for %s: %s", run_id, exc)
             self.db.set_callback_status(run_id, "delivery_failed")
 
+    async def _check_for_reusable_result(
+        self,
+        *,
+        run_row: dict[str, Any],
+        repo_row: dict[str, Any],
+        slot: Slot,
+        commit_sha: str,
+        secrets_dict: dict[str, str],
+        workspace_dir: Path,
+        workflow_arg: str | None,
+        ram_mb: int | None,
+        cpus: float | None,
+        untrusted: bool = False,
+        **context: Any,
+    ) -> bool:
+        """Raise _ResultReused if an identical recent run passed and the repository allows reuse.
+
+        Runs after checkout (when the commit is known) and before act starts. Returns True when
+        the key couldn't be made only because the runner image isn't on the slot yet, so it can
+        be stored after a pass.
+        """
+        hours = int(repo_row.get("reuse_max_age_hours") or 0)
+        if hours <= 0:
+            return False
+        run_id = run_row["id"]
+
+        def note(text: str) -> None:
+            self._append_system_step(
+                run_id,
+                step_id="reuse",
+                step_name="Reuse a recent passing result",
+                status="skipped",
+                text=text + "\n",
+            )
+
+        if untrusted:
+            # Fork code never gets a result it didn't produce, and its result is never stored
+            # for others (ACT-3).
+            note("Not reused, because fork pull request runs always run.")
+            return False
+        reason = deployment_reason(
+            run_row.get("event_name"), read_workflow_texts(workspace_dir, workflow_arg)
+        )
+        if reason:
+            note(f"Not reused, because {reason}. Deployments always run.")
+            return False
+        key, why_not = await self._reuse_key_for_run(
+            run_row=run_row,
+            repo_row=repo_row,
+            slot=slot,
+            commit_sha=commit_sha,
+            secrets_dict=secrets_dict,
+            workflow_arg=workflow_arg,
+            ram_mb=ram_mb,
+            cpus=cpus,
+            untrusted=untrusted,
+            **context,
+        )
+        if key is None:
+            note(f"Not reused, because {why_not}.")
+            return why_not == _IMAGE_NOT_PULLED
+        self.db.set_run_reuse_key(run_id, key)
+        if run_row.get("skip_reuse"):
+            note("Not reused, because this run asked to always run.")
+            return False
+        original = self.db.find_reusable_run(
+            repo_id=repo_row["id"],
+            reuse_key=key,
+            is_private=bool(run_row.get("is_private")),
+            finished_since=reuse_cutoff_iso(hours),
+            exclude_run_id=run_id,
+        )
+        if original is None:
+            note(f"No identical run passed in the last {hours} hours, so this one runs.")
+            return False
+        raise _ResultReused(original["id"], str(original.get("finished_at") or ""))
+
+    async def _reuse_key_for_run(
+        self,
+        *,
+        run_row: dict[str, Any],
+        repo_row: dict[str, Any],
+        slot: Slot,
+        commit_sha: str,
+        secrets_dict: dict[str, str],
+        workflow_arg: str | None,
+        ram_mb: int | None,
+        cpus: float | None,
+        job_firewall: bool = False,
+        allowed_networks: list[str] | None = None,
+        pr_commit: dict[str, Any] | None = None,
+        untrusted: bool = False,
+        cache_plan: CacheAccess | None = None,
+    ) -> tuple[str | None, str]:
+        """The keyed hash of everything that affects this run, or (None, why not)."""
+        act_version = await self._act_version()
+        if not act_version:
+            return None, "the act version couldn't be read"
+        default_image = str(repo_row["default_image"])
+        image_id = await self._image_id(slot, default_image)
+        if not image_id:
+            return None, _IMAGE_NOT_PULLED
+        payload: dict[str, Any] = {}
+        if run_row.get("encrypted_payload"):
+            payload = json.loads(self.secret_box.decrypt_str(run_row["encrypted_payload"]))
+        overlay = payload.get("overlay") if isinstance(payload.get("overlay"), dict) else {}
+        inputs = ReuseInputs(
+            act_ci_version=ACT_CI_VERSION,
+            repo_id=int(repo_row["id"]),
+            git_url=str(repo_row["git_url"]),
+            commit_sha=commit_sha,
+            workflow_path=run_row.get("workflow_path"),
+            workflow_arg=workflow_arg,
+            event_name=run_row.get("event_name"),
+            job=run_row.get("job_filter"),
+            overlay={str(k): str(v) for k, v in overlay.items()},
+            replacement_workflow=payload.get("replacement_workflow") or None,
+            secrets=dict(secrets_dict),
+            default_image=default_image,
+            image_id=image_id,
+            platform_labels=ACT_PLATFORM_LABELS,
+            act_version=act_version,
+            ram_mb=ram_mb,
+            cpus=cpus,
+            budgets_enabled=self.settings.budgets_enabled,
+            allow_dind=bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind")),
+            concurrent_jobs=max(1, self.settings.concurrent_jobs),
+            artifact_server=os.environ.get("ACT_CI_ARTIFACT_SERVER", "0").lower()
+            in ("1", "true", "yes"),
+            timeout_seconds=max(1, int(repo_row.get("timeout_seconds") or 1800)),
+            is_private=bool(run_row.get("is_private")),
+            job_firewall=job_firewall,
+            allowed_networks=tuple(allowed_networks or ()),
+            pull_request=tuple(
+                (field, str(pr_commit.get(field) or ""))
+                for field in ("pr_number", "head_ref", "base_ref", "head_repo", "is_fork")
+            )
+            if pr_commit
+            else (),
+            untrusted=untrusted,
+            cache_read_scopes=cache_plan.read_scopes if cache_plan else (),
+            cache_save_scope=cache_plan.save_scope if cache_plan else None,
+        )
+        return compute_reuse_key(self.secret_box.derive_run_reuse_secret(), inputs), ""
+
+    async def _act_version(self) -> str | None:
+        if self._act_version_cache is None:
+            rc, out = await self._run_short_cmd([self.settings.act_binary, "--version"])
+            if rc == 0:
+                self._act_version_cache = parse_act_version(out)
+        return self._act_version_cache
+
+    async def _image_id(self, slot: Slot, image: str) -> str | None:
+        """The runner image's ID (digest) on the slot's Docker, or None if it isn't there."""
+        docker = self.settings.docker_binary
+        if not image or image.startswith("-") or not shutil.which(docker):
+            return None
+        rc, out = await self._run_short_cmd(
+            [docker, "-H", slot.docker_host, "image", "inspect", "--format", "{{.Id}}", image]
+        )
+        return parse_image_id(out) if rc == 0 else None
+
+    def _callback_result_details(self, run_id: str) -> dict[str, Any]:
+        """Extra callback fields, so a partial run is never read as a full pass."""
+        row = self.db.get_run(run_id) or {}
+        details: dict[str, Any] = {}
+        if row.get("job_filter"):
+            details["partial"] = True
+            details["job"] = row["job_filter"]
+        if row.get("reused_from_run_id"):
+            details["reused_from_run_id"] = row["reused_from_run_id"]
+        return details
+
+
+_IMAGE_NOT_PULLED = "the runner image isn't on this slot yet"
+
+
+class _ResultReused(Exception):
+    def __init__(self, original_run_id: str, finished_at: str) -> None:
+        super().__init__(original_run_id)
+        self.original_run_id = original_run_id
+        self.finished_at = finished_at
+
 
 class _RunCancelled(Exception):
     pass
@@ -1909,6 +2683,10 @@ class _RunCancelled(Exception):
 
 class _RunTimedOut(Exception):
     pass
+
+
+class _WorkflowRefused(Exception):
+    """The workflow asks for Docker access the run doesn't have."""
 
 
 class _CloneFailed(Exception):

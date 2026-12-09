@@ -6,7 +6,7 @@
 
 Self-hosted GitHub Actions CI service powered by [`nektos/act`](https://github.com/nektos/act), packaged as a one-click [umbrelOS](https://umbrel.com/) app.
 
-Act-CI runs `.github/workflows` locally against an isolated Docker-in-Docker sidecar. It has **no inbound GitHub integration** (no OAuth app, no webhooks, no public endpoints): it clones repositories using optional read-only credentials, and runs are triggered from its browser UI, REST API, or built-in Model Context Protocol (MCP) server over your LAN or Tailscale network.
+Act-CI runs `.github/workflows` locally against an isolated Docker-in-Docker sidecar. By default it has **no inbound GitHub integration** (no OAuth app, no webhooks, no public endpoints): it clones repositories using optional read-only credentials, and runs are triggered from its browser UI, REST API, or built-in Model Context Protocol (MCP) server over your LAN or Tailscale network. Optional, opt-in GitHub features can run new pull request commits and post results to GitHub: see [GitHub pull requests](#github-pull-requests-optional).
 
 > **Security notice:** Act-CI runs a privileged Docker-in-Docker sidecar container and executes workflow code from the repositories and overlays you run. Never mount the host Docker socket; install Act-CI only on an Umbrel or server you trust and keep it behind Umbrel's login and a private network (LAN / Tailscale).
 
@@ -20,7 +20,7 @@ Act-CI runs `.github/workflows` locally against an isolated Docker-in-Docker sid
 2. Add the community app store containing `yakitori-act-ci` (or open it directly once synced).
 3. Install **Act-CI** and click **Open**.
    - Umbrel's own login protects the browser UI and all admin routes automatically.
-   - Only `/api/*` and `/mcp` are exempted from Umbrel's cookie proxy (`PROXY_AUTH_WHITELIST`), where Act-CI enforces named bearer-token authentication and role-based access control.
+   - Only `/api/*` and `/mcp` are exempted from Umbrel's cookie proxy (`PROXY_AUTH_WHITELIST`), where Act-CI enforces named bearer-token authentication and role-based access control. The only exception is the optional GitHub webhook, `/api/v1/github/webhook`, which is off by default and checks GitHub's signature instead.
    - All mutable data lives under `${APP_DATA_DIR}/data`, and encryption/CSRF secrets are deterministically derived per install in `exports.sh` via `derive_entropy`. No `.env` editing or SSH is needed.
 
 ### Standalone with Docker Compose (VPS / Home Server)
@@ -45,7 +45,7 @@ Then open `http://localhost:8755`.
 
 Anyone who can use the admin pages controls Act-CI, including every repository's secrets. Workflow jobs must never be able to open them, so Act-CI has two protections:
 
-- **Separate networks:** in the included Compose files, jobs are on different networks from the web app. If you use your own Compose file, do the same: put each Docker sidecar on its own network, and keep `web` off it. Act-CI uses the sidecar's Docker through the shared socket file.
+- **Separate networks:** in the included Compose files, jobs are on different networks from the web app. If you use your own Compose file, do the same: put each Docker sidecar on its own network, and keep `web` off it. Act-CI uses the sidecar's Docker through the shared socket file. The optional [dependency cache](#dependency-cache) proxy is the only other service on a jobs network, and it can only reach the cache.
 - **Checks in the app:** without `ACT_CI_ADMIN_PASSWORD`, the admin pages only open if you connect directly from the same computer, using a local address such as `http://localhost:8755`. An SSH tunnel that ends on that computer works too. Other computers, other containers, other host names and requests that show they came through a proxy are refused. The only exception is a proxy listed in `ACT_CI_LOGIN_PROXIES`.
 
 **If you use Tailscale Serve, Caddy, nginx or any other reverse proxy, set `ACT_CI_ADMIN_PASSWORD`.** Jobs may be able to reach a proxy on the same server, and some proxies don't show that they passed on a request. On Umbrel, keep **Require Umbrel login** on for Act-CI.
@@ -59,9 +59,77 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_ADMIN_PASSWORD` | unset | **Recommended.** Requires a password to open the admin pages. `/api/*` and `/mcp` still use bearer tokens, and `/healthz` stays open. Without a password, see [Who can open the admin pages](#who-can-open-the-admin-pages). |
 | `ACT_CI_LOGIN_PROXIES` | unset | Only used without a password. Proxies that **check logins themselves**, as a comma-separated list of IP addresses, networks such as `10.0.0.0/24`, or `gateway` for the container's default gateway. **Every request from these addresses can open the admin pages**, so never include an address that jobs can use. If the proxy runs on this computer, make sure jobs can't reach Act-CI through another one there. |
 | `ACT_CI_PUBLISHED_HOST` | `ACT_CI_LISTEN_HOST` (`127.0.0.1`) in Compose / unset on Umbrel | Host address published by Compose. If set to a non-loopback address without `ACT_CI_ADMIN_PASSWORD`, Act-CI refuses to start. |
-| `ACT_CI_ALLOW_DIND_JOBS` | `1` in Compose / `0` when unset | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). Disabled (`0`) when omitted on Umbrel. |
+| `ACT_CI_ALLOW_DIND_JOBS` | `0` in `docker-compose.vps.yml`, `docker-compose.multi.yml` and when unset / `1` in `docker-compose.yml` | Enables the per-repository **Allow Docker inside workflow jobs** toggle on the Repos page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). **Jobs of a repository with it on can probably take over the server**, including the master key, the database and every repository's secrets, because the sidecar is privileged. Only allow it for repositories you fully trust. Disabled (`0`) when omitted on Umbrel. `docker-compose.multi.yml` set it to `1` up to 0.2.1, so check this when you update. |
+| `ACT_CI_JOB_ALLOWED_NETWORKS` | unset | Private IP addresses or networks that **every** repository's jobs may reach, separated by commas, such as `192.168.1.20, 10.0.5.0/24`. See [What jobs can reach on the network](#what-jobs-can-reach-on-the-network). |
 | `ACT_CI_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
-| `ACT_CI_CONCURRENT_JOBS` | `1` | Maximum concurrent jobs `act` runs within a workflow run. |
+| `ACT_CI_CONCURRENT_JOBS` | `1` | How many jobs of one run `act` runs at the same time. Each extra job needs its own RAM, so measure first: see [Running a run's jobs in parallel](#running-a-runs-jobs-in-parallel). |
+| `ACT_CI_PRUNE_UNTIL` | `168h` | How long an image can go unused before image cleanup (every 6 hours) deletes it from a slot's Docker. An image counts as used when a run creates a container from it, so an image used at least once a week is never deleted. An image no run has used yet counts from when Act-CI first saw it. Images in use are never deleted. Unused build cache older than this is also deleted. |
+| `ACT_CI_RAM_BUDGET_MB` | unset | RAM in MB that all running runs may share. Set it together with `ACT_CI_CPU_BUDGET` to enforce [RAM and CPU limits](#ram-and-cpu-limits). |
+| `ACT_CI_CPU_BUDGET` | unset | CPU cores that all running runs may share. |
+| `ACT_CI_DEFAULT_RUN_RAM_MB` | `4096` | RAM limit for a run when nothing else sets one (only with a budget). |
+| `ACT_CI_DEFAULT_RUN_CPUS` | `2` | CPU limit for a run when nothing else sets one (only with a budget). |
+| `ACT_CI_GITHUB_POLL_SECONDS` | `60` | How often Act-CI checks GitHub for new pull request commits, in seconds (at least 15). Only used for repositories with **Run new PR commits** turned on. |
+| `ACT_CI_CACHE_MAX_MB` | `0` (off) | Maximum total size of saved dependency caches, in MiB, for example `5120`. In Compose, also set `COMPOSE_PROFILES=cache`. See [Dependency cache](#dependency-cache). |
+| `ACT_CI_CACHE_DIR` | `/var/run/actci-cache` in Compose / unset | Folder shared only between `web` and the cache proxies. `web`'s cache server listens there, and each proxy writes the address jobs use to reach it. |
+| `ACT_CI_CACHE_ADDRESS` | unset | Only for setups without a cache proxy. An IPv4 address on the server running Act-CI that jobs can reach, but that isn't public. Act-CI's cache server listens there, on a random port, instead of in `ACT_CI_CACHE_DIR`. |
+
+### What jobs can reach on the network
+
+Each Docker sidecar in the included Compose files has a firewall for jobs. Jobs can use DNS and the internet, but not:
+
+- private networks: `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`, which includes this server through its Docker networks
+- the tailnet and carrier-grade NAT: `100.64.0.0/10`
+- link-local addresses, including cloud metadata: `169.254.0.0/16` (`169.254.169.254`) and `fe80::/10`
+- IPv6 unique local addresses: `fc00::/7`, including `fd00:ec2::254` and Tailscale's IPv6 addresses
+
+If a workflow needs a private service, such as a package server on your LAN, list its address in the repository's **Private networks jobs may reach** field on the Repos page. Use `ACT_CI_JOB_ALLOWED_NETWORKS` for addresses every repository may reach, such as a private registry mirror. Before each run, Act-CI tells the sidecar which networks that run may reach. If the sidecar doesn't confirm within 20 seconds, the run fails without starting.
+
+Limits:
+
+- Jobs can still reach this server's public IP addresses, like anything else on the internet.
+- When a run uses the [dependency cache](#dependency-cache), Act-CI also lets its jobs reach the cache's address on its one TCP port (usually the slot's cache proxy). You don't need to add an exception for it. Everything else on that network stays blocked.
+- Job containers of repositories not allowed to use Docker inside workflow jobs run without the `NET_RAW` capability (act's `--container-cap-drop NET_RAW`), so they can't send hand-made packets. In those jobs `ping` doesn't work, nor do other tools that need raw sockets, such as `tcpdump`, `arping` or `nmap`'s SYN scan. act applies this to job containers only: service containers and Docker container actions may keep `NET_RAW`. Jobs of repositories allowed to use Docker keep it.
+- Jobs of a repository allowed to use Docker inside workflow jobs can turn the firewall off. None of the checks below apply to them.
+- For every other run, act is started with `--container-options-policy restrict`, and Act-CI also checks what act will run (after overlay files and a replacement workflow are written) and refuses the run before act starts if it asks for more access. Without a chosen workflow, only the workflows whose `on:` includes the run's event (`push` if none) are checked, plus the local reusable workflows they call; a workflow whose `on:` can't be read is checked anyway. The checks:
+  - `options` of a job `container` or a service: only `--shm-size`, `--memory`/`-m`, `--memory-swap`, `--memory-reservation`, `--memory-swappiness`, `--cpus`, `--cpu-shares`/`-c`, `--cpuset-cpus`, `--cpuset-mems`, `--cpu-period`, `--cpu-quota`, `--blkio-weight`, `--pids-limit`, `--ulimit`, `-e`/`--env`, `--user`/`-u`, `--workdir`/`-w`, `--hostname`/`-h`, `--domainname`, `--tmpfs` (not over `/`, `/proc`, `/sys`, `/dev`, `/run` or `/var/run`), `--label`/`-l`, `--entrypoint`, the `--health-*` options, `--stop-signal`, `--stop-timeout`, `--add-host`, `--dns*`, `--expose`, `--platform`, `--name`, `--network-alias`, `--ipc` (`host`, `private`, `shareable` or `none`), `--init`, `--read-only` and `--no-healthcheck`. `--ipc=host`, which Playwright recommends for Chromium, is fine: jobs run on the slot's Docker sidecar, so `host` is the sidecar's own IPC namespace, not the server's. Everything else, such as `--privileged`, `--cap-add`, `--network`, `--pid`, `--device`, `--security-opt`, `--userns`, `-v` and `--mount`, is refused.
+  - `volumes` of a job `container` or a service: only named volumes (`name:/path`) and anonymous ones (`/path`). Folders of the Docker host, such as its Docker socket, are refused.
+  - Expressions in `options`, `volumes` or keys, and a `container` or service set by one expression. `container: ${{ matrix.image }}` is allowed when every value of `image` in the job's `matrix` (including `include` entries) is plain text, because then it can only name an image; otherwise write `container: {image: ${{ matrix.image }}}`.
+  - Local reusable workflows (`./.github/workflows/...`) are checked too. Reusable workflows from other repositories are allowed, but Act-CI can't check them: act fetches them itself, and only act's `--container-options-policy restrict` limits their containers. Fork pull request runs refuse them.
+  - Expressions used as keys anywhere in a workflow (act evaluates them, and `${{ insert }}` can add a whole `container`).
+  - act itself ignores flags in the repository's `.actrc` that would give jobs more access or read files outside the run, such as `--privileged`, `--container-options`, `--network`, `--userns`, `--container-cap-add` or `--secret-file`. It still follows `-W`/`--workflows`, so Act-CI refuses an `.actrc` that sets `-W`, `--workflows`, `-C` or `--directory`, or uses environment variables (`$`). Choose the workflow when you start the run instead.
+  - YAML that act could read differently from Act-CI, such as YAML tags (`!!binary`), merge keys (`<<`) and repeated keys.
+- If the sidecar can't set up its firewall, it stops, and Compose restarts it. If only IPv6 rules fail, it turns IPv6 off for jobs.
+- If you use your own Compose file, copy the sidecar's start-up script, including the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`. Without it, jobs aren't blocked, and approved fork pull request runs fail without starting. The umbrelOS app needs the same change in its own Compose file.
+
+### Dependency cache
+
+This makes `actions/cache` work, and the built-in caching in actions such as `setup-go`, `setup-node` and `setup-python`. It's **off by default**.
+
+**What it speeds up:** only downloads that workflows save with these actions, usually dependency installs such as `pip install` or `npm ci`. It doesn't keep tools, Docker images, build output or browsers between runs, and it doesn't make slow tests faster. In one test with `act`'s own cache, a run that installed Python and Node packages went from 59 s to 48 s.
+
+**Cache API version:** it uses version 1 of GitHub's cache API, the same as `act`'s own cache server, so actions that work with `act`'s cache work here too. GitHub has moved to a newer API, and a future release of these actions may drop version 1. If that happens, pin the older action version, or turn the cache off.
+
+**To turn it on with Compose**, set both of these, for example in `.env`, then run `docker compose up -d` again:
+
+```bash
+ACT_CI_CACHE_MAX_MB=5120
+COMPOSE_PROFILES=cache
+```
+
+`COMPOSE_PROFILES=cache` starts a small cache proxy for each slot (`cache`, or `cache-0` and `cache-1` in `docker-compose.multi.yml`). Use the same profile when you stop the stack, or the proxies keep running. Without a proxy, runs go ahead without the cache, and the **Repositories** page says why. Without Compose, set `ACT_CI_CACHE_ADDRESS` instead.
+
+- **Each repository has its own cache.** If you delete a repository or change its Git URL, its old cache is never used again.
+- **Branches:** as on GitHub, a run of the latest commit on a branch saves to that branch's entries. It reads its branch's entries first, then the default branch's. Other branches never see them. Runs of the latest commit on the default branch save to the default branch's entries, which every branch can read. Act-CI checks which branch a commit is on with the Git server, not from what the run asked for. **Run the default branch after merging**, so new branches start with its cache.
+- **Who can't save:** runs with an overlay or replacement workflow, runs of tagged commits, and runs that are cancelled, time out or go over their memory budget. They can still read the cache. Jobs in a run that can't save can share entries with each other, but those entries are deleted when the run ends. Other commits, including those only in pull requests from forks, can't use the cache at all.
+- **Saving at the same time:** runs can save at the same time without replacing each other's entries. If they save the same key, the first one is kept.
+- **Expiry:** entries are deleted after 7 days without use, or 30 days in total, checked every hour. As on GitHub, entries never change, so use a new key when the contents change.
+- **Disk space:** all repositories share one limit. When saved entries go over it, the ones that haven't been used for longest are deleted first, from any repository. **So one repository that saves a lot can push out other repositories' entries.** Set the limit large enough for all of them. Each active run can also upload up to the same limit. Uploads are refused if they would leave less than 1 GiB of disk space free. Deleted entries that are still being downloaded use space until those downloads finish. If a cache can't be saved or used, the run continues without it.
+- **Network:** jobs never reach the `web` container. Each slot's proxy is only on that slot's jobs network, and only passes requests on to `web`'s cache server through `ACT_CI_CACHE_DIR`. That server only answers cache requests. Each run gets a random token in its cache address, which is hidden in logs, and every request must include it. A run's token only works while the run is active, and only for its own repository's entries. Connections that don't send a valid token within 10 seconds are closed, and can't use the connections a run needs. The [job firewall](#what-jobs-can-reach-on-the-network) lets jobs reach only the proxy's address and port, and only for runs that use the cache.
+- **Clearing:** admins can clear every cache on the **Repositories** page.
+
+Workflows should never cache secrets. Repositories allowed to use Docker can still affect later runs on that slot's Docker, which could also affect what those runs save, so only allow this for repositories you trust.
+
+**Umbrel:** the Umbrel app doesn't include the cache proxy yet, so leave the cache off there.
 
 ---
 
@@ -78,9 +146,18 @@ Optional environment variables for standalone Linux / classic Docker deployments
    - **Default Runner Image:** Container image mapped to `ubuntu-latest` / `ubuntu-24.04` / `ubuntu-22.04` / `ubuntu-20.04` (defaults to `catthehacker/ubuntu:act-22.04`).
    - **Per-Run Timeout:** Maximum run wall-clock duration in seconds before overdue containers are terminated (`timed_out`).
    - **Workflow Secrets:** Optional `KEY=VALUE` lines passed to `act`.
+   - **Max Active Runs** and **Queue Priority:** optional, see [Sharing the queue fairly](#sharing-the-queue-fairly).
+   - **Cancel Outdated Branch Runs** and **Default Branch:** optional, off by default, see [Cancel outdated branch runs by default](#cancel-outdated-branch-runs-by-default-per-repository).
+   - **Default branch only secrets:** The same, for deploy keys and anything a branch must not read. See [Secrets only for the default branch](#secrets-only-for-the-default-branch).
 3. Click **Add Repository**.
    - Clone credentials and workflow secrets are encrypted at rest with Fernet (`AES-128-CBC` + `HMAC-SHA256`), never returned by any API or UI response, and automatically masked (`***`) in run logs.
 4. Click **Run** next to any repository to queue an immediate run from `HEAD`, or use the **Runs** page to specify a branch, tag, commit SHA, or workflow file.
+
+### Secrets only for the default branch
+
+Every run of a repository gets its secrets, whatever branch it runs. Anyone who can push a branch, or trigger a run with an `operator` token, can read them. For deploy keys and other secrets a branch must not read, put them in **Default branch only secrets**, or tick them under that box when editing the repository.
+
+A run gets these secrets only if the commit it checked out is the latest commit on the repository's default branch. Act-CI asks the Git server (`git ls-remote`) just after checkout; the ref someone asked for doesn't count. Runs of other branches, tags and older commits don't get them, and neither do runs with an overlay or a replacement workflow. The run's log says which secrets it didn't get and why. Other secrets work as before.
 
 ---
 
@@ -91,13 +168,29 @@ Optional environment variables for standalone Linux / classic Docker deployments
 
 | Role | Capabilities |
 | --- | --- |
-| `operator` | Trigger runs (including overlays, replacement workflows, and `private` runs), cancel runs, list repos, and read all run statuses and logs. |
+| `operator` | Trigger runs (including overlays, replacement workflows, and `private` runs), cancel runs, list repos, set repository and workflow RAM and CPU limits, and read all run statuses and logs. |
 | `viewer` | List repos, list runs, read run status for all runs, and read logs of **non-private** runs only (`private: true` logs and overlays are forbidden). |
 
 3. Click **Create Token** and copy the `actci_...` token immediately.
    - The plaintext token is shown **once**; only its `SHA-256` hash is stored in SQLite.
    - Every API and MCP request (reads and denials included) is recorded in the append-only **Activity** audit log.
    - Click **Revoke** at any time to immediately invalidate a token.
+
+---
+
+## Sharing the Queue Fairly
+
+By default, queued runs start oldest first. Two optional settings share the queue between agents and repositories. Without them, the queue works as before.
+
+| Setting | Where | Default | Effect |
+| --- | --- | --- | --- |
+| **Max active runs** | Each repository (Repos page) and each operator token (Tokens page) | blank (no limit) | Most runs of that repository, or started with that token, that run at the same time. Other runs wait and runs from others go first. |
+| **Queue priority** | Each repository and each operator token | `0` | A whole number from -10 to 10. A run's priority is its repository's plus its token's. Each point lets a run go ahead of runs queued up to 10 minutes earlier. |
+
+- Priority is a head start, not a strict order, so low priority runs still reach the front. A large run that has waited `ACT_CI_MAX_SKIP_WAIT_SECONDS` still gets space saved for it, as before.
+- Only runs that are running count toward a limit, so cancelled runs, slots waiting for a failed cleanup, and runs failed by a restart never use it up. Runs started from the admin UI have no token, so only their repository's limit applies.
+- Queued runs show why they wait in `wait_reason`, for example "Waiting for this repository's limit of 2 active runs". Reasons never name other runs that a viewer may not see.
+- `GET /api/v1/repos` and the MCP `list_repos` tool show each repository's `max_active_runs` and `queue_priority`. Change them on the Repos page.
 
 ---
 
@@ -193,6 +286,60 @@ Replaced runs end with status `cancelled`, record `replaced_by_run_id` and `erro
 
 > **Do not use `cancel_outdated` for deployments or release workflows.** Cancelling a running job stops its containers immediately and does **not** roll back side effects it already performed.
 
+### Run only one job
+
+Pass `"job"` with a job ID from the workflow to run just that job (Act-CI passes it to `act -j`). Jobs it `needs` run too. The MCP `trigger_run` tool and the **Run workflow** form in the UI have the same option.
+
+```bash
+curl -sS -X POST "$ACT_CI_URL/api/v1/runs" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"repo": "my-service", "ref": "a1b2c3d4", "job": "unit-tests"}'
+```
+
+A job ID starts with a letter or `_` and uses only letters, digits, `-` and `_` (up to 100 characters); anything else is refused. `act` 0.2.98 runs one job at a time, so only one job can be chosen.
+
+These runs are **partial**: the API, MCP, callback and UI show `"partial": true` and the job, so a pass only means that job passed. A partial pass doesn't clear **Needs you**.
+
+### Reuse a recent passing result (opt-in)
+
+This is **off by default**. To turn it on for a repository, edit it on the **Repos** page and set **Reuse a recent passing result** to a number of hours (1 to 168; 0 turns it off).
+
+When it's on, Act-CI checks each run **after checkout and before `act` starts**, because a branch or tag only becomes a commit then. If an identical run passed within that many hours, the new run doesn't run anything. It ends as `passed` with `"reused": true` and `"reused_from_run_id"` pointing to the original (the callback also includes `reused_from_run_id`). The run page links to the original and has a **Run again** button that always runs.
+
+Everything below must match. It's kept as one keyed hash (HMAC-SHA256 with a key derived from the master key), so secrets, overlays and workflow text are never stored in clear:
+
+- repository and clone URL, commit, workflow path, event and chosen job
+- overlay files and the replacement workflow
+- the secrets the run really gets, so a run that doesn't get [default branch only secrets](#secrets-only-for-the-default-branch) never reuses one that did
+- the runner image name and its image ID on the slot's Docker, and the `act` and Act-CI versions
+- RAM and CPU limits, Docker-in-jobs, concurrent jobs, the artifact server setting and the timeout
+- the privacy setting: private runs only reuse private runs, and standard runs only standard ones
+- the [job firewall](#what-jobs-can-reach-on-the-network) and the private networks the run may reach
+- what the run may do with the [dependency cache](#dependency-cache): off, read only, or which entries it saves to
+- for GitHub pull request runs, the pull request's number, branches and head repository
+
+**Never for fork pull requests.** Approved fork runs always run, and their results are never reused by other runs.
+
+Only runs that really ran and passed are reused, never a reused result. If the runner image isn't on the slot yet, or `act --version` can't be read, the run just runs.
+
+**Never for deployments.** A run always runs if its event is `deployment`, `deployment_status` or `release`, if a workflow it uses has an `environment:` key, or if a workflow's file name or `name:` mentions deploy, release or publish. Act-CI can't spot every deployment, so pass `"reuse": false` (API and MCP) for anything else that changes the outside world, or leave reuse off for that repository.
+
+> **The same commit doesn't always give the same result.** Actions referenced by tag, such as `actions/checkout@v4`, can change without your commit changing, and so can other container images a workflow uses (`container:`, `services:`, `docker://` steps), downloaded packages and any outside service a workflow calls. Reuse assumes none of this changed. Pin actions to a commit SHA, or leave reuse off when that matters.
+
+### Cancel outdated branch runs by default (per repository)
+
+Turn on **Cancel outdated branch runs** for a repository on the Repos page (off by default). Then, without the request asking:
+
+- A run on a branch gets the branch name as its `group` (a branch name that isn't a valid group name, such as `feat+x` or one over 128 characters, gets a cleaned-up name plus a short hash), and replaces older queued or running runs of the **same branch, workflow and event**. Runs of other workflows, branches and repositories are left alone.
+- Runs with overlay files or a replacement workflow never replace other runs and are never replaced, and a private run and a public run never replace each other (this also applies to a request with its own `group`).
+- An identical request (same repository, ref, workflow, event, group, `private`, `callback_url` and limits, with no overlay or replacement workflow) **merges** into the run already waiting in the queue: the response is that run, with `"merged_into_existing": true`. Queued runs fetch the branch when they start, so they test the newest commit either way.
+- Runs on `HEAD`, `main`, `master`, the repository's **Default branch** setting, tags and commit SHAs are **never cancelled**, because they may deploy. Act-CI can't tell a tag from a branch by its name alone, so it treats `refs/tags/...`, `refs/pull/...`, names that look like versions (`v1.2`, `2.0.1`) and hex commit SHAs as "not a branch". Write a branch as `refs/heads/NAME` to make it clear.
+- A request with its own `group` cancels older runs in that group, except runs on the refs above.
+- [GitHub pull request runs](docs/github.md) use the group `pr-<number>`. Only a newer commit of the same pull request replaces them: a branch called `pr-7`, or a request that uses that group, never cancels a pull request run or merges into one, and a pull request run never cancels them.
+
+A request can still choose: send `"cancel_outdated": false` or `"group": ""` to turn all of this off for one run, its own `group`, or `"cancel_outdated": true` to cancel as before. `GET /api/v1/repos` and the MCP `list_repos` tool show `cancel_outdated_branches` and `default_branch` for each repository.
+
 ### Poll status, fetch logs, or cancel
 
 ```bash
@@ -209,6 +356,116 @@ curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
   "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/cancel"
 ```
 
+Each step keeps up to 2 MiB of log text. Act-CI stores it in small pieces, so saving new output takes the same time however long the log is. The first start after upgrading from 0.2.1 or older moves existing logs into this format once (about 1 s per 200 MiB of logs).
+
+**Before upgrading from 0.2.1 or older:**
+
+- **Free disk space:** the move happens in one transaction and needs free space on the data volume up to about the size of all saved logs (the size of `act_ci.db` is an upper bound). If the disk fills up, the move is undone and Act-CI doesn't start; free some space and start it again. Nothing is lost.
+- **Back up the database first** (see [backups](docs/vps.md#3-backups-database-and-master-key)). After the move, 0.2.1 can't read the logs: if you go back to 0.2.1 with the upgraded database, every run shows an empty log. Restore the backup instead (see [rollback](docs/vps.md#5-rollback)); runs made after the upgrade are then lost.
+
+**Where time and RAM go.** Each step in the logs has `duration_seconds` (empty while it runs; `act` reports whole seconds). In a run's `resources`, `sampled_peak_ram_bytes` is the most RAM the run's containers used at once, as `docker stats` shows it (without page cache the kernel can free). It's sampled every `ACT_CI_METRICS_SAMPLE_INTERVAL_SECONDS` (default 2), so very short spikes can be missed. When `measurement_source` is `cgroup_v2`, `peak_ram_bytes` is the cgroup's peak, which also counts page cache, so it's usually higher than the RAM the run needs. Single-run details also list `containers`, each with its sampled peak RAM and CPU. The run page shows the same figures.
+
+### Drain before a restart
+
+Restarting Act-CI fails every active run. To update without failing any, turn on **drain mode** first: no new runs start, active runs finish, and queued runs stay queued.
+
+- **UI:** click **Drain** on the Runs page. The page shows how many runs are still active, then **Safe to restart**.
+- **API:** `POST /api/v1/queue/drain` with `{"draining": true}` (operator tokens), and `GET /api/v1/queue` to see `active_runs`, `queued_runs` and `safe_to_restart` (any token).
+- **MCP:** `set_drain_mode` and `get_queue_status`.
+- **Signal:** `SIGUSR1` turns drain mode on and `SIGUSR2` turns it off, for example `docker compose kill -s SIGUSR1 web`.
+
+```bash
+curl -sS -X POST "$ACT_CI_URL/api/v1/queue/drain" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"draining": true}'
+
+# Wait until "safe_to_restart" is true, then restart or update Act-CI
+curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" "$ACT_CI_URL/api/v1/queue"
+```
+
+While draining, queued runs show the `wait_reason` "Act-CI is draining". New runs can still be queued, including [GitHub pull request runs](docs/github.md) found by checks or webhooks; they start once draining ends. Drain mode is **not kept across a restart**: after the restart, queued runs start as normal, so a forgotten drain can't leave the queue stopped. Turning drain mode off also lets the queue continue.
+
+---
+
+## RAM and CPU limits
+
+Each run gets a RAM limit and a CPU limit. Act-CI uses the first one that is set, in this order:
+
+1. **Request:** `ram_mb` and `cpus` given when the run is started (API, MCP or the Runs page).
+2. **Workflow:** the limit saved for the workflow file the run names, such as `.github/workflows/ci.yml`. It doesn't apply to runs that name no workflow or use a replacement workflow.
+3. **Repository:** the repository's default limit.
+4. **Server default:** `ACT_CI_DEFAULT_RUN_RAM_MB` and `ACT_CI_DEFAULT_RUN_CPUS`.
+
+RAM and CPU are chosen separately, so a workflow can set only RAM and still use the repository's CPU limit. The run page shows where each limit came from.
+
+Limits are only enforced when the server has a budget (`ACT_CI_RAM_BUDGET_MB` and `ACT_CI_CPU_BUDGET`). No limit can be higher than the budget, and Act-CI says so when you try to save one that is. Without a budget, limits are saved and shown but not enforced.
+
+To set them, open **Repos** and click **Limits** next to a repository. Blank values clear a limit. Saving other repository settings never changes its limits.
+
+Over the API, `operator` tokens can set limits and `viewer` tokens can read them. Each call replaces both values; a missing or `null` value clears it. Clearing both values of a workflow makes it use the repository's defaults again:
+
+```bash
+# Read a repository's limits, its workflow limits and the server budget
+curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" "$ACT_CI_URL/api/v1/repos/my-service/limits"
+
+# Repository default: 4 GB RAM, 2 CPUs
+curl -sS -X PUT "$ACT_CI_URL/api/v1/repos/my-service/limits" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" -H "Content-Type: application/json" \
+  -d '{"ram_mb": 4096, "cpus": 2}'
+
+# One workflow: 6 GB RAM, CPU from the repository default
+curl -sS -X PUT "$ACT_CI_URL/api/v1/repos/my-service/limits" \
+  -H "Authorization: Bearer $ACT_CI_TOKEN" -H "Content-Type: application/json" \
+  -d '{"workflow": ".github/workflows/e2e.yml", "ram_mb": 6144}'
+```
+
+The MCP tools `get_resource_limits` and `set_resource_limits` do the same.
+
+### Suggested RAM limits
+
+The **Limits** page also suggests a RAM limit once a workflow has at least 10 comparable runs: the highest whole-run RAM peak plus 30%. Comparable runs have the same repository, workflow and event, passed or failed, had no overlay or replacement workflow, and ran every job (runs of only one job don't count). Only peaks measured by cgroup v2 count, never sampled ones, so suggestions need a RAM and CPU budget. A run that ran out of memory isn't used: it only shows that its limit was too low, and the page warns when that limit was as high as the suggestion.
+
+Nothing is applied automatically. Click **Use** to save a suggestion as the workflow's RAM limit (or as the repository default for runs that named no workflow). The CPU limit stays as it is.
+
+## Running a run's jobs in parallel
+
+`ACT_CI_CONCURRENT_JOBS` sets how many jobs of one run `act` starts at the same time (its `--concurrent-jobs` option). It applies to every run on the server. The default, `1`, runs a run's jobs one after another. Jobs that wait for others with `needs` still wait, and each matrix entry is a separate job.
+
+**RAM cost:** every job that runs at the same time has its own job container, plus any service containers and anything it starts, such as browsers or test workers. Peak RAM grows roughly with the number of jobs that overlap: with `2`, plan for about the sum of the two heaviest jobs that can run together. CPU is shared too. All of this stays inside the run's RAM and CPU limit when the server has a budget, so a run that fitted before can run out of memory. Without a budget, it uses the server's RAM directly.
+
+**Measure before raising it:**
+
+1. Run the workflow a few times with the current value. On each run page, note the duration and the **peak RAM**. Peaks are only exact (cgroup v2) when the server has a RAM and CPU budget; without one, they are sampled and can miss short spikes.
+2. Compare the peak with the run's RAM limit (shown on the run page) and, without a budget, with the server's free RAM (for example `free -m` on the server).
+3. Raise the value by one only if about twice the heaviest job still fits with some room to spare. If not, raise the run's RAM limit first (see [RAM and CPU limits](#ram-and-cpu-limits)), or leave it.
+4. Restart Act-CI with the new value, run the same workflow again, and compare the duration and peak RAM. Keep the new value only if runs are faster and no run ran out of memory. Otherwise go back.
+
+## Impact page
+
+**Impact** shows, for the last 7, 30, 90 or 365 days:
+
+- how long runs waited before starting (average, median, 95th percentile and longest),
+- time at full capacity (every slot busy) and time with runs waiting in the queue,
+- how many runs were replaced by a newer run (`cancel_outdated`),
+- how many runs [reused a recent passing result](#reuse-a-recent-passing-result-opt-in) instead of running,
+- an **estimated GitHub cost avoided**.
+
+The estimate is off until you set a rate (US dollars per minute, such as the price of the GitHub-hosted runner you would otherwise use) and choose the repositories to count. Act-CI can't tell which repositories are private, and GitHub doesn't charge for public ones. Only completed work counts: jobs of runs that passed or failed, where every step finished, each rounded up to a full minute. Act-CI's own clone and cleanup steps, and cancelled, timed-out and replaced runs, don't count. GitHub's included minutes and your server's costs aren't subtracted, and jobs may take a different time on GitHub. The page lists these assumptions.
+
+---
+
+## GitHub pull requests (optional)
+
+All off by default, and set up on the **GitHub** page. Full guide: [docs/github.md](docs/github.md).
+
+- **Run new PR commits** (per repository): Act-CI checks GitHub for open pull requests and runs each new head commit once, with `cancel_outdated` and group `pr-<number>`. Uses a separate read-only token (*Pull requests: Read-only*).
+- **Fork pull requests** never run on their own. An admin approves each new commit on the **GitHub** page, and Act-CI records who approved which commit. Approved fork runs get no secrets, no saved credentials, no Docker access, no private network exceptions (not even the server-wide ones) and no dependency cache, and Act-CI refuses fork code that asks act for more access. A fork commit can't be run any other way: runs asked for by hand (UI, API or MCP) refuse fork commits Act-CI has seen and, for repositories with **Run new PR commits** on, refs containing `pull/<number>`, and fork runs have no **Re-run commit** button. A run that checks out a known fork commit without approval fails, unless the Git server lists that commit as the head of one of the repository's branches (for example after a fast-forward merge). **Use a dedicated server for untrusted code**: the sidecars are privileged.
+- **Webhook**: optional `POST /api/v1/github/webhook`, which answers `404` until you turn it on. Requests must be signed with your webhook secret. Expose only that path, never the whole app; on Umbrel it's already covered by `/api/*` in `PROXY_AUTH_WHITELIST`, so don't change the whitelist.
+- **Post results** (per repository): posts `pending`, then `success`, `failure` or `error` to the tested commit as `act-ci/<workflow>` (`act-ci/pr/<workflow>` for PR runs). A run of only one job reports as `act-ci/<workflow>/<job>`, so it never replaces the whole workflow's result. Uses a separate token with only *Commit statuses: Read and write*. If GitHub can't be reached, the run's result doesn't change.
+
+The GitHub tokens and the webhook secret are encrypted at rest, never given to workflows, and masked in logs.
+
 ---
 
 ## Connecting Coding Agents via MCP
@@ -217,11 +474,15 @@ Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer toke
 
 - `list_repos` *(viewer, operator)*
 - `register_repo` *(operator: name + URL only, inherits the Git account connection)*
+- `get_resource_limits` *(viewer, operator)*
+- `set_resource_limits` *(operator)*
 - `list_recent_runs` *(viewer, operator)*
 - `get_run_status` *(viewer, operator)*
 - `get_run_log` *(viewer: non-private runs only; operator: all runs)*
 - `trigger_run` *(operator)*
 - `cancel_run` *(operator)*
+- `get_queue_status` *(viewer, operator)*
+- `set_drain_mode` *(operator)*
 
 ### Example MCP Client Configuration
 
@@ -263,10 +524,10 @@ curl -sS -X POST "$ACT_CI_URL/mcp" \
 
 ## Known Differences from GitHub-Hosted Runners
 
-1. **Runner Container Images vs Full GitHub VMs:** GitHub's `ubuntu-latest` VMs bundle ~70 GB of SDKs and browsers. By default Act-CI maps `ubuntu-*` labels to `catthehacker/ubuntu:act-22.04` (configurable per repository). Workflows needing specialized toolchains should install them via `setup-*` actions or set a richer runner image on the repository.
+1. **Runner Container Images vs Full GitHub VMs:** GitHub's `ubuntu-latest` VMs bundle ~70 GB of SDKs and browsers. By default Act-CI maps `ubuntu-*` labels to `catthehacker/ubuntu:act-22.04` (configurable per repository). Workflows needing specialized toolchains should install them via `setup-*` actions or set a richer runner image on the repository. Because the tool cache is deleted after each run (see 3), `setup-*` steps download again every time; see [Runner images with tools preinstalled](docs/runner-images.md) for building an image with Go, Node.js and Playwright browsers already in it.
 2. **Copy Mode (No Host Bind Mounts):** Because jobs execute inside an isolated Docker-in-Docker sidecar container, Act-CI invokes `act` in its default **copy mode** (never `--bind`), and passes `--container-daemon-socket -` so untrusted workflow steps do not receive the DinD socket by default.
-3. **Slots, Queue & Clean Runs:** By default, one isolated Docker daemon runs one workflow at a time, and other runs wait in a queue. `docker-compose.multi.yml` adds more. Before and after each run, Act-CI deletes every container, unused networks and **all volumes** on that run's Docker daemon, including `act`'s shared tool cache, so tools and packages from one run can't affect the next. If cleanup fails, the run doesn't start and the slot isn't used until it's clean. Repositories allowed to use Docker can control the daemon, including its images and build cache, so **only allow this for repositories you trust**.
-4. **No GitHub Forge Tokens or Artifacts Server:** `GITHUB_TOKEN` is not automatically minted because Act-CI has no GitHub App/OAuth integration (pass read-only PATs as repo secrets if a workflow fetches private dependencies). `actions/cache` and `actions/upload-artifact` storage across runs are out of scope for v1 (`--no-cache-server` is enabled).
+3. **Slots, Queue & Clean Runs:** By default, one isolated Docker daemon runs one workflow at a time, and other runs wait in a queue. `docker-compose.multi.yml` adds more. Before and after each run, Act-CI deletes every container, unused networks and **all volumes** on that run's Docker daemon, including `act`'s shared tool cache, so tools and packages from one run can't affect the next. If cleanup fails, the run doesn't start and the slot isn't used until it's clean. The Repositories page shows each slot's state: ready, busy (with its run), cleaning up, unavailable (with the reason) or runner off. Repositories allowed to use Docker can control the daemon, including its images and build cache, so **only allow this for repositories you trust**.
+4. **No GitHub Forge Tokens or Artifacts Server:** `GITHUB_TOKEN` is not automatically minted because Act-CI has no GitHub App/OAuth integration (the optional GitHub tokens are never given to workflows) (pass read-only PATs as repo secrets if a workflow fetches private dependencies). `actions/upload-artifact` storage across runs isn't supported. `actions/cache` needs the optional [dependency cache](#dependency-cache).
 5. **Host Architecture (`amd64` vs `arm64`):** Job containers run natively on your Umbrel's CPU architecture (`x86_64` on PC/home servers, `arm64` on Raspberry Pi 4/5). Workflows that download x86-only binaries without multi-arch support may need architecture-aware steps on ARM devices.
 6. **Systemd / Kernel Modules:** Runner containers execute inside Docker-in-Docker rather than full VMs, so workflows requiring `systemctl`, custom kernel modules, or nested KVM are not supported.
 
@@ -287,6 +548,8 @@ pytest -m "not docker" -v
 ```bash
 ACT_CI_TEST_DOCKER_HOST=tcp://127.0.0.1:23750 pytest -m "docker" -v
 ```
+
+The dependency cache test also needs `ACT_CI_TEST_CACHE_ADDRESS`: an IPv4 address on this computer that jobs in that Docker can reach. Without it, that test is skipped.
 
 ### Level 3 (Plain Docker Compose stack smoke test)
 

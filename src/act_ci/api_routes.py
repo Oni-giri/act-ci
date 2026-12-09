@@ -7,10 +7,14 @@ from fastapi import APIRouter, Query, Request, Response
 from act_ci.log_reads import json_response
 from act_ci.models import (
     Principal,
+    QueueStatusView,
     RegisterRepoRequest,
     RepoPublicView,
+    ResourceLimitsView,
     RunLogsResponse,
     RunPublicView,
+    SetResourceLimitsRequest,
+    SetDrainRequest,
     TriggerRunRequest,
 )
 from act_ci.service import CiService
@@ -46,6 +50,34 @@ async def api_register_repo(
         repo_name=payload.name,
     )
     return svc.register_repo(principal, payload)
+
+
+@api_router.get("/repos/{repo}/limits", response_model=ResourceLimitsView)
+async def api_get_resource_limits(repo: str, request: Request) -> ResourceLimitsView:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="repos.limits.get",
+        repo_name=repo,
+    )
+    return svc.get_resource_limits(principal, repo)
+
+
+@api_router.put("/repos/{repo}/limits", response_model=ResourceLimitsView)
+async def api_set_resource_limits(
+    repo: str,
+    payload: SetResourceLimitsRequest,
+    request: Request,
+) -> ResourceLimitsView:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="repos.limits.set",
+        repo_name=repo,
+    )
+    return svc.set_resource_limits(principal, repo, payload)
 
 
 @api_router.post("/runs", response_model=RunPublicView, status_code=201)
@@ -119,3 +151,25 @@ async def api_cancel_run(run_id: str, request: Request) -> RunPublicView:
         run_id=run_id,
     )
     return svc.cancel_run(principal, run_id)
+
+
+@api_router.get("/queue", response_model=QueueStatusView)
+async def api_queue_status(request: Request) -> QueueStatusView:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="queue.status",
+    )
+    return svc.queue_status(principal)
+
+
+@api_router.post("/queue/drain", response_model=QueueStatusView)
+async def api_set_drain_mode(payload: SetDrainRequest, request: Request) -> QueueStatusView:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="queue.drain",
+    )
+    return svc.set_drain_mode(principal, payload.draining)

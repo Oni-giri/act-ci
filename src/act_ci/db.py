@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
+
+from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
 
 VALID_ROLES = ("operator", "viewer")
 VALID_CREDENTIAL_TYPES = ("global", "none", "token", "deploy_key")
@@ -25,6 +28,8 @@ TERMINAL_RUN_STATUSES = ("passed", "failed", "cancelled", "timed_out")
 MAX_STEP_LOG_CHARS = 2 * 1024 * 1024  # 2 MiB per step log cap
 STEP_LOG_TRUNCATION_MARKER = "\n...[step log truncated at 2 MiB limit]...\n"
 LOG_CLEARED_PREFIX = "[Log cleared"
+# Step logs are stored in pieces of at most this many characters (see run_step_log_chunks).
+LOG_CHUNK_CHARS = 16 * 1024
 
 
 def utc_now_iso() -> str:
@@ -49,10 +54,17 @@ CREATE TABLE IF NOT EXISTS repos (
     allow_dind INTEGER NOT NULL DEFAULT 0 CHECK (allow_dind IN (0, 1)),
     default_ram_mb INTEGER,
     default_cpus REAL,
+    reuse_max_age_hours INTEGER NOT NULL DEFAULT 0,
     encrypted_secrets TEXT NOT NULL DEFAULT '',
     secret_keys_json TEXT NOT NULL DEFAULT '[]',
+    default_branch_secret_keys_json TEXT NOT NULL DEFAULT '[]',
+    job_allowed_networks TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    max_active_runs INTEGER,
+    queue_priority INTEGER NOT NULL DEFAULT 0,
+    cancel_outdated_branches INTEGER NOT NULL DEFAULT 0 CHECK (cancel_outdated_branches IN (0, 1)),
+    default_branch TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS global_settings (
@@ -71,7 +83,9 @@ CREATE TABLE IF NOT EXISTS tokens (
     token_prefix TEXT NOT NULL,
     created_at TEXT NOT NULL,
     last_used_at TEXT,
-    revoked_at TEXT
+    revoked_at TEXT,
+    max_active_runs INTEGER,
+    queue_priority INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -95,13 +109,19 @@ CREATE TABLE IF NOT EXISTS runs (
     triggered_by TEXT NOT NULL,
     run_group TEXT,
     replaced_by_run_id TEXT,
+    job_filter TEXT,
+    reuse_key TEXT,
+    reused_from_run_id TEXT,
+    skip_reuse INTEGER NOT NULL DEFAULT 0 CHECK (skip_reuse IN (0, 1)),
     created_at TEXT NOT NULL,
     started_at TEXT,
-    finished_at TEXT
+    finished_at TEXT,
+    token_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_runs_repo_created ON runs(repo_name, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_repo_id_created ON runs(repo_id, created_at);
 
 CREATE TABLE IF NOT EXISTS run_steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -117,10 +137,22 @@ CREATE TABLE IF NOT EXISTS run_steps (
     started_at TEXT,
     finished_at TEXT,
     log_text TEXT NOT NULL DEFAULT '',
+    log_chars INTEGER NOT NULL DEFAULT 0,
     UNIQUE(run_id, job_id, step_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_run_steps_run_seq ON run_steps(run_id, seq ASC);
+
+-- A step's log text, in order of chunk_no. run_steps.log_text is always '' since migration 15:
+-- appending to one long value rewrote the whole log on every write. run_steps.log_chars is the
+-- step log's length in characters, and text_chars is each chunk's.
+CREATE TABLE IF NOT EXISTS run_step_log_chunks (
+    step_row_id INTEGER NOT NULL REFERENCES run_steps(id) ON DELETE CASCADE,
+    chunk_no INTEGER NOT NULL,
+    text_chars INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (step_row_id, chunk_no)
+);
 
 -- UTF-8 bytes of clearable log text per run, so log totals never read run_steps.log_text.
 -- A separate table, because a run_steps column stored after log_text would sit behind its
@@ -156,7 +188,31 @@ CREATE TABLE IF NOT EXISTS run_resources (
     cpu_limit_source TEXT,
     reservation_active INTEGER NOT NULL DEFAULT 0 CHECK (reservation_active IN (0, 1)),
     allow_dind INTEGER NOT NULL DEFAULT 0 CHECK (allow_dind IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    sampled_peak_ram_bytes INTEGER
+);
+
+-- Sampled peak RAM and CPU of each container that ran during a run (Docker's working-set RAM).
+CREATE TABLE IF NOT EXISTS run_container_peaks (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    container_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    image TEXT NOT NULL DEFAULT '',
+    peak_ram_bytes INTEGER NOT NULL DEFAULT 0,
+    peak_cpu_percent REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (run_id, container_id)
+);
+
+CREATE TABLE IF NOT EXISTS impact_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    github_rate_per_minute REAL,
     updated_at TEXT NOT NULL
+);
+
+-- Repositories whose runs count towards the estimated GitHub cost avoided.
+CREATE TABLE IF NOT EXISTS impact_repos (
+    repo_id INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+    added_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -185,7 +241,97 @@ BEFORE DELETE ON audit_logs
 BEGIN
     SELECT RAISE(ABORT, 'audit_logs is append-only: DELETE is forbidden');
 END;
+
+-- GitHub integration (migration 14). Everything here is off by default.
+CREATE TABLE IF NOT EXISTS github_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    encrypted_read_token TEXT NOT NULL DEFAULT '',
+    encrypted_status_token TEXT NOT NULL DEFAULT '',
+    webhook_enabled INTEGER NOT NULL DEFAULT 0 CHECK (webhook_enabled IN (0, 1)),
+    encrypted_webhook_secret TEXT NOT NULL DEFAULT '',
+    public_base_url TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS github_repo_settings (
+    repo_id INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+    pr_auto_run INTEGER NOT NULL DEFAULT 0 CHECK (pr_auto_run IN (0, 1)),
+    pr_baseline_done INTEGER NOT NULL DEFAULT 0 CHECK (pr_baseline_done IN (0, 1)),
+    post_statuses INTEGER NOT NULL DEFAULT 0 CHECK (post_statuses IN (0, 1)),
+    statuses_since TEXT,
+    updated_at TEXT NOT NULL
+);
+
+-- One row per PR head commit Act-CI has seen. The UNIQUE key makes each commit start once.
+CREATE TABLE IF NOT EXISTS github_pr_commits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    pr_number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    head_ref TEXT NOT NULL DEFAULT '',
+    base_ref TEXT NOT NULL DEFAULT '',
+    head_repo TEXT NOT NULL DEFAULT '',
+    is_fork INTEGER NOT NULL CHECK (is_fork IN (0, 1)),
+    state TEXT NOT NULL CHECK (state IN
+        ('started', 'awaiting_approval', 'approved', 'superseded', 'closed', 'skipped')),
+    run_id TEXT,
+    source TEXT NOT NULL,
+    approved_by TEXT,
+    approved_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (repo_id, pr_number, head_sha)
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_pr_commits_run ON github_pr_commits(run_id);
+CREATE INDEX IF NOT EXISTS idx_github_pr_commits_state ON github_pr_commits(state, repo_id);
+
+CREATE TABLE IF NOT EXISTS github_commit_statuses (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    repo_id INTEGER NOT NULL,
+    commit_sha TEXT NOT NULL DEFAULT '',
+    context TEXT NOT NULL DEFAULT '',
+    run_created_at TEXT NOT NULL,
+    posted_state TEXT,
+    done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    last_error TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_commit_statuses_commit
+    ON github_commit_statuses(repo_id, commit_sha, context);
+
+CREATE TABLE IF NOT EXISTS github_webhook_deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    received_at TEXT NOT NULL
+);
 """
+
+
+# Columns the scheduler reads for limits and priorities (repos AS rp, tokens AS tk).
+QUEUE_RULE_COLUMNS_SQL = """
+                       rp.max_active_runs AS repo_max_active_runs,
+                       rp.queue_priority AS repo_priority,
+                       tk.max_active_runs AS token_max_active_runs,
+                       tk.queue_priority AS token_priority
+"""
+
+# (table, column, definition) added by migration 8.
+MIGRATION_8_COLUMNS = (
+    ("runs", "token_id", "INTEGER"),
+    ("tokens", "max_active_runs", "INTEGER"),
+    ("tokens", "queue_priority", "INTEGER NOT NULL DEFAULT 0"),
+    ("repos", "max_active_runs", "INTEGER"),
+    ("repos", "queue_priority", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        "repos",
+        "cancel_outdated_branches",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (cancel_outdated_branches IN (0, 1))",
+    ),
+    ("repos", "default_branch", "TEXT NOT NULL DEFAULT ''"),
+)
 
 
 class Database:
@@ -522,8 +668,240 @@ class Database:
                         "CREATE INDEX IF NOT EXISTS idx_run_resources_reservation "
                         "ON run_resources(reservation_active, slot_id)"
                     )
+
+                # Migration 8: fair queue (active run limits, priorities, the token of each run)
+                # and cancelling outdated branch runs by default
+                cur8 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 8"
+                ).fetchone()
+                if not cur8:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        for table, column, definition in MIGRATION_8_COLUMNS:
+                            cols = {
+                                r["name"]
+                                for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
+                            }
+                            if column not in cols:
+                                conn.execute(
+                                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                                )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
+                self._migrate_run_options(conn, now)
+
+                # Migration 10: sampled peak RAM kept apart from the cgroup peak, and per container
+                cur10 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 10"
+                ).fetchone()
+                if not cur10:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        rr_cols10 = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(run_resources)").fetchall()
+                        }
+                        if "sampled_peak_ram_bytes" not in rr_cols10:
+                            conn.execute(
+                                "ALTER TABLE run_resources ADD COLUMN sampled_peak_ram_bytes INTEGER"
+                            )
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS run_container_peaks (
+                                run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                                container_id TEXT NOT NULL,
+                                name TEXT NOT NULL DEFAULT '',
+                                image TEXT NOT NULL DEFAULT '',
+                                peak_ram_bytes INTEGER NOT NULL DEFAULT 0,
+                                peak_cpu_percent REAL NOT NULL DEFAULT 0,
+                                PRIMARY KEY (run_id, container_id)
+                            )
+                            """
+                        )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (10, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
+                # Migration 11: settings for the Impact page (estimated GitHub cost avoided)
+                cur11 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 11"
+                ).fetchone()
+                if not cur11:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS impact_settings (
+                                id INTEGER PRIMARY KEY CHECK (id = 1),
+                                github_rate_per_minute REAL,
+                                updated_at TEXT NOT NULL
+                            )
+                            """
+                        )
+                        conn.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS impact_repos (
+                                repo_id INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+                                added_at TEXT NOT NULL
+                            )
+                            """
+                        )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (11, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
+                # Migration 12: secrets only for the default branch (ACT-32), and the private
+                # networks each repository's jobs may reach (ACT-30).
+                cur12 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 12"
+                ).fetchone()
+                if not cur12:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        repo_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(repos)").fetchall()
+                        }
+                        if "default_branch_secret_keys_json" not in repo_cols:
+                            conn.execute(
+                                "ALTER TABLE repos ADD COLUMN default_branch_secret_keys_json "
+                                "TEXT NOT NULL DEFAULT '[]'"
+                            )
+                        if "job_allowed_networks" not in repo_cols:
+                            conn.execute(
+                                "ALTER TABLE repos ADD COLUMN job_allowed_networks "
+                                "TEXT NOT NULL DEFAULT ''"
+                            )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (12, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
+                # Migration 14: GitHub integration tables (PR runs, approvals, webhooks,
+                # commit statuses). SCHEMA_SQL creates them; only new tables, no ALTERs.
+                cur14 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 14"
+                ).fetchone()
+                if not cur14:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        tables = {
+                            r["name"]
+                            for r in conn.execute(
+                                "SELECT name FROM sqlite_master WHERE type='table'"
+                            ).fetchall()
+                        }
+                        missing = {
+                            "github_settings",
+                            "github_repo_settings",
+                            "github_pr_commits",
+                            "github_commit_statuses",
+                            "github_webhook_deliveries",
+                        } - tables
+                        if missing:
+                            raise RuntimeError(f"Migration 14: tables missing: {sorted(missing)}")
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (14, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
+                # Migration 15: move step logs into run_step_log_chunks (ACT-7)
+                cur15 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 15"
+                ).fetchone()
+                if not cur15:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        step_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(run_steps)").fetchall()
+                        }
+                        if "log_chars" not in step_cols:
+                            conn.execute(
+                                "ALTER TABLE run_steps ADD COLUMN log_chars INTEGER NOT NULL DEFAULT 0"
+                            )
+                        self._move_step_logs_to_chunks(conn)
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (15, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
             finally:
                 conn.close()
+
+    @staticmethod
+    def _migrate_run_options(conn: sqlite3.Connection, now: str) -> None:
+        """Migration 9: run only chosen jobs (ACT-26) and reuse passing results (ACT-8)."""
+        cur9 = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = 9"
+        ).fetchone()
+        if cur9:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_runs_reuse ON runs(repo_id, reuse_key)"
+            )
+            return
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            run_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()
+            }
+            if "job_filter" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN job_filter TEXT")
+            if "reuse_key" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN reuse_key TEXT")
+            if "reused_from_run_id" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN reused_from_run_id TEXT")
+            if "skip_reuse" not in run_cols:
+                conn.execute(
+                    "ALTER TABLE runs ADD COLUMN skip_reuse "
+                    "INTEGER NOT NULL DEFAULT 0 CHECK (skip_reuse IN (0, 1))"
+                )
+            repo_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(repos)").fetchall()
+            }
+            if "reuse_max_age_hours" not in repo_cols:
+                conn.execute(
+                    "ALTER TABLE repos ADD COLUMN reuse_max_age_hours INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_runs_reuse ON runs(repo_id, reuse_key)"
+            )
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?)",
+                (now,),
+            )
+            conn.execute("COMMIT;")
+        except Exception:
+            conn.execute("ROLLBACK;")
+            raise
 
     # ---- Global Git Credential ----
 
@@ -700,6 +1078,7 @@ class Database:
         allow_dind: bool = False,
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
+        default_branch_secret_keys: list[str] | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
@@ -729,6 +1108,11 @@ class Database:
                     now,
                 ),
             )
+            if default_branch_secret_keys is not None:
+                # Same transaction: a secret is never saved without its mark (ACT-32).
+                self._set_default_branch_secret_keys(
+                    conn, int(cur.lastrowid), default_branch_secret_keys
+                )
             row = conn.execute(
                 "SELECT * FROM repos WHERE id = ?", (cur.lastrowid,)
             ).fetchone()
@@ -749,6 +1133,7 @@ class Database:
         allow_dind: bool = False,
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
+        default_branch_secret_keys: list[str] | None = None,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
@@ -787,6 +1172,9 @@ class Database:
             )
             if cur.rowcount == 0:
                 return None
+            if default_branch_secret_keys is not None:
+                # Same transaction: a secret is never saved without its mark (ACT-32).
+                self._set_default_branch_secret_keys(conn, repo_id, default_branch_secret_keys)
             # Keep denormalized repo_name on existing runs consistent
             conn.execute(
                 "UPDATE runs SET repo_name = ? WHERE repo_id = ?",
@@ -794,6 +1182,52 @@ class Database:
             )
             row = conn.execute("SELECT * FROM repos WHERE id = ?", (repo_id,)).fetchone()
             return dict(row)
+
+    def set_repo_resource_limits(
+        self,
+        repo_id: int,
+        *,
+        default_ram_mb: int | None,
+        default_cpus: float | None,
+    ) -> dict[str, Any] | None:
+        """Change only a repository's default limits, leaving its other settings alone."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET default_ram_mb = ?, default_cpus = ?, updated_at = ? WHERE id = ?",
+                (default_ram_mb, default_cpus, utc_now_iso(), repo_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM repos WHERE id = ?", (repo_id,)).fetchone()
+            return dict(row)
+
+    def set_repo_default_branch_secret_keys(self, repo_id: int, keys: list[str]) -> bool:
+        """Store which of a repository's secrets only default branch runs get."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET default_branch_secret_keys_json = ?, updated_at = ? "
+                "WHERE id = ?",
+                (json.dumps(sorted(set(keys))), utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
+
+    @staticmethod
+    def _set_default_branch_secret_keys(
+        conn: sqlite3.Connection, repo_id: int, keys: list[str]
+    ) -> None:
+        conn.execute(
+            "UPDATE repos SET default_branch_secret_keys_json = ? WHERE id = ?",
+            (json.dumps(sorted(set(keys))), repo_id),
+        )
+
+    def set_repo_job_allowed_networks(self, repo_id: int, networks: list[str]) -> bool:
+        """Store the private networks this repository's jobs may reach, one per line."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET job_allowed_networks = ?, updated_at = ? WHERE id = ?",
+                ("\n".join(networks), utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
 
     # ---- Workflow Resource Limits ----
 
@@ -926,19 +1360,52 @@ class Database:
         ram_limit_source: str | None = None,
         cpu_limit_source: str | None = None,
         allow_dind: bool = False,
+        job_filter: str | None = None,
+        skip_reuse: bool = False,
+        token_id: int | None = None,
+        may_cancel: Callable[[dict[str, Any]], bool] | None = None,
+        merge_identical: bool = False,
+        in_transaction: Callable[[sqlite3.Connection, dict[str, Any]], None] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Queue a new run and optionally cancel older runs in the same (repo, group) atomically."""
+        """Queue a new run and optionally cancel older runs in the same (repo, group) atomically.
+
+        ``may_cancel`` limits which older runs in the group are cancelled. With
+        ``merge_identical``, an identical queued run is returned instead of a new one; its
+        row then has ``merged_into_existing`` set.
+
+        ``in_transaction`` runs inside the same transaction with the new run row. If it raises,
+        nothing is saved and the error is passed on.
+        """
         run_id = f"run_{uuid.uuid4().hex[:16]}"
         now = utc_now_iso()
         replaced_rows: list[dict[str, Any]] = []
         with self.connection(write=True) as conn:
+            if merge_identical and not has_overlay and not has_replacement_workflow:
+                twin = self._find_identical_queued_run(
+                    conn,
+                    repo_id=repo_id,
+                    requested_ref=requested_ref,
+                    workflow_path=workflow_path,
+                    event_name=event_name,
+                    is_private=is_private,
+                    callback_url=callback_url,
+                    run_group=run_group,
+                    requested_ram_mb=requested_ram_mb,
+                    requested_cpus=requested_cpus,
+                    allow_dind=allow_dind,
+                    job_filter=job_filter,
+                    skip_reuse=skip_reuse,
+                )
+                if twin is not None:
+                    return {**twin, "merged_into_existing": True}, []
             conn.execute(
                 """
                 INSERT INTO runs (
                     id, repo_id, repo_name, requested_ref, workflow_path, event_name,
                     is_private, has_overlay, has_replacement_workflow, encrypted_payload,
-                    callback_url, status, triggered_by, run_group, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
+                    callback_url, status, triggered_by, run_group, job_filter, skip_reuse,
+                    created_at, token_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -954,7 +1421,10 @@ class Database:
                     callback_url,
                     triggered_by,
                     run_group,
+                    job_filter,
+                    1 if skip_reuse else 0,
                     now,
+                    token_id,
                 ),
             )
             if (
@@ -985,7 +1455,7 @@ class Database:
             if cancel_outdated and run_group:
                 older = conn.execute(
                     """
-                    SELECT id, status FROM runs
+                    SELECT * FROM runs
                     WHERE repo_id = ?
                       AND run_group = ?
                       AND id != ?
@@ -996,6 +1466,8 @@ class Database:
                 ).fetchall()
                 replacement_msg = f"Replaced by {run_id}"
                 for old in older:
+                    if may_cancel is not None and not may_cancel(dict(old)):
+                        continue
                     old_id = old["id"]
                     if old["status"] == "queued":
                         conn.execute(
@@ -1027,6 +1499,8 @@ class Database:
                     if updated_old:
                         replaced_rows.append(dict(updated_old))
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if in_transaction is not None:
+                in_transaction(conn, dict(row))
             return dict(row), replaced_rows
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
@@ -1149,21 +1623,31 @@ class Database:
             free_cpu = (float(cpu_budget) - used_cpu) if budgets_enabled else None
 
             queued_rows = conn.execute(
-                """
+                f"""
                 SELECT r.*,
                        rr.requested_ram_mb AS rr_ram_mb,
                        rr.requested_cpus AS rr_cpus,
                        rr.ram_limit_source AS rr_ram_source,
                        rr.cpu_limit_source AS rr_cpu_source,
                        rr.allow_dind AS rr_allow_dind,
-                       rp.allow_dind AS repo_allow_dind
+                       rp.allow_dind AS repo_allow_dind,
+                       {QUEUE_RULE_COLUMNS_SQL}
                 FROM runs r
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
                 LEFT JOIN repos rp ON rp.id = r.repo_id
+                LEFT JOIN tokens tk ON tk.id = r.token_id
                 WHERE r.status = 'queued'
                 ORDER BY r.created_at ASC, r.rowid ASC
                 """
             ).fetchall()
+            queued_rows = order_queued_runs(
+                queued_rows, now=now_obj, parse_ts=self._parse_iso_dt
+            )
+            limits = ActiveRunLimits(
+                conn.execute(
+                    "SELECT repo_id, token_id FROM runs WHERE status = 'running'"
+                ).fetchall()
+            )
 
             for row in queued_rows:
                 run_id = row["id"]
@@ -1178,6 +1662,10 @@ class Database:
                         """,
                         (now, now, run_id),
                     )
+                    continue
+                if limits.blocked_reason(row) is not None:
+                    # Over its repository's or token's limit: let other runs go first,
+                    # and don't save space for it.
                     continue
 
                 req_ram = (
@@ -1373,22 +1861,32 @@ class Database:
                 """
             ).fetchall()
             queued_rows = conn.execute(
-                """
-                SELECT r.id, r.created_at, r.is_private,
+                f"""
+                SELECT r.id, r.created_at, r.is_private, r.repo_id, r.token_id,
                        rr.requested_ram_mb AS rr_ram_mb,
                        rr.requested_cpus AS rr_cpus,
                        rr.allow_dind AS rr_allow_dind,
-                       rp.allow_dind AS repo_allow_dind
+                       rp.allow_dind AS repo_allow_dind,
+                       {QUEUE_RULE_COLUMNS_SQL}
                 FROM runs r
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
                 LEFT JOIN repos rp ON rp.id = r.repo_id
+                LEFT JOIN tokens tk ON tk.id = r.token_id
                 WHERE r.status = 'queued' AND r.cancel_requested = 0
                 ORDER BY r.created_at ASC, r.rowid ASC
                 """
             ).fetchall()
+            limits = ActiveRunLimits(
+                conn.execute(
+                    "SELECT repo_id, token_id FROM runs WHERE status = 'running'"
+                ).fetchall()
+            )
 
         if not queued_rows:
             return {}
+        queued_rows = order_queued_runs(
+            queued_rows, now=now_obj, parse_ts=self._parse_iso_dt
+        )
 
         busy_slots = {str(r["slot_id"]) for r in active_rows if r["slot_id"]}
         free_slots = [s for s in healthy_list if s not in busy_slots]
@@ -1415,6 +1913,10 @@ class Database:
 
         for row in queued_rows:
             run_id = str(row["id"])
+            limit_reason = limits.blocked_reason(row)
+            if limit_reason is not None:
+                reasons[run_id] = limit_reason
+                continue
             if not free_slots:
                 reasons[run_id] = "No free slot"
                 continue
@@ -1532,6 +2034,58 @@ class Database:
                 (commit_sha, run_id),
             )
 
+    # ---- Reusing passing results (ACT-8) ----
+
+    def set_repo_reuse_max_age_hours(self, repo_id: int, hours: int) -> None:
+        with self.connection(write=True) as conn:
+            conn.execute(
+                "UPDATE repos SET reuse_max_age_hours = ? WHERE id = ?",
+                (hours, repo_id),
+            )
+
+    def set_run_reuse_key(self, run_id: str, reuse_key: str) -> None:
+        with self.connection(write=True) as conn:
+            conn.execute(
+                "UPDATE runs SET reuse_key = ? WHERE id = ?",
+                (reuse_key, run_id),
+            )
+
+    def set_run_reused_from(self, run_id: str, original_run_id: str) -> None:
+        with self.connection(write=True) as conn:
+            conn.execute(
+                "UPDATE runs SET reused_from_run_id = ? WHERE id = ?",
+                (original_run_id, run_id),
+            )
+
+    def find_reusable_run(
+        self,
+        *,
+        repo_id: int,
+        reuse_key: str,
+        is_private: bool,
+        finished_since: str,
+        exclude_run_id: str,
+    ) -> dict[str, Any] | None:
+        """Newest run that really ran and passed with the same key, privacy and repository."""
+        with self.connection(write=False) as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM runs
+                WHERE repo_id = ?
+                  AND reuse_key = ?
+                  AND status = 'passed'
+                  AND exit_code = 0
+                  AND reused_from_run_id IS NULL
+                  AND is_private = ?
+                  AND finished_at >= ?
+                  AND id != ?
+                ORDER BY finished_at DESC, rowid DESC
+                LIMIT 1
+                """,
+                (repo_id, reuse_key, 1 if is_private else 0, finished_since, exclude_run_id),
+            ).fetchone()
+            return dict(row) if row else None
+
     def request_cancel_run(self, run_id: str) -> tuple[dict[str, Any] | None, bool]:
         """Request cancellation. If queued, transitions immediately to cancelled."""
         now = utc_now_iso()
@@ -1590,10 +2144,13 @@ class Database:
                 SET status = ?,
                     exit_code = ?,
                     error_message = ?,
-                    finished_at = COALESCE(finished_at, ?)
+                    finished_at = COALESCE(finished_at, ?),
+                    -- A replacement that arrived after act had finished didn't stop this run.
+                    replaced_by_run_id = CASE WHEN ? = 'cancelled'
+                        THEN replaced_by_run_id ELSE NULL END
                 WHERE id = ?
                 """,
-                (status, exit_code, error_message, now, run_id),
+                (status, exit_code, error_message, now, status, run_id),
             )
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return dict(row) if row else None
@@ -1741,6 +2298,68 @@ class Database:
             ).fetchall()
         return {r["run_id"]: dict(r) for r in rows}
 
+    def record_sampled_peaks(
+        self,
+        run_id: str,
+        *,
+        sampled_peak_ram_bytes: int | None,
+        containers: Sequence[dict[str, Any]] = (),
+    ) -> None:
+        """Keep the highest sampled RAM for the run and for each container.
+
+        ``containers`` items have ``container_id``, ``name``, ``image``, ``peak_ram_bytes`` and
+        ``peak_cpu_percent``. The run must already have a ``run_resources`` row.
+        """
+        with self.connection(write=True) as conn:
+            if sampled_peak_ram_bytes is not None:
+                conn.execute(
+                    """
+                    UPDATE run_resources
+                    SET sampled_peak_ram_bytes = MAX(COALESCE(sampled_peak_ram_bytes, 0), ?)
+                    WHERE run_id = ?
+                    """,
+                    (int(sampled_peak_ram_bytes), run_id),
+                )
+            for c in containers:
+                conn.execute(
+                    """
+                    INSERT INTO run_container_peaks (
+                        run_id, container_id, name, image, peak_ram_bytes, peak_cpu_percent
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id, container_id) DO UPDATE SET
+                        name = CASE WHEN excluded.name != '' THEN excluded.name
+                                    ELSE run_container_peaks.name END,
+                        image = CASE WHEN excluded.image != '' THEN excluded.image
+                                     ELSE run_container_peaks.image END,
+                        peak_ram_bytes = MAX(run_container_peaks.peak_ram_bytes,
+                                             excluded.peak_ram_bytes),
+                        peak_cpu_percent = MAX(run_container_peaks.peak_cpu_percent,
+                                               excluded.peak_cpu_percent)
+                    """,
+                    (
+                        run_id,
+                        str(c["container_id"]),
+                        str(c.get("name") or ""),
+                        str(c.get("image") or ""),
+                        max(0, int(c.get("peak_ram_bytes") or 0)),
+                        max(0.0, float(c.get("peak_cpu_percent") or 0.0)),
+                    ),
+                )
+
+    def list_run_container_peaks(self, run_id: str) -> list[dict[str, Any]]:
+        """Containers sampled during a run, highest peak RAM first."""
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT container_id, name, image, peak_ram_bytes, peak_cpu_percent
+                FROM run_container_peaks
+                WHERE run_id = ?
+                ORDER BY peak_ram_bytes DESC, name ASC
+                """,
+                (run_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def upsert_step_log(
         self,
         run_id: str,
@@ -1760,7 +2379,7 @@ class Database:
         with self.connection(write=True) as conn:
             existing = conn.execute(
                 """
-                SELECT id, status, exit_code, started_at, finished_at, LENGTH(log_text) AS log_len
+                SELECT id, status, exit_code, started_at, finished_at, log_chars AS log_len
                 FROM run_steps
                 WHERE run_id = ? AND job_id = ? AND step_id = ?
                 """,
@@ -1777,11 +2396,11 @@ class Database:
                 initial_log = append_text
                 if len(initial_log) > max_log_chars:
                     initial_log = initial_log[:max_log_chars] + STEP_LOG_TRUNCATION_MARKER
-                conn.execute(
+                cur = conn.execute(
                     """
                     INSERT INTO run_steps (
                         run_id, seq, job_id, job_name, step_id, step_name, stage,
-                        status, exit_code, started_at, finished_at, log_text
+                        status, exit_code, started_at, finished_at, log_chars
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
@@ -1796,9 +2415,10 @@ class Database:
                         exit_code,
                         ts,
                         finished,
-                        initial_log,
+                        len(initial_log),
                     ),
                 )
+                self._append_log_chunks(conn, int(cur.lastrowid), initial_log)
                 self._add_run_log_bytes(conn, run_id, initial_log)
             else:
                 cur_len = int(existing["log_len"] or 0)
@@ -1826,7 +2446,7 @@ class Database:
                             status = ?,
                             exit_code = ?,
                             finished_at = ?,
-                            log_text = log_text || ?
+                            log_chars = log_chars + ?
                         WHERE id = ?
                         """,
                         (
@@ -1835,10 +2455,11 @@ class Database:
                             new_status,
                             new_exit,
                             finished,
-                            chunk_to_append,
+                            len(chunk_to_append),
                             existing["id"],
                         ),
                     )
+                    self._append_log_chunks(conn, int(existing["id"]), chunk_to_append)
                     self._add_run_log_bytes(conn, run_id, chunk_to_append)
                 else:
                     conn.execute(
@@ -1861,19 +2482,102 @@ class Database:
                         ),
                     )
 
+    @staticmethod
+    def _append_log_chunks(conn: sqlite3.Connection, step_row_id: int, text: str) -> None:
+        """Add text to the end of a step's log; call in the transaction that writes it.
+
+        Fills the last chunk up to ``LOG_CHUNK_CHARS``, then adds new chunks, so a write
+        never rewrites more than one chunk, however long the log is.
+        """
+        if not text:
+            return
+        last = conn.execute(
+            """
+            SELECT chunk_no, text_chars FROM run_step_log_chunks
+            WHERE step_row_id = ? ORDER BY chunk_no DESC LIMIT 1
+            """,
+            (step_row_id,),
+        ).fetchone()
+        pos = 0
+        next_no = 0
+        if last is not None:
+            next_no = int(last["chunk_no"]) + 1
+            room = LOG_CHUNK_CHARS - int(last["text_chars"])
+            if room > 0:
+                piece = text[:room]
+                conn.execute(
+                    """
+                    UPDATE run_step_log_chunks
+                    SET text = text || ?, text_chars = text_chars + ?
+                    WHERE step_row_id = ? AND chunk_no = ?
+                    """,
+                    (piece, len(piece), step_row_id, last["chunk_no"]),
+                )
+                pos = len(piece)
+        while pos < len(text):
+            piece = text[pos : pos + LOG_CHUNK_CHARS]
+            conn.execute(
+                """
+                INSERT INTO run_step_log_chunks (step_row_id, chunk_no, text_chars, text)
+                VALUES (?, ?, ?, ?)
+                """,
+                (step_row_id, next_no, len(piece), piece),
+            )
+            pos += len(piece)
+            next_no += 1
+
+    @classmethod
+    def _move_step_logs_to_chunks(cls, conn: sqlite3.Connection) -> None:
+        """Migration 15: move each step's run_steps.log_text into chunks, one step at a time."""
+        step_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                "SELECT id FROM run_steps WHERE log_text != '' ORDER BY id"
+            ).fetchall()
+        ]
+        for step_row_id in step_ids:
+            row = conn.execute(
+                "SELECT log_text FROM run_steps WHERE id = ?", (step_row_id,)
+            ).fetchone()
+            text = row["log_text"]
+            cls._append_log_chunks(conn, step_row_id, text)
+            conn.execute(
+                "UPDATE run_steps SET log_text = '', log_chars = ? WHERE id = ?",
+                (len(text), step_row_id),
+            )
+
     def list_run_steps(self, run_id: str) -> list[dict[str, Any]]:
         with self.connection(write=False) as conn:
-            rows = conn.execute(
-                """
-                SELECT id, run_id, seq, job_id, job_name, step_id, step_name, stage,
-                       status, exit_code, started_at, finished_at, log_text
-                FROM run_steps
-                WHERE run_id = ?
-                ORDER BY seq ASC
-                """,
-                (run_id,),
-            ).fetchall()
-            return [dict(r) for r in rows]
+            conn.execute("BEGIN;")  # one snapshot for the steps and their logs
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT id, run_id, seq, job_id, job_name, step_id, step_name, stage,
+                           status, exit_code, started_at, finished_at
+                    FROM run_steps
+                    WHERE run_id = ?
+                    ORDER BY seq ASC
+                    """,
+                    (run_id,),
+                ).fetchall()
+                pieces: dict[int, list[str]] = {}
+                for chunk in conn.execute(
+                    """
+                    SELECT step_row_id, text FROM run_step_log_chunks
+                    WHERE step_row_id IN (SELECT id FROM run_steps WHERE run_id = ?)
+                    ORDER BY step_row_id, chunk_no
+                    """,
+                    (run_id,),
+                ):
+                    pieces.setdefault(int(chunk["step_row_id"]), []).append(chunk["text"])
+            finally:
+                conn.execute("COMMIT;")
+            steps = []
+            for r in rows:
+                step = dict(r)
+                step["log_text"] = "".join(pieces.get(int(r["id"]), ()))
+                steps.append(step)
+            return steps
 
     def count_run_steps_by_status(self, run_ids: list[str]) -> dict[str, dict[str, int]]:
         """Return ``{run_id: {step_status: count}}`` without loading any log text."""
@@ -1953,14 +2657,31 @@ class Database:
             raise ValueError("marker must start with LOG_CLEARED_PREFIX")
         with self.connection(write=True) as conn:
             stats = self._run_log_stats(conn, older_than_iso)
-            conn.execute(
-                f"""
-                UPDATE run_steps SET log_text = ?
-                WHERE log_text NOT LIKE '{LOG_CLEARED_PREFIX}%' AND log_text != ''
-                  AND run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})
-                """,
-                (marker, older_than_iso),
+            step_row_ids = [
+                (int(r["id"]),)
+                for r in conn.execute(
+                    f"""
+                    SELECT s.id FROM run_steps s
+                    WHERE s.log_chars > 0
+                      AND s.run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})
+                      AND NOT EXISTS (
+                          SELECT 1 FROM run_step_log_chunks c
+                          WHERE c.step_row_id = s.id AND c.chunk_no = 0
+                            AND c.text LIKE '{LOG_CLEARED_PREFIX}%'
+                      )
+                    """,
+                    (older_than_iso,),
+                ).fetchall()
+            ]
+            conn.executemany(
+                "DELETE FROM run_step_log_chunks WHERE step_row_id = ?", step_row_ids
             )
+            for (step_row_id,) in step_row_ids:
+                self._append_log_chunks(conn, step_row_id, marker)
+                conn.execute(
+                    "UPDATE run_steps SET log_chars = ? WHERE id = ?",
+                    (len(marker), step_row_id),
+                )
             conn.execute(
                 f"DELETE FROM run_log_sizes WHERE run_id IN ({self._FINISHED_RUN_OLDER_THAN_SQL})",
                 (older_than_iso,),
@@ -1976,3 +2697,119 @@ class Database:
                 conn.execute("VACUUM;")
             finally:
                 conn.close()
+
+    # ---- Fair queue settings (active run limits and priorities) ----
+
+    def set_repo_queue_limits(
+        self, repo_id: int, *, max_active_runs: int | None, queue_priority: int
+    ) -> bool:
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET max_active_runs = ?, queue_priority = ?, updated_at = ? WHERE id = ?",
+                (max_active_runs, queue_priority, utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
+
+    def set_token_queue_limits(
+        self, token_id: int, *, max_active_runs: int | None, queue_priority: int
+    ) -> bool:
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE tokens SET max_active_runs = ?, queue_priority = ? WHERE id = ?",
+                (max_active_runs, queue_priority, token_id),
+            )
+            return cur.rowcount > 0
+
+    def list_token_queue_limits(self) -> dict[int, dict[str, Any]]:
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                "SELECT id, max_active_runs, queue_priority FROM tokens"
+            ).fetchall()
+        return {
+            int(r["id"]): {
+                "max_active_runs": r["max_active_runs"],
+                "queue_priority": int(r["queue_priority"] or 0),
+            }
+            for r in rows
+        }
+
+    @staticmethod
+    def _find_identical_queued_run(
+        conn: sqlite3.Connection,
+        *,
+        repo_id: int,
+        requested_ref: str,
+        workflow_path: str | None,
+        event_name: str | None,
+        is_private: bool,
+        callback_url: str | None,
+        run_group: str | None,
+        requested_ram_mb: int | None,
+        requested_cpus: float | None,
+        allow_dind: bool,
+        job_filter: str | None = None,
+        skip_reuse: bool = False,
+    ) -> dict[str, Any] | None:
+        """An older queued run that would do exactly the same work as a new request."""
+        row = conn.execute(
+            """
+            SELECT r.* FROM runs r
+            LEFT JOIN run_resources rr ON rr.run_id = r.id
+            WHERE r.repo_id = ? AND r.status = 'queued' AND r.cancel_requested = 0
+              AND r.requested_ref = ? AND r.workflow_path IS ? AND r.event_name IS ?
+              AND r.is_private = ? AND r.has_overlay = 0 AND r.has_replacement_workflow = 0
+              AND r.callback_url IS ? AND r.run_group IS ?
+              AND rr.requested_ram_mb IS ? AND rr.requested_cpus IS ?
+              AND COALESCE(rr.allow_dind, 0) = ?
+              AND r.job_filter IS ? AND r.skip_reuse = ?
+              -- Pull request runs (ACT-2) follow their own rules, and a fork's need approval.
+              AND NOT EXISTS (SELECT 1 FROM github_pr_commits g WHERE g.run_id = r.id)
+            ORDER BY r.created_at ASC, r.rowid ASC
+            LIMIT 1
+            """,
+            (
+                repo_id,
+                requested_ref,
+                workflow_path,
+                event_name,
+                1 if is_private else 0,
+                callback_url,
+                run_group,
+                requested_ram_mb,
+                requested_cpus,
+                1 if allow_dind else 0,
+                job_filter,
+                1 if skip_reuse else 0,
+            ),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def set_repo_branch_rules(
+        self, repo_id: int, *, cancel_outdated_branches: bool, default_branch: str
+    ) -> bool:
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                """
+                UPDATE repos SET cancel_outdated_branches = ?, default_branch = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (1 if cancel_outdated_branches else 0, default_branch, utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
+
+    # ---- Queue status (drain mode) ----
+
+    def count_active_and_queued_runs(self) -> dict[str, int]:
+        """Number of running and queued runs."""
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT status, COUNT(*) AS cnt FROM runs
+                WHERE status IN ('running', 'queued')
+                GROUP BY status
+                """
+            ).fetchall()
+        counts = {"running": 0, "queued": 0}
+        for r in rows:
+            counts[str(r["status"])] = int(r["cnt"])
+        return counts

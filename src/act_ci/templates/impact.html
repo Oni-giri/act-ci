@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}Impact · Act-CI{% endblock %}
+{% block page_col_class %}om-page-col-settings{% endblock %}
+
+{% macro duration(seconds) -%}
+{%- set s = seconds|round(0, 'common')|int -%}
+{%- if s < 60 -%}{{ s }} s
+{%- elif s < 3600 -%}{{ (s // 60) }} min {{ s % 60 }} s
+{%- else -%}{{ (s // 3600) }} h {{ (s % 3600) // 60 }} min
+{%- endif -%}
+{%- endmacro %}
+
+{% block content %}
+  <header class="om-page-h">
+    <div>
+      <h1 class="om-page-t">Impact</h1>
+      <p class="om-hint" style="margin:4px 0 0">Wait times, how busy the server was, and an estimate of the GitHub cost avoided.</p>
+    </div>
+    <div style="flex:1"></div>
+    <form method="get" action="/impact" style="display:inline-flex;gap:8px;align-items:center;margin:0">
+      <label for="impact-days" class="om-label" style="margin:0">Last</label>
+      <select id="impact-days" name="days" class="om-fld" onchange="this.form.submit()">
+        {% for d in window_choices %}
+        <option value="{{ d }}" {% if d == summary.days %}selected{% endif %}>{{ d }} days</option>
+        {% endfor %}
+      </select>
+      <noscript><button type="submit" class="om-btn om-btn-g om-btn-sm">Show</button></noscript>
+    </form>
+  </header>
+
+  {% if error %}
+  <div class="om-alert" role="alert">
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--text-danger)" stroke-width="1.6" aria-hidden="true" style="flex:none;margin-top:1px"><circle cx="8" cy="8" r="6"/><path d="M8 4.5v4M8 10.8v.4"/></svg>
+    <div style="display:flex;flex-direction:column;gap:4px">
+      <strong style="font-weight:600">{{ error }}</strong>
+      <span style="color:var(--ink-2)">Nothing was changed.</span>
+    </div>
+  </div>
+  {% endif %}
+
+  <section class="om-card" aria-label="Queue and capacity">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Queue and capacity</h2>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="om-table">
+        <tbody>
+          <tr><td>Runs started</td><td class="om-mono" id="impact-started">{{ summary.waits.runs }}</td></tr>
+          <tr><td>Average wait before starting</td><td class="om-mono">{{ duration(summary.waits.average_seconds) }}</td></tr>
+          <tr><td>Median wait</td><td class="om-mono">{{ duration(summary.waits.median_seconds) }}</td></tr>
+          <tr><td>95th percentile wait</td><td class="om-mono">{{ duration(summary.waits.p95_seconds) }}</td></tr>
+          <tr><td>Longest wait</td><td class="om-mono">{{ duration(summary.waits.max_seconds) }}</td></tr>
+          <tr><td>Runs that waited more than a minute</td><td class="om-mono">{{ summary.waits.waited_over_minute }}</td></tr>
+          <tr><td>Time at full capacity (all {{ summary.slot_count }} slot{% if summary.slot_count != 1 %}s{% endif %} busy)</td><td class="om-mono" id="impact-full">{{ duration(summary.full_capacity_seconds) }} ({{ '%.1f'|format(summary.full_capacity_share * 100) }}%)</td></tr>
+          <tr><td>Time with runs waiting in the queue</td><td class="om-mono">{{ duration(summary.waiting_seconds) }}</td></tr>
+          <tr><td>Runs replaced by a newer run (<span class="om-mono">cancel_outdated</span>)</td><td class="om-mono" id="impact-replaced">{{ summary.replaced_runs }}</td></tr>
+          <tr><td>Runs that reused a recent passing result instead of running</td><td class="om-mono" id="impact-reused">{{ summary.reused_runs }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="om-card" aria-label="Estimated GitHub cost avoided">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Estimated GitHub cost avoided</h2>
+    </div>
+    <div class="om-card-b" style="display:flex;flex-direction:column;gap:12px">
+      {% if summary.cost.configured %}
+        <p style="margin:0;font-size:20px;font-weight:600" id="impact-cost">${{ '%.2f'|format(summary.cost.cost) }}</p>
+        <p style="margin:0;color:var(--ink-2)">
+          {{ summary.cost.minutes }} billable minute{{ 's' if summary.cost.minutes != 1 }} from {{ summary.cost.jobs }} job{{ 's' if summary.cost.jobs != 1 }} in {{ summary.cost.runs }} run{{ 's' if summary.cost.runs != 1 }}, at ${{ '%g'|format(summary.cost.rate_per_minute) }} per minute.
+        </p>
+        {% if summary.cost.repos %}
+        <div style="overflow-x:auto">
+          <table class="om-table">
+            <thead><tr><th>Repository</th><th>Runs</th><th>Jobs</th><th>Minutes</th><th>Estimate</th></tr></thead>
+            <tbody>
+              {% for r in summary.cost.repos %}
+              <tr>
+                <td>{{ r.repo }}</td>
+                <td class="om-mono">{{ r.runs }}</td>
+                <td class="om-mono">{{ r.jobs }}</td>
+                <td class="om-mono">{{ r.minutes }}</td>
+                <td class="om-mono">${{ '%.2f'|format(r.cost) }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+      {% else %}
+        <p style="margin:0;color:var(--ink-2)">Set a rate and choose the repositories to count below to see an estimate.</p>
+      {% endif %}
+
+      <div class="om-panel" style="display:flex;flex-direction:column;gap:6px">
+        <span class="om-label">Assumptions</span>
+        <ul style="margin:0;padding-left:18px;color:var(--ink-2);display:flex;flex-direction:column;gap:4px">
+          <li>Only repositories you choose count. Act-CI can't tell which repositories are private, and GitHub doesn't charge for public ones.</li>
+          <li>Only completed work counts: jobs of runs that passed or failed, where every step finished. Cancelled, timed-out and replaced runs don't count.</li>
+          <li>Each job is rounded up to a full minute, as GitHub bills it. Act-CI's own clone and cleanup steps don't count.</li>
+          <li>A run that reused a recent passing result ran no jobs, so it adds nothing. Its original run counts once.</li>
+          <li>One rate is used for every job. GitHub charges more for larger runners and for Windows and macOS.</li>
+          <li>Jobs may take a different time on GitHub's runners than on this server.</li>
+          <li>GitHub's included minutes and your server's costs (hardware, power, upkeep) aren't subtracted.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="om-card">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Estimate settings</h2>
+    </div>
+    <form method="post" action="/impact/settings">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="days" value="{{ summary.days }}">
+      <div class="om-card-b" style="display:flex;flex-direction:column;gap:14px">
+        <div class="om-field-stack om-field-narrow">
+          <label for="impact-rate" class="om-label">GitHub rate (US dollars per minute)</label>
+          <input id="impact-rate" type="text" inputmode="decimal" name="rate_per_minute" class="om-fld om-mono" value="{{ '%g'|format(summary.cost.rate_per_minute) if summary.cost.rate_per_minute is not none else '' }}" placeholder="0.008">
+          <span class="om-hint">Use the per-minute price of the GitHub-hosted runner you would otherwise use. Blank turns the estimate off.</span>
+        </div>
+        <div class="om-field-stack">
+          <span class="om-label">Repositories to count</span>
+          {% if impact_repos %}
+          <div style="display:flex;flex-wrap:wrap;gap:12px">
+            {% for r in impact_repos %}
+            <label style="display:inline-flex;align-items:center;gap:6px">
+              <input type="checkbox" name="repo_ids" value="{{ r.id }}" {% if r.id in summary.cost.repo_ids %}checked{% endif %}>
+              <span>{{ r.name }}</span>
+            </label>
+            {% endfor %}
+          </div>
+          {% else %}
+          <span class="om-hint">No repositories configured yet.</span>
+          {% endif %}
+          <span class="om-hint">Choose the private repositories that would otherwise run on GitHub-hosted runners.</span>
+        </div>
+        <div style="display:flex;justify-content:flex-end">
+          <button type="submit" class="om-btn om-btn-p">Save settings</button>
+        </div>
+      </div>
+    </form>
+  </section>
+{% endblock %}

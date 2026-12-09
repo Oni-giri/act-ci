@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import sqlite3
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urlparse
@@ -12,6 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
+from act_ci import github_store, insights
 from act_ci.admin_access import (
     REFUSED_MESSAGE,
     AdminAccess,
@@ -25,7 +28,9 @@ from act_ci.log_reads import encode_pieces, json_response, text_pieces
 from act_ci.models import (
     ApiError,
     ForbiddenError,
+    NotFoundError,
     Principal,
+    SetResourceLimitsRequest,
     TriggerRunRequest,
     UnauthorizedError,
     ValidationApiError,
@@ -37,7 +42,8 @@ from act_ci.security import (
     CsrfSigner,
     LoginRateLimiter,
 )
-from act_ci.service import CiService
+from act_ci.branch_secrets import default_branch_only_keys
+from act_ci.service import CiService, validate_job_allowed_networks, validate_relative_workspace_path
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -224,6 +230,12 @@ def _require_csrf(request: Request, csrf_token: str | None) -> None:
         raise ForbiddenError("Invalid or missing CSRF token")
 
 
+def _is_partial_run(r: Any) -> bool:
+    if isinstance(r, dict):
+        return bool(r.get("job_filter"))
+    return bool(getattr(r, "partial", False))
+
+
 def _filter_attention_runs(runs: list[Any]) -> list[Any]:
     """Return unresolved failures that need human attention.
 
@@ -242,6 +254,9 @@ def _filter_attention_runs(runs: list[Any]) -> list[Any]:
         if st in ("running", "queued"):
             seen_refs.add(key)
         elif st == "passed":
+            if _is_partial_run(r):
+                # Only some jobs ran, so this pass doesn't show a failure was fixed.
+                continue
             passed_repos.add(repo_name)
             seen_refs.add(key)
         elif st in ("failed", "timed_out"):
@@ -613,6 +628,7 @@ def ui_runs_list(  # sync on purpose: FastAPI runs it in a worker thread, off th
         attention_has_failed=attention_has_failed,
         step_summaries=step_summaries,
         log_retention=svc.log_retention_summary_admin(),
+        queue_status=svc.current_queue_status(),
         flash=flash,
     )
 
@@ -629,6 +645,7 @@ async def ui_trigger_run(
     group: str = Form(default=""),
     ram_mb: str = Form(default=""),
     cpus: str = Form(default=""),
+    job: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
@@ -645,15 +662,20 @@ async def ui_trigger_run(
             parsed_cpus = float(cpus.strip())
         except ValueError as exc:
             raise ValidationApiError("cpus must be a number") from exc
+    optional: dict[str, Any] = {}
+    if group.strip():
+        # Leave it unset when blank, so the repository's default group still applies.
+        optional["group"] = group.strip()
     req = TriggerRunRequest(
         repo=repo.strip(),
         ref=ref.strip() or "HEAD",
         workflow=workflow.strip() or None,
         event=event.strip() or None,
         private=bool(private),
-        group=group.strip() or None,
         ram_mb=parsed_ram,
         cpus=parsed_cpus,
+        job=job.strip() or None,
+        **optional,
     )
     run = svc.trigger_run(ADMIN_PRINCIPAL, req)
     return RedirectResponse(url=f"/runs/{run.id}", status_code=303)
@@ -668,7 +690,23 @@ def _format_bytes(n: int) -> str:
     return f"{size:.1f} GB"
 
 
+def _format_duration(seconds: float | None) -> str:
+    """Short step duration, like ``4.2 s``, ``38 s``, ``3 m 05 s`` or ``1 h 02 m``."""
+    if seconds is None:
+        return ""
+    secs = max(0.0, float(seconds))
+    if secs < 9.95:
+        return f"{secs:.1f} s"
+    if secs < 59.5:
+        return f"{secs:.0f} s"
+    whole = int(round(secs))
+    if whole < 3600:
+        return f"{whole // 60} m {whole % 60:02d} s"
+    return f"{whole // 3600} h {(whole % 3600) // 60:02d} m"
+
+
 templates.env.filters["filesize"] = _format_bytes
+templates.env.filters["duration"] = _format_duration
 templates.env.filters["text_pieces"] = text_pieces
 
 
@@ -697,6 +735,25 @@ async def ui_clear_old_logs(
     return RedirectResponse(url=f"/runs?flash={quote_plus(msg)}", status_code=303)
 
 
+@ui_router.post("/queue/drain")
+async def ui_set_drain_mode(
+    request: Request,
+    csrf_token: str = Form(default=""),
+    draining: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    on = draining == "1"
+    svc.set_drain_mode(ADMIN_PRINCIPAL, on)
+    msg = (
+        "Drain mode on: no new runs start, active runs finish"
+        if on
+        else "Drain mode off: queued runs start again"
+    )
+    return RedirectResponse(url=f"/runs?flash={quote_plus(msg)}", status_code=303)
+
+
 @ui_router.get("/runs/{run_id}", response_class=HTMLResponse)
 async def ui_run_detail(run_id: str, request: Request) -> HTMLResponse:
     _require_admin_ui(request)
@@ -708,6 +765,7 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
     run = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
     logs = svc.get_run_logs(ADMIN_PRINCIPAL, run_id)
     overlay_info = svc.get_run_private_overlay_admin_or_operator(ADMIN_PRINCIPAL, run_id)
+    pr_commit = github_store.pr_commit_for_run(svc.db, run_id)
     return _render_template(
         request,
         "run_detail.html",
@@ -715,6 +773,8 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
         run=run,
         logs=logs,
         overlay_info=overlay_info,
+        # Fork pull request code only runs through approval (ACT-3): no "Re-run commit".
+        fork_pr_run=bool(pr_commit and pr_commit["is_fork"]),
     )
 
 
@@ -750,6 +810,20 @@ async def ui_cancel_run(
     return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 
+@ui_router.post("/runs/{run_id}/run-again")
+async def ui_run_again(
+    run_id: str,
+    request: Request,
+    csrf_token: str = Form(default=""),
+) -> Response:
+    """Run the same commit and settings again, even if a passing result could be reused."""
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    run = svc.run_again(ADMIN_PRINCIPAL, run_id)
+    return RedirectResponse(url=f"/runs/{run.id}", status_code=303)
+
+
 # ---- Repos Page ----
 
 
@@ -763,6 +837,7 @@ async def ui_repos_page(
     _require_admin_ui(request)
     svc: CiService = request.app.state.service
     cfg: Settings = request.app.state.settings
+    dep_cache = request.app.state.worker.dep_cache
     raw_repos = svc.db.list_repos()
     repo_items = []
     edit_repo: dict[str, Any] | None = None
@@ -777,8 +852,17 @@ async def ui_repos_page(
             "default_image": r["default_image"],
             "timeout_seconds": r["timeout_seconds"],
             "allow_dind": bool(cfg.allow_dind_jobs and r.get("allow_dind")),
+            "reuse_max_age_hours": int(r.get("reuse_max_age_hours") or 0),
+            "max_active_runs": r.get("max_active_runs"),
+            "queue_priority": int(r.get("queue_priority") or 0),
+            "cancel_outdated_branches": bool(r.get("cancel_outdated_branches")),
+            "default_branch": r.get("default_branch") or "",
             "secret_keys": sec_keys,
+            "default_branch_secret_keys": sorted(
+                default_branch_only_keys(r) & set(sec_keys)
+            ),
             "updated_at": r["updated_at"],
+            "job_allowed_networks": str(r.get("job_allowed_networks") or "").split(),
         }
         repo_items.append(item)
         if edit is not None and r["id"] == edit:
@@ -793,10 +877,36 @@ async def ui_repos_page(
         default_image=cfg.default_runner_image,
         default_timeout=DEFAULT_TIMEOUT_SECONDS,
         allow_dind_jobs=cfg.allow_dind_jobs,
+        server_job_networks=cfg.job_allowed_networks,
         global_credential=svc.get_global_git_credential_status(),
+        slot_statuses=request.app.state.worker.slot_statuses(),
+        cache_bytes=await run_in_threadpool(dep_cache.saved_bytes) if dep_cache.enabled else None,
+        cache_max_bytes=dep_cache.max_bytes,
+        cache_problem=(
+            await run_in_threadpool(request.app.state.worker.cache_problem)
+            if dep_cache.enabled
+            else None
+        ),
         flash=flash,
         error=error,
     )
+
+
+@ui_router.post("/repos/clear-cache")
+async def ui_clear_dependency_cache(
+    request: Request,
+    csrf_token: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    try:
+        size = await run_in_threadpool(request.app.state.worker.dep_cache.clear)
+    except (OSError, sqlite3.Error):
+        return RedirectResponse(
+            url="/repos?error=The+dependency+cache+could+not+be+cleared", status_code=303
+        )
+    msg = quote_plus(f"Cleared {_format_bytes(size)} from the dependency cache")
+    return RedirectResponse(url=f"/repos?flash={msg}", status_code=303)
 
 
 @ui_router.post("/repos/git-credential")
@@ -837,13 +947,25 @@ async def ui_create_repo(
     timeout_seconds: int = Form(default=DEFAULT_TIMEOUT_SECONDS),
     allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
+    reuse_hours: str = Form(default=""),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
+    cancel_outdated_branches: str | None = Form(default=None),
+    default_branch: str = Form(default=""),
+    default_branch_secrets_text: str = Form(default=""),
+    job_allowed_networks: str = Form(default=""),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
+        allowed_networks = validate_job_allowed_networks(job_allowed_networks)
         secrets_dict = _parse_dotenv_secrets(secrets_text)
-        svc.create_repo_admin(
+        svc.clean_queue_limits(max_active_runs, queue_priority)
+        svc.clean_branch_rules(default_branch)
+        default_branch_secrets = _parse_dotenv_secrets(default_branch_secrets_text)
+        secrets_dict.update(default_branch_secrets)
+        created = svc.create_repo_admin(
             name=name,
             git_url=git_url,
             credential_type=credential_type,
@@ -852,7 +974,20 @@ async def ui_create_repo(
             timeout_seconds=timeout_seconds,
             allow_dind=bool(allow_dind),
             secrets_dict=secrets_dict,
+            reuse_max_age_hours=reuse_hours.strip() or 0,
+            # Saved with the secrets, so no run sees them unmarked (ACT-32).
+            default_branch_secret_keys=default_branch_secrets,
         )
+        svc.set_repo_queue_limits_admin(
+            created["id"], max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
+        svc.set_repo_branch_rules_admin(
+            created["id"],
+            cancel_outdated_branches=bool(cancel_outdated_branches),
+            default_branch=default_branch,
+        )
+        if allowed_networks:
+            svc.set_job_allowed_networks_admin(created["id"], job_allowed_networks)
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
     except ApiError as exc:
         from urllib.parse import quote_plus
@@ -876,12 +1011,36 @@ async def ui_update_repo(
     allow_dind: str | None = Form(default=None),
     secrets_text: str = Form(default=""),
     clear_secrets: str | None = Form(default=None),
+    reuse_hours: str = Form(default=""),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
+    cancel_outdated_branches: str | None = Form(default=None),
+    default_branch: str = Form(default=""),
+    default_branch_secrets_text: str = Form(default=""),
+    default_branch_secrets: list[str] = Form(default=[]),
+    default_branch_marks_shown: str | None = Form(default=None),
+    job_allowed_networks: str = Form(default=""),
+    job_networks_shown: str | None = Form(default=None),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
+        if job_networks_shown:
+            validate_job_allowed_networks(job_allowed_networks)
         secrets_updates = _parse_dotenv_secrets(secrets_text)
+        svc.clean_queue_limits(max_active_runs, queue_priority)
+        svc.clean_branch_rules(default_branch)
+        new_default_branch_secrets = _parse_dotenv_secrets(default_branch_secrets_text)
+        secrets_updates.update(new_default_branch_secrets)
+        existing = svc.db.get_repo_by_id(repo_id)
+        # Without the tick boxes on the form, keep the marks the repository already has.
+        marked = (
+            set(default_branch_secrets)
+            if default_branch_marks_shown
+            else (default_branch_only_keys(existing) if existing else set())
+        )
+        marked |= set(new_default_branch_secrets)
         svc.update_repo_admin(
             repo_id,
             name=name,
@@ -894,7 +1053,20 @@ async def ui_update_repo(
             allow_dind=bool(allow_dind),
             secrets_updates=secrets_updates,
             replace_secrets=bool(clear_secrets),
+            reuse_max_age_hours=reuse_hours.strip() or 0,
+            # Saved with the secrets, so no run sees a new one unmarked (ACT-32).
+            default_branch_secret_keys=marked,
         )
+        svc.set_repo_queue_limits_admin(
+            repo_id, max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
+        svc.set_repo_branch_rules_admin(
+            repo_id,
+            cancel_outdated_branches=bool(cancel_outdated_branches),
+            default_branch=default_branch,
+        )
+        if job_networks_shown:
+            svc.set_job_allowed_networks_admin(repo_id, job_allowed_networks)
         return RedirectResponse(url="/repos?flash=Repository+updated", status_code=303)
     except ApiError as exc:
         from urllib.parse import quote_plus
@@ -918,6 +1090,183 @@ async def ui_delete_repo(
     return RedirectResponse(url="/repos?flash=Repository+removed", status_code=303)
 
 
+# ---- Repository and workflow limits ----
+
+
+def _parse_limit_form(ram_mb: str, cpus: str) -> tuple[int | None, float | None]:
+    """Blank fields clear a limit."""
+    parsed_ram: int | None = None
+    parsed_cpus: float | None = None
+    if ram_mb.strip():
+        try:
+            parsed_ram = int(ram_mb.strip())
+        except ValueError as exc:
+            raise ValidationApiError("RAM must be a whole number of MB, or blank") from exc
+    if cpus.strip():
+        try:
+            parsed_cpus = float(cpus.strip())
+        except ValueError as exc:
+            raise ValidationApiError("CPUs must be a number, or blank") from exc
+        if not math.isfinite(parsed_cpus):
+            raise ValidationApiError("CPUs must be a number, or blank")
+    return parsed_ram, parsed_cpus
+
+
+def _repo_or_404(svc: CiService, repo_id: int) -> dict[str, Any]:
+    repo_row = svc.db.get_repo_by_id(repo_id)
+    if not repo_row:
+        raise NotFoundError(f"Repository id={repo_id} not found")
+    return repo_row
+
+
+@ui_router.get("/repos/{repo_id}/limits", response_class=HTMLResponse)
+def ui_repo_limits_page(  # sync on purpose: FastAPI runs it in a worker thread
+    repo_id: int,
+    request: Request,
+    flash: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+) -> HTMLResponse:
+    _require_admin_ui(request)
+    svc: CiService = request.app.state.service
+    repo_row = _repo_or_404(svc, repo_id)
+    return _render_template(
+        request,
+        "repo_limits.html",
+        "repos",
+        repo_id=repo_id,
+        limits=svc.resource_limits_view(repo_row),
+        **_repo_limits_extra(svc, repo_row),
+        flash=flash,
+        error=error,
+    )
+
+
+def _repo_limits_extra(svc: CiService, repo_row: dict[str, Any]) -> dict[str, Any]:
+    """Suggested RAM limits for the limits page."""
+    return {
+        "suggestions": insights.ram_suggestions(svc.db, svc.settings, repo_row),
+        "suggestion_min_runs": insights.SUGGESTION_MIN_RUNS,
+        "suggestion_headroom_pct": round(insights.SUGGESTION_HEADROOM * 100),
+    }
+
+
+@ui_router.post("/repos/{repo_id}/limits")
+async def ui_set_repo_limits(
+    repo_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    workflow: str = Form(default=""),
+    ram_mb: str = Form(default=""),
+    cpus: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    repo_row = _repo_or_404(svc, repo_id)
+    page = f"/repos/{repo_id}/limits"
+    try:
+        parsed_ram, parsed_cpus = _parse_limit_form(ram_mb, cpus)
+        svc.set_resource_limits(
+            ADMIN_PRINCIPAL,
+            repo_row["name"],
+            SetResourceLimitsRequest(
+                workflow=workflow.strip() or None, ram_mb=parsed_ram, cpus=parsed_cpus
+            ),
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
+    cleared = parsed_ram is None and parsed_cpus is None
+    msg = "Limits cleared" if cleared else "Limits saved"
+    return RedirectResponse(url=f"{page}?flash={quote_plus(msg)}", status_code=303)
+
+
+@ui_router.post("/repos/{repo_id}/limits/accept")
+async def ui_accept_ram_suggestion(
+    repo_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    workflow: str = Form(default=""),
+    ram_mb: str = Form(...),
+) -> Response:
+    """Save a suggested RAM limit for a workflow (or the repository), keeping its CPU limit."""
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    repo_row = _repo_or_404(svc, repo_id)
+    page = f"/repos/{repo_id}/limits"
+    try:
+        parsed_ram, _ = _parse_limit_form(ram_mb, "")
+        if parsed_ram is None:
+            raise ValidationApiError("RAM must be a whole number of MB")
+        wf = workflow.strip() or None
+        current = svc.resource_limits_view(repo_row)
+        if wf:
+            norm_wf = validate_relative_workspace_path(wf)
+            keep_cpus = next(
+                (w.cpus for w in current.workflows if w.workflow == norm_wf), None
+            )
+        else:
+            keep_cpus = current.default_cpus
+        svc.set_resource_limits(
+            ADMIN_PRINCIPAL,
+            repo_row["name"],
+            SetResourceLimitsRequest(workflow=wf, ram_mb=parsed_ram, cpus=keep_cpus),
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
+    msg = f"Saved {parsed_ram} MB RAM for {wf or 'the repository'}"
+    return RedirectResponse(url=f"{page}?flash={quote_plus(msg)}", status_code=303)
+
+
+# ---- Impact page ----
+
+
+@ui_router.get("/impact", response_class=HTMLResponse)
+def ui_impact_page(  # sync on purpose: FastAPI runs it in a worker thread
+    request: Request,
+    days: int = Query(default=insights.DEFAULT_IMPACT_WINDOW_DAYS),
+    flash: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+) -> HTMLResponse:
+    _require_admin_ui(request)
+    svc: CiService = request.app.state.service
+    cfg: Settings = request.app.state.settings
+    summary = insights.impact_summary(
+        svc.db, cfg, days=days, slot_count=len(cfg.effective_docker_hosts())
+    )
+    return _render_template(
+        request,
+        "impact.html",
+        "impact",
+        summary=summary,
+        window_choices=insights.IMPACT_WINDOW_CHOICES_DAYS,
+        impact_repos=[{"id": r["id"], "name": r["name"]} for r in svc.db.list_repos()],
+        flash=flash,
+        error=error,
+    )
+
+
+@ui_router.post("/impact/settings")
+async def ui_save_impact_settings(
+    request: Request,
+    csrf_token: str = Form(default=""),
+    rate_per_minute: str = Form(default=""),
+    repo_ids: list[int] = Form(default=[]),
+    days: int = Form(default=insights.DEFAULT_IMPACT_WINDOW_DAYS),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    try:
+        rate = insights.parse_rate(rate_per_minute)
+        insights.save_impact_settings(svc.db, rate_per_minute=rate, repo_ids=repo_ids)
+    except ApiError as exc:
+        return RedirectResponse(
+            url=f"/impact?days={days}&error={quote_plus(exc.detail)}", status_code=303
+        )
+    return RedirectResponse(url=f"/impact?days={days}&flash=Settings+saved", status_code=303)
+
+
 # ---- Tokens Page ----
 
 
@@ -929,7 +1278,7 @@ async def ui_tokens_page(
 ) -> HTMLResponse:
     _require_admin_ui(request)
     svc: CiService = request.app.state.service
-    tokens = svc.list_tokens()
+    tokens = _tokens_with_queue_limits(svc)
     return _render_template(
         request,
         "tokens.html",
@@ -948,12 +1297,18 @@ async def ui_create_token(
     csrf_token: str = Form(default=""),
     name: str = Form(...),
     role: str = Form(...),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
+        svc.clean_queue_limits(max_active_runs, queue_priority)
         meta, raw_token = svc.create_token(name=name, role=role)
+        svc.set_token_queue_limits_admin(
+            meta["id"], max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
     except ApiError as exc:
         from urllib.parse import quote_plus
 
@@ -962,7 +1317,7 @@ async def ui_create_token(
         )
 
     # Render directly in response to POST (never put raw token in URL query string or DB!)
-    tokens = svc.list_tokens()
+    tokens = _tokens_with_queue_limits(svc)
     return _render_template(
         request,
         "tokens.html",
@@ -987,6 +1342,34 @@ async def ui_revoke_token(
     svc: CiService = request.app.state.service
     svc.revoke_token(token_id)
     return RedirectResponse(url="/tokens?flash=Token+revoked", status_code=303)
+
+
+def _tokens_with_queue_limits(svc: CiService) -> list[dict[str, Any]]:
+    limits = svc.db.list_token_queue_limits()
+    return [
+        {**t, **limits.get(int(t["id"]), {"max_active_runs": None, "queue_priority": 0})}
+        for t in svc.list_tokens()
+    ]
+
+
+@ui_router.post("/tokens/{token_id}/queue")
+async def ui_set_token_queue_limits(
+    token_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    max_active_runs: str = Form(default=""),
+    queue_priority: str = Form(default="0"),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    try:
+        svc.set_token_queue_limits_admin(
+            token_id, max_active_runs=max_active_runs, queue_priority=queue_priority
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"/tokens?error={quote_plus(exc.detail)}", status_code=303)
+    return RedirectResponse(url="/tokens?flash=Queue+settings+saved", status_code=303)
 
 
 # ---- Audit Activity Page ----

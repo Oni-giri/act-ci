@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import math
@@ -14,6 +15,9 @@ from urllib.parse import urlparse
 _UNSET: Any = object()
 
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
+from act_ci import github_store
+from act_ci.git_refs import unsafe_ref_reason
+from act_ci.job_network import parse_networks
 from act_ci.db import (
     LOG_CLEARED_PREFIX,
     VALID_CREDENTIAL_TYPES,
@@ -23,19 +27,36 @@ from act_ci.db import (
 )
 from act_ci.models import (
     ApiError,
+    ContainerPeakView,
     ForbiddenError,
     JobLogGroupView,
     NotFoundError,
     Principal,
+    QueueStatusView,
     RegisterRepoRequest,
     RepoPublicView,
+    ResourceLimitsView,
     RunLogsResponse,
     RunPublicView,
     RunResourceMetricsView,
+    ServerLimitsView,
+    SetResourceLimitsRequest,
     StepLogView,
     TriggerRunRequest,
     UnauthorizedError,
     ValidationApiError,
+    WorkflowLimitView,
+)
+from act_ci.reuse import validate_reuse_hours
+from act_ci.queue_policy import (
+    DRAIN_WAIT_REASON,
+    MAX_ACTIVE_RUNS_LIMIT,
+    PRIORITY_MAX,
+    PRIORITY_MIN,
+    QueueControl,
+    is_valid_branch_name,
+    normalize_default_branch,
+    outdated_branch_name,
 )
 from act_ci.security import (
     SecretBox,
@@ -48,9 +69,32 @@ REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
 SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 GROUP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+
+
+def default_branch_group(branch: str) -> str:
+    """The group a branch's runs get by default (ACT-25): the branch name when it's a valid
+    group name, otherwise a valid name made from it plus a short hash, so every branch keeps
+    its own group and "Re-run commit" can send the group back."""
+    if GROUP_NAME_RE.match(branch):
+        return branch
+    digest = hashlib.sha256(branch.encode("utf-8")).hexdigest()[:12]
+    readable = re.sub(r"[^A-Za-z0-9._:/-]+", "-", branch).lstrip("._:/-")[:100]
+    return f"{readable}-{digest}" if readable else f"branch-{digest}"
+
+
+# GitHub job IDs: start with a letter or '_', then letters, digits, '-' or '_'. The value is
+# passed to act as an argument, so it must never start with '-'.
+JOB_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")
 # Choices offered by "Clear old logs" in the admin UI, in days.
 LOG_RETENTION_CHOICES_DAYS = (7, 30, 90, 180, 365)
 MAX_LOG_RETENTION_DAYS = 3650
+
+
+def validate_job_allowed_networks(text: str) -> list[str]:
+    try:
+        return parse_networks(text)
+    except ValueError as exc:
+        raise ValidationApiError(f"Allowed private networks: {exc}") from exc
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -70,6 +114,22 @@ def compute_duration_seconds(started_at: str | None, finished_at: str | None) ->
     if not end_dt:
         return None
     return max(0.0, round((end_dt - start_dt).total_seconds(), 2))
+
+
+def validate_job_id(job: str | None) -> str | None:
+    """Return a safe job ID for act's -j, None when no job was chosen."""
+    if job is None:
+        return None
+    if not isinstance(job, str):
+        raise ValidationApiError("job must be a string")
+    if not job.strip():
+        return None
+    if job != job.strip() or not JOB_ID_RE.fullmatch(job):
+        raise ValidationApiError(
+            "job must be one job ID: start with a letter or '_', then use only letters, "
+            "digits, '-' or '_' (up to 100 characters)"
+        )
+    return job
 
 
 def validate_relative_workspace_path(rel_path: str, *, allow_git_dir: bool = False) -> str:
@@ -161,6 +221,17 @@ def validate_callback_url(
     return cleaned
 
 
+class _SameReasonForEveryRun(dict):  # type: ignore[type-arg]
+    """Wait reasons when every queued run waits for the same thing."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__()
+        self.reason = reason
+
+    def get(self, key: Any, default: Any = None) -> str:  # type: ignore[override]
+        return self.reason
+
+
 class CiService:
     """Single source of truth for RBAC, audit logging, repos, tokens, and runs."""
 
@@ -174,6 +245,8 @@ class CiService:
         on_run_cancelled_immediately: Callable[[str | None, str, str], None] | None = None,
         get_healthy_slots: Callable[[], list[str]] | None = None,
         get_live_available_ram_mb: Callable[[], int | None] | None = None,
+        queue_control: QueueControl | None = None,
+        get_busy_slot_count: Callable[[], int] | None = None,
     ) -> None:
         self.db = db
         self.secret_box = secret_box
@@ -183,6 +256,8 @@ class CiService:
         self.on_run_cancelled_immediately = on_run_cancelled_immediately
         self.get_healthy_slots = get_healthy_slots
         self.get_live_available_ram_mb = get_live_available_ram_mb
+        self.queue_control = queue_control or QueueControl()
+        self.get_busy_slot_count = get_busy_slot_count
 
     # ---- Authentication & Audit ----
 
@@ -321,6 +396,7 @@ class CiService:
                 values.append(cred)
             sec_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
             values.extend(sec_dict.values())
+        values.extend(self._github_secret_values())
         return SecretMasker(values)
 
     def build_global_masker(self) -> SecretMasker:
@@ -331,7 +407,13 @@ class CiService:
                 values.append(cred)
             sec_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
             values.extend(sec_dict.values())
+        values.extend(self._github_secret_values())
         return SecretMasker(values)
+
+    def _github_secret_values(self) -> list[str]:
+        from act_ci.github_integration import github_secret_values
+
+        return github_secret_values(self.db, self.secret_box)
 
     # ---- Admin: Tokens Management ----
 
@@ -355,6 +437,76 @@ class CiService:
 
     def revoke_token(self, token_id: int) -> bool:
         return self.db.revoke_token(token_id)
+
+    # ---- Admin: fair queue settings (active run limits and priorities) ----
+
+    @staticmethod
+    def clean_queue_limits(max_active_runs: Any, queue_priority: Any) -> tuple[int | None, int]:
+        """Validate a max active runs value (blank means no limit) and a priority."""
+        clean_max: int | None = None
+        if max_active_runs is not None and str(max_active_runs).strip() != "":
+            if isinstance(max_active_runs, (bool, float)):
+                raise ValidationApiError("Max active runs must be a whole number")
+            try:
+                clean_max = int(str(max_active_runs).strip())
+            except ValueError as exc:
+                raise ValidationApiError("Max active runs must be a whole number") from exc
+            if not 1 <= clean_max <= MAX_ACTIVE_RUNS_LIMIT:
+                raise ValidationApiError(
+                    f"Max active runs must be between 1 and {MAX_ACTIVE_RUNS_LIMIT}, or blank for no limit"
+                )
+        clean_priority = 0
+        if queue_priority is not None and str(queue_priority).strip() != "":
+            if isinstance(queue_priority, (bool, float)):
+                raise ValidationApiError("Priority must be a whole number")
+            try:
+                clean_priority = int(str(queue_priority).strip())
+            except ValueError as exc:
+                raise ValidationApiError("Priority must be a whole number") from exc
+            if not PRIORITY_MIN <= clean_priority <= PRIORITY_MAX:
+                raise ValidationApiError(
+                    f"Priority must be between {PRIORITY_MIN} and {PRIORITY_MAX}"
+                )
+        return clean_max, clean_priority
+
+    def set_repo_queue_limits_admin(
+        self, repo_id: int, *, max_active_runs: Any, queue_priority: Any
+    ) -> None:
+        clean_max, clean_priority = self.clean_queue_limits(max_active_runs, queue_priority)
+        if not self.db.set_repo_queue_limits(
+            repo_id, max_active_runs=clean_max, queue_priority=clean_priority
+        ):
+            raise NotFoundError(f"Repository id={repo_id} not found")
+        if self.on_run_enqueued:
+            self.on_run_enqueued()  # a higher limit may let queued runs start now
+
+    def clean_branch_rules(self, default_branch: Any) -> str:
+        clean = normalize_default_branch(str(default_branch or ""))
+        if clean and (not is_valid_branch_name(clean) or unsafe_ref_reason(clean)):
+            raise ValidationApiError(f"Invalid default branch name: {clean}")
+        return clean
+
+    def set_repo_branch_rules_admin(
+        self, repo_id: int, *, cancel_outdated_branches: bool, default_branch: Any
+    ) -> None:
+        clean = self.clean_branch_rules(default_branch)
+        if not self.db.set_repo_branch_rules(
+            repo_id,
+            cancel_outdated_branches=bool(cancel_outdated_branches),
+            default_branch=clean,
+        ):
+            raise NotFoundError(f"Repository id={repo_id} not found")
+
+    def set_token_queue_limits_admin(
+        self, token_id: int, *, max_active_runs: Any, queue_priority: Any
+    ) -> None:
+        clean_max, clean_priority = self.clean_queue_limits(max_active_runs, queue_priority)
+        if not self.db.set_token_queue_limits(
+            token_id, max_active_runs=clean_max, queue_priority=clean_priority
+        ):
+            raise NotFoundError(f"Token id={token_id} not found")
+        if self.on_run_enqueued:
+            self.on_run_enqueued()
 
     # ---- Admin: Repos Management ----
 
@@ -432,6 +584,8 @@ class CiService:
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
         secrets_dict: dict[str, str] | None = None,
+        reuse_max_age_hours: Any = 0,
+        default_branch_secret_keys: Any = None,
     ) -> dict[str, Any]:
         clean_name = name.strip()
         if not REPO_NAME_RE.match(clean_name):
@@ -450,6 +604,7 @@ class CiService:
             default_ram_mb, default_cpus
         )
         self._validate_against_server_budget(clean_ram, clean_cpus)
+        clean_reuse_hours = self._validate_reuse_hours(reuse_max_age_hours)
 
         enc_cred = ""
         if credential_type in ("token", "deploy_key"):
@@ -465,7 +620,7 @@ class CiService:
         secret_keys_json = json.dumps(sorted(cleaned_secrets.keys()))
         effective_dind = bool(allow_dind and self.settings.allow_dind_jobs)
 
-        return self.db.create_repo(
+        created = self.db.create_repo(
             name=clean_name,
             git_url=clean_url,
             credential_type=credential_type,
@@ -477,7 +632,14 @@ class CiService:
             allow_dind=effective_dind,
             default_ram_mb=clean_ram,
             default_cpus=clean_cpus,
+            default_branch_secret_keys=self._secret_marks(
+                default_branch_secret_keys, json.loads(secret_keys_json)
+            ),
         )
+        if clean_reuse_hours:
+            self.db.set_repo_reuse_max_age_hours(created["id"], clean_reuse_hours)
+            created = self.db.get_repo_by_id(created["id"]) or created
+        return created
 
     def update_repo_admin(
         self,
@@ -497,6 +659,8 @@ class CiService:
         secrets_updates: dict[str, str] | None = None,
         replace_secrets: bool = False,
         remove_secret_keys: list[str] | None = None,
+        reuse_max_age_hours: Any = None,
+        default_branch_secret_keys: Any = None,
     ) -> dict[str, Any]:
         existing = self.db.get_repo_by_id(repo_id)
         if not existing:
@@ -528,6 +692,11 @@ class CiService:
             eff_cpus = default_cpus
         clean_ram, clean_cpus = self._validate_optional_resource_limits(eff_ram, eff_cpus)
         self._validate_against_server_budget(clean_ram, clean_cpus)
+        clean_reuse_hours = (
+            None
+            if reuse_max_age_hours is None
+            else self._validate_reuse_hours(reuse_max_age_hours)
+        )
 
         if credential_type in ("none", "global"):
             enc_cred = ""
@@ -572,10 +741,70 @@ class CiService:
             allow_dind=effective_dind,
             default_ram_mb=clean_ram,
             default_cpus=clean_cpus,
+            default_branch_secret_keys=self._secret_marks(
+                default_branch_secret_keys, merged_secrets.keys()
+            ),
         )
         if not updated:
             raise NotFoundError(f"Repository id={repo_id} not found")
+        if clean_reuse_hours is not None:
+            self.db.set_repo_reuse_max_age_hours(repo_id, clean_reuse_hours)
+            updated = self.db.get_repo_by_id(repo_id) or updated
         return updated
+
+    @staticmethod
+    def _validate_reuse_hours(value: Any) -> int:
+        try:
+            return validate_reuse_hours(value)
+        except ValueError as exc:
+            raise ValidationApiError(str(exc)) from exc
+
+    @staticmethod
+    def _secret_marks(keys: Any, stored: Any) -> list[str] | None:
+        """Checked "default branch only" marks for secrets that exist, or None to keep the
+        repository's marks as they are."""
+        if keys is None:
+            return None
+        clean: list[str] = []
+        for raw in keys:
+            key = str(raw).strip()
+            if not key:
+                continue
+            if not SECRET_KEY_RE.match(key):
+                raise ValidationApiError(
+                    f"Invalid secret name '{key}': must match ^[A-Za-z_][A-Za-z0-9_]*$"
+                )
+            clean.append(key)
+        existing = set(stored)
+        return [k for k in clean if k in existing]
+
+    def set_default_branch_secret_keys_admin(self, repo_id: int, keys: Any) -> None:
+        """Mark which secrets only runs of the default branch's latest commit get."""
+        clean: list[str] = []
+        for raw in keys:
+            key = str(raw).strip()
+            if not key:
+                continue
+            if not SECRET_KEY_RE.match(key):
+                raise ValidationApiError(
+                    f"Invalid secret name '{key}': must match ^[A-Za-z_][A-Za-z0-9_]*$"
+                )
+            clean.append(key)
+        repo = self.db.get_repo_by_id(repo_id)
+        if not repo:
+            raise NotFoundError(f"Repository id={repo_id} not found")
+        # Only keep marks for secrets that exist, so a secret added later isn't marked by surprise.
+        stored = set(json.loads(repo.get("secret_keys_json") or "[]"))
+        self.db.set_repo_default_branch_secret_keys(
+            repo_id, [k for k in clean if k in stored]
+        )
+
+    def set_job_allowed_networks_admin(self, repo_id: int, text: str) -> list[str]:
+        """Set the private networks this repository's jobs may reach, besides the server's."""
+        networks = validate_job_allowed_networks(text)
+        if not self.db.set_repo_job_allowed_networks(repo_id, networks):
+            raise NotFoundError(f"Repository id={repo_id} not found")
+        return networks
 
     def set_workflow_resource_limit_admin(
         self,
@@ -606,6 +835,105 @@ class CiService:
 
     def delete_repo_admin(self, repo_id: int) -> bool:
         return self.db.delete_repo(repo_id)
+
+    # ---- Repository and workflow resource limits (UI, API and MCP) ----
+
+    def _check_limits_fit_budget(self, ram_mb: int | None, cpus: float | None) -> None:
+        """Explain clearly when a saved limit could never run on this server."""
+        if not self.settings.budgets_enabled:
+            return
+        ram_budget = self.settings.ram_budget_mb
+        cpu_budget = self.settings.cpu_budget
+        if ram_mb is not None and ram_budget is not None and ram_mb > ram_budget:
+            raise ValidationApiError(
+                f"RAM limit {ram_mb} MB is more than the server's run RAM budget of "
+                f"{ram_budget} MB (ACT_CI_RAM_BUDGET_MB). Use {ram_budget} MB or less."
+            )
+        if cpus is not None and cpu_budget is not None and cpus > cpu_budget + 1e-9:
+            raise ValidationApiError(
+                f"CPU limit {cpus:g} is more than the server's CPU budget of "
+                f"{cpu_budget:g} (ACT_CI_CPU_BUDGET). Use {cpu_budget:g} or less."
+            )
+
+    def resource_limits_view(self, repo_row: dict[str, Any]) -> ResourceLimitsView:
+        s = self.settings
+        return ResourceLimitsView(
+            repo=repo_row["name"],
+            default_ram_mb=repo_row.get("default_ram_mb"),
+            default_cpus=repo_row.get("default_cpus"),
+            workflows=[
+                WorkflowLimitView(
+                    workflow=w["workflow_path"],
+                    ram_mb=w.get("ram_mb"),
+                    cpus=w.get("cpus"),
+                    updated_at=w["updated_at"],
+                )
+                for w in self.db.list_workflow_resource_limits(repo_row["id"])
+            ],
+            server=ServerLimitsView(
+                enforced=s.budgets_enabled,
+                ram_budget_mb=s.ram_budget_mb,
+                cpu_budget=s.cpu_budget,
+                default_run_ram_mb=s.default_run_ram_mb if s.budgets_enabled else None,
+                default_run_cpus=s.default_run_cpus if s.budgets_enabled else None,
+            ),
+        )
+
+    def get_resource_limits(self, principal: Principal, repo_name: str) -> ResourceLimitsView:
+        name = (repo_name or "").strip()
+        self._require_role(
+            principal, ("admin", "operator", "viewer"), action="repos.limits.get", repo_name=name
+        )
+        repo_row = self.db.get_repo_by_name(name)
+        if not repo_row:
+            self._audit(principal, "repos.limits.get", "not_found:repo", repo_name=name)
+            raise NotFoundError(f"Repository '{name}' not found")
+        self._audit(principal, "repos.limits.get", "ok", repo_name=name)
+        return self.resource_limits_view(repo_row)
+
+    def set_resource_limits(
+        self,
+        principal: Principal,
+        repo_name: str,
+        req: SetResourceLimitsRequest,
+    ) -> ResourceLimitsView:
+        """Set or clear a repository's default limits, or one workflow's limits.
+
+        Both values are replaced: a missing or null value clears that limit. Clearing both
+        values of a workflow removes its entry, so it falls back to the repository's defaults.
+        """
+        name = (repo_name or "").strip()
+        self._require_role(
+            principal, ("admin", "operator"), action="repos.limits.set", repo_name=name
+        )
+        repo_row = self.db.get_repo_by_name(name)
+        if not repo_row:
+            self._audit(principal, "repos.limits.set", "not_found:repo", repo_name=name)
+            raise NotFoundError(f"Repository '{name}' not found")
+        try:
+            clean_ram, clean_cpus = self._validate_optional_resource_limits(req.ram_mb, req.cpus)
+            self._check_limits_fit_budget(clean_ram, clean_cpus)
+            workflow = (req.workflow or "").strip()
+            if workflow:
+                norm_wf = validate_relative_workspace_path(workflow)
+                if clean_ram is None and clean_cpus is None:
+                    self.db.delete_workflow_resource_limit(repo_row["id"], norm_wf)
+                else:
+                    self.set_workflow_resource_limit_admin(
+                        repo_row["id"], norm_wf, ram_mb=clean_ram, cpus=clean_cpus
+                    )
+            else:
+                self.db.set_repo_resource_limits(
+                    repo_row["id"], default_ram_mb=clean_ram, default_cpus=clean_cpus
+                )
+        except ValidationApiError as exc:
+            self._audit(
+                principal, "repos.limits.set", f"invalid_request:{exc.detail}", repo_name=name
+            )
+            raise
+        self._audit(principal, "repos.limits.set", "ok", repo_name=name)
+        refreshed = self.db.get_repo_by_id(repo_row["id"]) or repo_row
+        return self.resource_limits_view(refreshed)
 
     # ---- Log retention (admin UI only) ----
 
@@ -670,6 +998,11 @@ class CiService:
             allow_dind=bool(self.settings.allow_dind_jobs and row.get("allow_dind")),
             default_ram_mb=row.get("default_ram_mb"),
             default_cpus=row.get("default_cpus"),
+            reuse_max_age_hours=int(row.get("reuse_max_age_hours") or 0),
+            max_active_runs=row.get("max_active_runs"),
+            queue_priority=int(row.get("queue_priority") or 0),
+            cancel_outdated_branches=bool(row.get("cancel_outdated_branches")),
+            default_branch=row.get("default_branch") or None,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -870,6 +1203,8 @@ class CiService:
             else None
         )
         redact_private = principal is not None and principal.role not in ("admin", "operator")
+        if self.queue_control.draining:
+            return self._drain_wait_reasons()
         return self.db.explain_queued_runs(
             healthy_slots=healthy_slots,
             ram_budget_mb=self.settings.ram_budget_mb,
@@ -881,6 +1216,43 @@ class CiService:
             allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
             redact_private_blockers=redact_private,
         )
+
+    @staticmethod
+    def _drain_wait_reasons() -> dict[str, str]:
+        # Every queued run waits for the same reason; only queued runs show a reason.
+        return _SameReasonForEveryRun(DRAIN_WAIT_REASON)
+
+    # ---- Drain mode ----
+
+    def queue_status(self, principal: Principal) -> QueueStatusView:
+        self._require_role(
+            principal, ("admin", "operator", "viewer"), action="queue.status"
+        )
+        view = self.current_queue_status()
+        self._audit(principal, "queue.status", "ok")
+        return view
+
+    def current_queue_status(self) -> QueueStatusView:
+        drain = self.queue_control.snapshot()
+        counts = self.db.count_active_and_queued_runs()
+        busy_slots = self.get_busy_slot_count() if self.get_busy_slot_count else 0
+        active = max(counts["running"], busy_slots)
+        return QueueStatusView(
+            draining=drain["draining"],
+            drain_started_at=drain["since"],
+            active_runs=active,
+            queued_runs=counts["queued"],
+            safe_to_restart=bool(drain["draining"] and active == 0),
+        )
+
+    def set_drain_mode(self, principal: Principal, draining: bool) -> QueueStatusView:
+        action = "queue.drain_on" if draining else "queue.drain_off"
+        self._require_role(principal, ("admin", "operator"), action=action)
+        changed = self.queue_control.set_draining(draining, by=principal.token_name)
+        if changed and not draining and self.on_run_enqueued:
+            self.on_run_enqueued()
+        self._audit(principal, action, "ok" if changed else "noop:unchanged")
+        return self.current_queue_status()
 
     def trigger_run(
         self,
@@ -908,6 +1280,22 @@ class CiService:
                 principal, "runs.trigger", "invalid_request:ref", repo_name=repo_name
             )
             raise ValidationApiError("Invalid git ref or commit SHA")
+        ref_reason = unsafe_ref_reason(ref)
+        if ref_reason:
+            self._audit(
+                principal, "runs.trigger", "invalid_request:ref", repo_name=repo_name
+            )
+            raise ValidationApiError(f"Invalid git ref: {ref_reason}")
+        fork_reason = github_store.fork_ref_reason(self.db, int(repo_row["id"]), ref)
+        if fork_reason:
+            # It would run fork code as trusted code, with secrets (ACT-3).
+            self._audit(
+                principal, "runs.trigger", "denied:fork_pull_request", repo_name=repo_name
+            )
+            raise ValidationApiError(
+                f"{fork_reason}: fork pull request code only runs after an admin approves "
+                "the commit on the GitHub page. Use a branch name or commit SHA instead."
+            )
 
         try:
             workflow_path = (
@@ -968,8 +1356,23 @@ class CiService:
                         "letters, digits, '.', '_', ':', '/', or '-'"
                     )
                 run_group = grp
-            if req.cancel_outdated and not run_group:
+            job_filter = validate_job_id(req.job)
+            run_group, cancel_outdated, may_cancel, merge_identical = self._branch_queue_rules(
+                repo_row,
+                req,
+                ref,
+                run_group,
+                workflow_path=workflow_path,
+                event_name=event_name,
+                has_replacement_workflow=bool(replacement_wf),
+                job_filter=job_filter,
+                has_overlay=bool(normalized_overlay),
+                is_private=bool(req.private),
+            )
+            if cancel_outdated and not run_group:
                 raise ValidationApiError("cancel_outdated requires a non-empty group")
+            if cancel_outdated:
+                may_cancel = self._never_cancel_pr_runs(may_cancel)
             resolved_ram_mb, ram_limit_source, resolved_cpus, cpu_limit_source = (
                 self._resolve_run_limits(
                     repo_row=repo_row,
@@ -1015,13 +1418,21 @@ class CiService:
             callback_url=callback_url,
             triggered_by=principal.token_name,
             run_group=run_group,
-            cancel_outdated=bool(req.cancel_outdated),
+            cancel_outdated=cancel_outdated,
+            may_cancel=may_cancel,
+            merge_identical=merge_identical,
             requested_ram_mb=resolved_ram_mb,
             requested_cpus=resolved_cpus,
             ram_limit_source=ram_limit_source,
             cpu_limit_source=cpu_limit_source,
             allow_dind=effective_allow_dind,
+            job_filter=job_filter,
+            skip_reuse=not req.reuse,
+            token_id=principal.token_id,
         )
+
+        if run_row.get("merged_into_existing"):
+            return self._merged_run_view(principal, repo_row, run_row)
 
         self._audit(
             principal,
@@ -1064,6 +1475,105 @@ class CiService:
             wait_reason=wait_reasons.get(run_row["id"]),
         )
 
+    def _branch_queue_rules(
+        self,
+        repo_row: dict[str, Any],
+        req: TriggerRunRequest,
+        ref: str,
+        run_group: str | None,
+        *,
+        workflow_path: str | None,
+        event_name: str | None,
+        has_replacement_workflow: bool,
+        job_filter: str | None = None,
+        has_overlay: bool = False,
+        is_private: bool = False,
+    ) -> tuple[str | None, bool, Callable[[dict[str, Any]], bool] | None, bool]:
+        """Apply the repository's "cancel outdated branch runs" setting to a new run.
+
+        Returns (group, cancel_outdated, which older runs may be cancelled, merge identical
+        queued runs). A request turns it off with cancel_outdated false or an empty group.
+        """
+        requested = req.model_fields_set
+        cancel = bool(req.cancel_outdated)
+        turned_off = ("cancel_outdated" in requested and not req.cancel_outdated) or (
+            "group" in requested and run_group is None
+        )
+        if not repo_row.get("cancel_outdated_branches") or turned_off:
+            return run_group, cancel, None, False
+
+        default_branch = str(repo_row.get("default_branch") or "")
+        branch = outdated_branch_name(ref, default_branch)
+        if branch is None:
+            # HEAD, the default branch, tags and commits: never cancel by default.
+            return run_group, cancel, None, True
+
+        group_defaulted = run_group is None
+        if group_defaulted:
+            run_group = default_branch_group(branch)
+        if "cancel_outdated" in requested and not group_defaulted:
+            return run_group, True, None, True  # the request asked for exactly this
+
+        def may_cancel(old: dict[str, Any]) -> bool:
+            old_branch = outdated_branch_name(old.get("requested_ref"), default_branch)
+            if old_branch is None:
+                return False  # never cancel runs that may deploy
+            # Runs with overlay files or a replacement workflow test something else than the
+            # branch, and a private run mustn't be replaced by (or show) a public one.
+            if (
+                has_overlay
+                or has_replacement_workflow
+                or old.get("has_overlay")
+                or old.get("has_replacement_workflow")
+                or bool(old.get("is_private")) != is_private
+            ):
+                return False
+            if not group_defaulted:
+                return True
+            return (
+                old_branch == branch
+                and old.get("workflow_path") == workflow_path
+                and old.get("event_name") == event_name
+                and bool(old.get("has_replacement_workflow")) == has_replacement_workflow
+                # A run of one job (ACT-26) only replaces runs of that same job; a full run
+                # replaces both.
+                and (job_filter is None or old.get("job_filter") == job_filter)
+            )
+
+        return run_group, True, may_cancel, True
+
+    def _never_cancel_pr_runs(
+        self, may_cancel: Callable[[dict[str, Any]], bool] | None
+    ) -> Callable[[dict[str, Any]], bool]:
+        """Runs the GitHub integration started for a pull request (ACT-2) are only replaced by
+        that pull request's newer commits, even if a request uses the same group."""
+
+        def allowed(old: dict[str, Any]) -> bool:
+            if github_store.pr_commit_for_run(self.db, old["id"]) is not None:
+                return False
+            return may_cancel is None or may_cancel(old)
+
+        return allowed
+
+    def _merged_run_view(
+        self, principal: Principal, repo_row: dict[str, Any], run_row: dict[str, Any]
+    ) -> RunPublicView:
+        self._audit(
+            principal,
+            "runs.trigger",
+            "noop:merged_into_existing",
+            repo_name=repo_row["name"],
+            run_id=run_row["id"],
+        )
+        view = self._serialize_run(
+            run_row,
+            principal,
+            self.build_masker_for_repo(repo_row),
+            self.db.get_run_resources(run_row["id"]),
+            wait_reason=self._queued_wait_reasons(principal).get(run_row["id"]),
+        )
+        return view.model_copy(update={"merged_into_existing": True})
+
     def _serialize_run(
         self,
         row: dict[str, Any],
@@ -1086,6 +1596,8 @@ class CiService:
             masker.mask(row["run_group"]) if row.get("run_group") else None
         )
         replaced_by_shown: str | None = row.get("replaced_by_run_id")
+        job_shown: str | None = row.get("job_filter")
+        reused_from_shown: str | None = row.get("reused_from_run_id")
         wait_reason_shown: str | None = (
             masker.mask(wait_reason)
             if (wait_reason and row["status"] == "queued")
@@ -1103,6 +1615,8 @@ class CiService:
             group_shown = None
             replaced_by_shown = None
             wait_reason_shown = None
+            job_shown = None
+            reused_from_shown = None
         elif can_inspect_private and row["encrypted_payload"]:
             try:
                 payload = json.loads(self.secret_box.decrypt_str(row["encrypted_payload"]))
@@ -1142,6 +1656,7 @@ class CiService:
                 requested_cpus=resources_row.get("requested_cpus"),
                 ram_limit_source=resources_row.get("ram_limit_source"),
                 cpu_limit_source=resources_row.get("cpu_limit_source"),
+                sampled_peak_ram_bytes=resources_row.get("sampled_peak_ram_bytes"),
             )
 
         return RunPublicView(
@@ -1168,6 +1683,10 @@ class CiService:
             group=group_shown,
             replaced_by_run_id=replaced_by_shown,
             resources=resources_view,
+            job=masker.mask(job_shown) if job_shown else None,
+            partial=bool(row.get("job_filter")),
+            reused=bool(row.get("reused_from_run_id")),
+            reused_from_run_id=reused_from_shown,
         )
 
     def list_runs(
@@ -1246,9 +1765,25 @@ class CiService:
             repo_name=row["repo_name"],
             run_id=row["id"],
         )
-        return self._serialize_run(
+        view = self._serialize_run(
             row, principal, masker, resources_row, wait_reason=wait_reason
         )
+        if view.resources is not None:
+            view.resources.containers = self._container_peak_views(row["id"], masker)
+        return view
+
+    def _container_peak_views(
+        self, run_id: str, masker: SecretMasker
+    ) -> list[ContainerPeakView]:
+        return [
+            ContainerPeakView(
+                name=masker.mask(c["name"] or c["container_id"][:12]),
+                image=masker.mask(c["image"] or ""),
+                peak_ram_bytes=int(c["peak_ram_bytes"] or 0),
+                peak_cpu_percent=float(c["peak_cpu_percent"] or 0.0),
+            )
+            for c in self.db.list_run_container_peaks(run_id)
+        ]
 
     def get_run_logs(self, principal: Principal, run_id: str) -> RunLogsResponse:
         self._require_role(
@@ -1304,6 +1839,7 @@ class CiService:
                 exit_code=s["exit_code"],
                 started_at=s["started_at"],
                 finished_at=s["finished_at"],
+                duration_seconds=compute_duration_seconds(s["started_at"], s["finished_at"]),
                 log=masked_log,
             )
             jobs_map[jid].steps.append(step_view)
@@ -1337,6 +1873,7 @@ class CiService:
             private=bool(row["is_private"]),
             jobs=jobs_order,
             raw_log="\n".join(raw_chunks),
+            partial=bool(row.get("job_filter")),
         )
 
     def cancel_run(self, principal: Principal, run_id: str) -> RunPublicView:
@@ -1376,6 +1913,95 @@ class CiService:
         )
         return self._serialize_run(
             updated, principal, masker, self.db.get_run_resources(updated["id"])
+        )
+
+    def run_again(self, principal: Principal, run_id: str) -> RunPublicView:
+        """Queue the same run again at the same commit, and never reuse a result for it."""
+        self._require_role(
+            principal, ("admin", "operator"), action="runs.run_again", run_id=run_id
+        )
+        row = self.db.get_run(run_id)
+        if not row:
+            self._audit(principal, "runs.run_again", "not_found", run_id=run_id)
+            raise NotFoundError(f"Run '{run_id}' not found")
+        repo_row = self.db.get_repo_by_id(row["repo_id"])
+        if not repo_row:
+            raise NotFoundError(f"Repository for run '{run_id}' no longer exists")
+        pr_commit = github_store.pr_commit_for_run(self.db, run_id)
+        if pr_commit and pr_commit["is_fork"]:
+            # A copy wouldn't be linked to the approved commit, so it would run fork code as
+            # trusted code, with secrets (ACT-3).
+            self._audit(
+                principal, "runs.run_again", "denied:fork_pull_request",
+                repo_name=repo_row["name"], run_id=run_id,
+            )
+            raise ValidationApiError(
+                "Fork pull request runs can't be run again: each run needs an admin to approve "
+                "its commit on the GitHub page"
+            )
+        resources_row = self.db.get_run_resources(run_id) or {}
+        req_ram = (
+            resources_row.get("requested_ram_mb")
+            if resources_row.get("ram_limit_source") == "request"
+            else None
+        )
+        req_cpus = (
+            resources_row.get("requested_cpus")
+            if resources_row.get("cpu_limit_source") == "request"
+            else None
+        )
+        try:
+            ram_mb, ram_src, cpus, cpu_src = self._resolve_run_limits(
+                repo_row=repo_row,
+                workflow_path=None if row["has_replacement_workflow"] else row["workflow_path"],
+                req_ram_mb=req_ram,
+                req_cpus=req_cpus,
+            )
+        except ValidationApiError as exc:
+            self._audit(
+                principal,
+                "runs.run_again",
+                f"invalid_request:{exc.detail}",
+                repo_name=repo_row["name"],
+                run_id=run_id,
+            )
+            raise
+        new_row, _ = self.db.create_run_and_cancel_outdated(
+            repo_id=repo_row["id"],
+            repo_name=repo_row["name"],
+            requested_ref=row["commit_sha"] or row["requested_ref"],
+            workflow_path=row["workflow_path"],
+            event_name=row["event_name"],
+            is_private=bool(row["is_private"]),
+            has_overlay=bool(row["has_overlay"]),
+            has_replacement_workflow=bool(row["has_replacement_workflow"]),
+            encrypted_payload=row["encrypted_payload"] or "",
+            callback_url=None,
+            triggered_by=principal.token_name,
+            run_group=row.get("run_group"),
+            requested_ram_mb=ram_mb,
+            requested_cpus=cpus,
+            ram_limit_source=ram_src,
+            cpu_limit_source=cpu_src,
+            allow_dind=bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind")),
+            job_filter=row.get("job_filter"),
+            skip_reuse=True,
+            token_id=principal.token_id,
+        )
+        self._audit(
+            principal,
+            "runs.run_again",
+            f"ok:from={run_id}",
+            repo_name=repo_row["name"],
+            run_id=new_row["id"],
+        )
+        if self.on_run_enqueued:
+            self.on_run_enqueued()
+        return self._serialize_run(
+            new_row,
+            principal,
+            self.build_masker_for_repo(repo_row),
+            self.db.get_run_resources(new_row["id"]),
         )
 
     def get_run_private_overlay_admin_or_operator(
