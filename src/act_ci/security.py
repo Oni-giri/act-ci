@@ -337,8 +337,29 @@ class SecretMasker:
     def mask(self, text: str | None) -> str:
         if not text:
             return ""
-        masked = text
+        # Find every occurrence of every needle in the original text, then mask the union of
+        # the ranges. Replacing one needle at a time left the rest of an overlapping secret
+        # visible ("abc123" and "123xyz" in "abc123xyz" gave "***xyz", ACT-53).
+        spans: list[tuple[int, int]] = []
         for needle in self._needles:
-            if needle in masked:
-                masked = masked.replace(needle, "***")
-        return masked
+            start = text.find(needle)
+            while start != -1:
+                spans.append((start, start + len(needle)))
+                start = text.find(needle, start + 1)
+        if not spans:
+            return text
+        spans.sort()
+        merged: list[list[int]] = []
+        for start, end in spans:
+            if merged and start < merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        parts: list[str] = []
+        pos = 0
+        for start, end in merged:
+            parts.append(text[pos:start])
+            parts.append("***")
+            pos = end
+        parts.append(text[pos:])
+        return "".join(parts)

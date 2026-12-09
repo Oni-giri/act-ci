@@ -173,8 +173,8 @@ def test_multi_line_secrets(client: TestClient) -> None:
 
 def test_overlapping_secrets(client: TestClient) -> None:
     one, two = "abcdefgh12345", "12345xyzzy"
-    # The masker replaces the longest secret first, so "xyzzy" stays, in a full read too.
-    _check_split(client, {"ONE": one, "TWO": two}, f"x={one}xyzzy y={two}\n", [one, two])
+    # Both secrets are masked even where they overlap (ACT-53).
+    _check_split(client, {"ONE": one, "TWO": two}, f"x={one}xyzzy y={two}\n", [one, two, "xyzzy"])
 
 
 def test_url_encoded_and_base64_secrets(client: TestClient) -> None:
