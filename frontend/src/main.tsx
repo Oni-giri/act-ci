@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
+import { reloadOnNewBuild } from "./lib/buildWatch";
 import { LinkProvider } from "./lib/links";
 import { createPrefetcher } from "./lib/prefetch";
 import { createQueryClient } from "./lib/queryClient";
@@ -11,6 +12,7 @@ import { routes } from "./routes";
 
 const queryClient = createQueryClient();
 const router = createBrowserRouter(routes, { basename: "/" });
+reloadOnNewBuild(router);
 const RouterLink = createRouterLink(routes, createPrefetcher({ routes, queryClient }));
 
 createRoot(document.getElementById("root")!).render(

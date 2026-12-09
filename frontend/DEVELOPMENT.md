@@ -83,8 +83,12 @@ rm -rf ../src/act_ci/static/app && cp -r dist ../src/act_ci/static/app
   pages don't need the build. The Docker image checks its build when it's built
   (`check_packaged_build`), and the Level 3 smoke test checks it again in the running container.
 - `act_ci.spa.build_id(app)` gives the build ID, for the `X-Act-CI-Build` header on `/admin/api`.
-  The app compares it with its own and loads the whole page at the next click after an upgrade.
-  A missing code file reloads the page once per build, then shows an error.
+  The app compares it with its own and, after an upgrade, loads the next page in full, however
+  the navigation starts (a link, Back or Forward, or `router.navigate`; see `lib/buildWatch.ts`).
+  A missing code file reloads the page once per build per tab, then shows an error.
+- When a login proxy (such as Umbrel's) redirects an `/admin/api` request, the app reloads the
+  page so the proxy can show its login, at most once every 30 seconds per tab (never without
+  `sessionStorage`). Otherwise it shows a full-page "Sign in again" error.
 
 The theme script in `index.html` is a copy of the one in `templates/base.html` (the `om-theme`
 setting). Change both together. The CSP hash is computed from the built file, never by hand.
