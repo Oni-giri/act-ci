@@ -248,6 +248,8 @@ def test_bad_missing_and_oversized_artifacts_never_break_the_summary(
         raise RuntimeError("the artifact store is broken")
 
     monkeypatch.setattr(store, "list_files", explode)
+    # A finished run's summary is cached; build it again to read the broken store.
+    app.state.service.failures_cache().forget(run_id)
     view = app.state.service.get_run_failures(ADMIN_PRINCIPAL, run_id)
     assert view.failed_tests == [] and view.failed_steps[0].excerpt
 

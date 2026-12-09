@@ -334,7 +334,8 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
         "route_template": "/api/v1/runs/{run_id}/artifacts/{file_id}",
         "path": lambda w: f"/api/v1/runs/{w['pub_run_id']}/artifacts/1",
         "json": None,
-        "expected": {"operator": 404, "viewer": 404, "no_token": 401, "revoked_token": 401},
+        # Viewers list artifacts but don't download them (ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD).
+        "expected": {"operator": 404, "viewer": 403, "no_token": 401, "revoked_token": 401},
     },
     {
         "id": "GET /api/v1/runs/{run_id}/artifacts/{file_id} (private)",
