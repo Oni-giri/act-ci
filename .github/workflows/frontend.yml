@@ -1,0 +1,66 @@
+name: Frontend
+
+# The React admin app's checks. Called by tests.yml (pull requests and main) and ci-publish.yml
+# (release tags), so both run the same steps.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: "Frontend: type check, unit tests, build and size"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Size check (first load and each page chunk, gzipped)
+        run: npm run size
+      - name: Keep the build for the browser tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
+          retention-days: 3
+
+  browser:
+    name: "Frontend: browser smoke tests"
+    needs: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - name: Install Act-CI, test dependencies and Playwright
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,browser]"
+          python -m playwright install --with-deps chromium
+      - name: Run browser tests
+        env:
+          ACT_CI_REQUIRE_BROWSER_TESTS: "1"
+        run: pytest -m browser -v

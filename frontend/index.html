@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Act-CI</title>
+  <link rel="icon" type="image/svg+xml" href="/ui-assets/act-ci-mark.svg">
+  <!-- Theme before first paint, the same as templates/base.html. The server allows only this
+       inline script, by its SHA-256 (see scripts/postbuild.mjs). Keep it the only inline script. -->
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("om-theme");
+        if (t === "dark" || t === "light" || t === "auto") {
+          document.documentElement.setAttribute("data-theme", t);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/ui-assets/omakase/css/omakase.css">
+</head>
+<body class="om-app om-canvas">
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

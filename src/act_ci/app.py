@@ -40,6 +40,7 @@ from act_ci.runner import RunnerWorker
 from act_ci.schedules import ScheduleRunner
 from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
+from act_ci.spa import install_spa
 from act_ci.ui_routes import AdminLoginRedirect, ui_router
 
 
@@ -238,6 +239,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_router)
     app.include_router(github_webhook_router)
     app.include_router(mcp_router)
+    # Before ui_router, whose /ui-assets route would otherwise serve the app's files.
+    install_spa(app)
     app.include_router(ui_router)
     app.include_router(github_admin_router)
     app.include_router(backup_router)

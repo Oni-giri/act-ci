@@ -69,6 +69,12 @@ jobs:
       - name: Run Level 1 suite
         run: pytest -m "not docker" -v
 
+  frontend:
+    name: "Frontend"
+    needs: release-guard
+    if: inputs.only_level4 != 'true'
+    uses: ./.github/workflows/frontend.yml
+
   level2-and-level3-tests:
     name: "Level 2 & 3: Real DinD Runner + Compose Stack Smoke Tests"
     if: inputs.only_level4 != 'true'
@@ -145,7 +151,7 @@ jobs:
     name: "Publish Multi-Arch Image (linux/amd64, linux/arm64)"
     runs-on: ubuntu-latest
     if: github.event_name != 'workflow_dispatch'
-    needs: [release-guard, level1-tests, level2-and-level3-tests]
+    needs: [release-guard, level1-tests, frontend, level2-and-level3-tests]
     outputs:
       digest: ${{ steps.build.outputs.digest }}
       image_ref: ghcr.io/oni-giri/act-ci:${{ needs.release-guard.outputs.version }}@${{ steps.build.outputs.digest }}
@@ -196,8 +202,8 @@ jobs:
   level4-umbrel-package-checks:
     name: "Level 4: Umbrel Package Static & Containerized umbrelOS Verification"
     runs-on: ubuntu-latest
-    if: always() && needs.release-guard.result == 'success' && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || needs.publish-multiarch.result == 'skipped')))
-    needs: [release-guard, level1-tests, level2-and-level3-tests, publish-multiarch]
+    if: always() && needs.release-guard.result == 'success' && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.frontend.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || needs.publish-multiarch.result == 'skipped')))
+    needs: [release-guard, level1-tests, frontend, level2-and-level3-tests, publish-multiarch]
     steps:
       - name: Check out Act-CI verification scripts
         uses: actions/checkout@v4

@@ -1,4 +1,14 @@
 # syntax=docker/dockerfile:1
+
+# The React admin app. Built once on the build machine's platform (the output is the same for
+# every architecture), so Node never runs under emulation and never reaches the final image.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 FROM python:3.12-slim-bookworm
 
 ARG TARGETARCH
@@ -53,6 +63,8 @@ RUN groupadd -g 1000 actci && useradd -m -u 1000 -g 1000 -s /bin/sh actci
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
+# Before `pip install .`, so the package includes the app (static/app/**).
+COPY --from=frontend /frontend/dist ./src/act_ci/static/app
 
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir . && \

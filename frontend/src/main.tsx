@@ -1,0 +1,24 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { createBrowserRouter } from "react-router";
+import { RouterProvider } from "react-router/dom";
+import { LinkProvider } from "./lib/links";
+import { createPrefetcher } from "./lib/prefetch";
+import { createQueryClient } from "./lib/queryClient";
+import { createRouterLink } from "./lib/routerLink";
+import { routes } from "./routes";
+
+const queryClient = createQueryClient();
+const router = createBrowserRouter(routes, { basename: "/" });
+const RouterLink = createRouterLink(routes, createPrefetcher({ routes, queryClient }));
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <QueryClientProvider client={queryClient}>
+      <LinkProvider component={RouterLink}>
+        <RouterProvider router={router} />
+      </LinkProvider>
+    </QueryClientProvider>
+  </StrictMode>,
+);
