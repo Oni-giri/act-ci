@@ -2,6 +2,7 @@
   "about": "Where every current UI route goes in the React UI (ACT-13). Keys are 'METHOD /path' as registered in create_app(), without /api/v1 and /mcp. A value is a React page path (starts with '/', same URL as today), one or more planned admin API endpoints ('METHOD /admin/api/...'), or \"server\" (stays a server route). tests/test_ui_route_inventory.py keeps this file and the app in step.",
   "routes": {
     "GET /ui-assets/{asset_path:path}": "server",
+    "GET /ui-assets/app/{asset_path:path}": "server",
     "GET /healthz": "server",
     "GET /login": "server",
     "POST /login": "server",

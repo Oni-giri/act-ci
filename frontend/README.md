@@ -1,6 +1,6 @@
 # frontend
 
-This folder will hold the React admin UI that replaces the Jinja pages (ACT-13).
+This folder holds the React admin UI that replaces the Jinja pages (ACT-13).
 
 `route-map.json` is the parity map. It lists every UI route the app has today (everything
 except `/api/v1` and `/mcp`) and says where it goes:
