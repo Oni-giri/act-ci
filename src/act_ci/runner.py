@@ -45,6 +45,7 @@ from act_ci.cgroup_ctl import (
     MEASUREMENT_SOURCE_CGROUP_V2,
     CgroupCtlClient,
     CgroupCtlError,
+    CgroupStats,
     read_host_available_ram_mb,
 )
 from act_ci.config import Settings
@@ -446,6 +447,16 @@ class RunnerWorker:
             self.schedule_callback(
                 item.get("callback_url"), item["id"], item["status"]
             )
+
+    @staticmethod
+    async def _read_cgroup_stats(ctl: Any, run_id: str, slot: Slot) -> CgroupStats | None:
+        try:
+            return await ctl.stats()
+        except Exception as exc:
+            logger.warning(
+                "Failed reading cgroup stats for %s on %s: %s", run_id, slot.slot_id, exc
+            )
+            return None
 
     async def _cleanup_and_reset_slot(self, slot_state: SlotState) -> bool:
         """Clean containers and reset cgroup limits for one slot. Returns True if healthy."""
@@ -1285,6 +1296,7 @@ class RunnerWorker:
         cgroup_peak_ram: int | None = None
         cgroup_cpu_seconds: float | None = None
         cgroup_oom_killed = False
+        build_oom_kills = 0
         used_cgroup_v2 = False
         cleanup_ok = True
         act_finished = False  # only save cache entries if act ended by itself
@@ -1435,19 +1447,35 @@ class RunnerWorker:
                 except DockerAccessRefused as exc:
                     raise _WorkflowRefused(str(exc)) from None
 
+            # Whole-run cgroup v2 limits inside the sidecar, set before the runner image build so
+            # the build runs within them and counts in the run's peak RAM, CPU time and OOM kills.
+            if ctl is not None:
+                await ctl.reset()
+                await ctl.configure(ram_mb=req_ram_mb, cpus=req_cpus)
+
             # Build the repository's own runner image if it asks for one (ACT-41).
-            built_image = await self._runner_image_for_run(
-                run_id=run_id,
-                repo_row=repo_row,
-                slot_state=slot_state,
-                workspace_dir=workspace_dir,
-                run_tmp_dir=run_tmp_dir,
-                masker=masker,
-                deadline=deadline,
-                untrusted=untrusted,
-                ram_mb=req_ram_mb,
-                cpus=req_cpus,
-            )
+            try:
+                built_image = await self._runner_image_for_run(
+                    run_id=run_id,
+                    repo_row=repo_row,
+                    slot_state=slot_state,
+                    workspace_dir=workspace_dir,
+                    run_tmp_dir=run_tmp_dir,
+                    masker=masker,
+                    deadline=deadline,
+                    untrusted=untrusted,
+                    ram_mb=req_ram_mb,
+                    cpus=req_cpus,
+                )
+            finally:
+                if ctl is not None and runner_build.builds_runner_image(repo_row):
+                    # Read now too, in case the run stops here (a build that fails the run).
+                    build_stats = await self._read_cgroup_stats(ctl, run_id, slot)
+                    if build_stats is not None:
+                        cgroup_peak_ram = build_stats.memory_peak_bytes
+                        cgroup_cpu_seconds = build_stats.cpu_seconds
+                        build_oom_kills = build_stats.oom_kill_count
+                        used_cgroup_v2 = True
             if built_image:
                 repo_row = {**repo_row, "default_image": built_image}
 
@@ -1487,11 +1515,6 @@ class RunnerWorker:
                 masker = SecretMasker(
                     [*mask_values, slot_state.cache.run.token]
                 )
-
-            # Configure whole-run cgroup v2 limits inside the sidecar if enabled
-            if ctl is not None:
-                await ctl.reset()
-                await ctl.configure(ram_mb=req_ram_mb, cpus=req_cpus)
 
             # Step 3: Run nektos/act against the slot's Docker daemon while sampling sidecar stats
             sampler_stop = asyncio.Event()
@@ -1542,19 +1565,16 @@ class RunnerWorker:
                 if sampler is not None:
                     sampled_metrics = sampler.metrics
                 if ctl is not None:
-                    try:
-                        cg_stats = await ctl.stats()
+                    cg_stats = await self._read_cgroup_stats(ctl, run_id, slot)
+                    if cg_stats is not None:
+                        # The cgroup wasn't reset after the build, so these include it.
                         cgroup_peak_ram = cg_stats.memory_peak_bytes
                         cgroup_cpu_seconds = cg_stats.cpu_seconds
-                        cgroup_oom_killed = cg_stats.oom_killed
+                        # A build killed for memory already said so in its own step (and in
+                        # fallback mode the jobs ran with the default image): only OOM kills
+                        # after it fail the run here.
+                        cgroup_oom_killed = cg_stats.oom_kill_count > build_oom_kills
                         used_cgroup_v2 = True
-                    except Exception as exc:
-                        logger.warning(
-                            "Failed reading cgroup stats for %s on %s: %s",
-                            run_id,
-                            slot.slot_id,
-                            exc,
-                        )
 
             if self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()

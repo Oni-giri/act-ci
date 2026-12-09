@@ -744,3 +744,177 @@ def test_backup_gate_frees_itself_when_stale_and_old_downloads_cant_free_new_one
     assert gate.busy and gate.try_start() is None
     gate.finish(current)
     assert not gate.busy
+
+
+# ---- F-11: the runner image build counts in the run's cgroup v2 numbers ----
+
+
+class _FakeCgroupCtl:
+    def __init__(self) -> None:
+        self.peak_bytes = 0
+        self.oom_kills = 0
+        self.events: list[str] = []
+
+    async def reset(self) -> tuple[int, int]:
+        self.events.append("reset")
+        self.peak_bytes = self.oom_kills = 0
+        return 0, 0
+
+    async def configure(self, *, ram_mb: int, cpus: float) -> None:
+        self.events.append(f"configure:{ram_mb}")
+
+    async def stats(self) -> Any:
+        from act_ci.cgroup_ctl import CgroupStats
+
+        self.events.append("stats")
+        return CgroupStats(
+            memory_current_bytes=0, memory_peak_bytes=self.peak_bytes,
+            oom_events=self.oom_kills, oom_kill_count=self.oom_kills, cpu_usage_usec=500_000,
+            memory_max=str(2048 * 1024 * 1024), memory_swap_max="0", cpu_max="200000 100000",
+        )
+
+    async def kill(self) -> None:
+        self.events.append("kill")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["built", "fallback_after_oom", "build_fails_run"])
+async def test_runner_image_build_is_inside_the_runs_cgroup_numbers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from act_ci import runner as runner_module
+    from act_ci.models import TriggerRunRequest
+    from act_ci.runner_build import RunnerBuildError
+    from act_ci.ui_routes import ADMIN_PRINCIPAL
+    from tests.test_dep_cache import MAIN
+
+    mib = 1024 * 1024
+    ctl_dir = tmp_path / "ctl-0"
+    ctl_dir.mkdir()
+    app = _app(
+        tmp_path, docker_hosts=("unix:///tmp/fake-dind-0.sock",), cgroup_ctl_dirs=(ctl_dir,),
+        ram_budget_mb=4096, cpu_budget=4.0, default_run_ram_mb=2048, default_run_cpus=2.0,
+        check_live_host_ram=False, metrics_sample_interval_seconds=0.0,
+    )
+    svc, worker = app.state.service, app.state.worker
+    repo = svc.create_repo_admin(
+        name="app", git_url="https://github.com/example/app.git", credential_type="none"
+    )
+    svc.set_runner_build_admin(repo["id"], "fail" if case == "build_fails_run" else "fallback")
+    ctl = _FakeCgroupCtl()
+    monkeypatch.setattr(type(worker.slots[0].slot), "cgroup_ctl", property(lambda _s: ctl))
+
+    async def ok(*_args: Any, **_kwargs: Any) -> Any:
+        return True
+
+    monkeypatch.setattr(worker, "_cleanup_slot_daemon_containers", ok)
+    monkeypatch.setattr(runner_module, "apply_allowed_networks", ok)
+    monkeypatch.setattr(worker, "_record_image_use", ok)
+
+    async def clone(**kwargs: Any) -> str:
+        ws: Path = kwargs["workspace_dir"]
+        (ws / ".git" / "info").mkdir(parents=True, exist_ok=True)
+        (ws / ".act-ci").mkdir(parents=True, exist_ok=True)
+        (ws / ".act-ci" / "runner.Dockerfile").write_text("FROM scratch\n")
+        return MAIN
+
+    async def build(**_kwargs: Any) -> str:
+        ctl.events.append("build")
+        ctl.peak_bytes = 1536 * mib
+        if case != "built":
+            ctl.oom_kills = 1 if case == "fallback_after_oom" else 0
+            raise RunnerBuildError("docker build failed with exit code 137")
+        return "act-ci-runner/1:deadbeef"
+
+    async def act(**_kwargs: Any) -> int:
+        ctl.events.append("act")
+        ctl.peak_bytes = max(ctl.peak_bytes, 256 * mib)  # memory.peak keeps the build's
+        return 0
+
+    monkeypatch.setattr(worker, "_clone_and_checkout", clone)
+    monkeypatch.setattr(worker, "_build_runner_image", build)
+    monkeypatch.setattr(worker, "_invoke_act", act)
+    run = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main"))
+    claimed = svc.db.claim_next_run(
+        healthy_slots=["slot-0"], ram_budget_mb=4096, cpu_budget=4.0, default_run_ram_mb=2048,
+        default_run_cpus=2.0, max_skip_wait_seconds=900,
+    )
+    assert claimed is not None
+    await worker.execute_claimed_run(claimed)
+    status = svc.get_run_status(ADMIN_PRINCIPAL, run.id)
+    assert status.resources is not None
+    assert status.resources.peak_ram_bytes == 1536 * mib
+    assert ctl.events[:4] == ["reset", "configure:2048", "build", "stats"]
+    if case == "build_fails_run":
+        assert status.status == "failed" and "act" not in ctl.events
+    else:
+        # In fallback mode a build killed for memory doesn't fail the jobs that ran after it.
+        assert status.status == "passed", status
+        assert ctl.events[4:6] == ["act", "stats"]
+        assert not status.resources.oom_killed
+
+
+# ---- F-12: build output is masked before it's cut ----
+
+
+def test_build_log_masks_a_secret_across_the_cut() -> None:
+    from act_ci import runner_build
+    from act_ci.security import SecretMasker
+
+    secret = "sk_live_SuperSecretBuildToken_123456"
+    mask = SecretMasker([secret]).mask
+    # Across the end of what the log keeps.
+    logged: list[str] = []
+    log = runner_build.BuildLog(logged.append, mask)
+    log.feed("x" * (runner_build.MAX_LOG_CHARS - 12) + secret + "\n")
+    log.flush()
+    assert secret[:12] not in "".join(logged)
+    # Across the point where a very long line without line breaks is split.
+    logged.clear()
+    log = runner_build.BuildLog(logged.append, mask)
+    for piece in ("y" * (64 * 1024 - 10) + secret[:10], secret[10:] + "y" * 100 + "\n"):
+        log.feed(piece)
+    log.flush()
+    text = "".join(logged)
+    assert secret[:10] not in text and secret[10:] not in text
+    assert text == "y" * (64 * 1024 - 10) + "***" + "y" * 100 + "\n"
+
+
+# ---- F-13: a file name that isn't UTF-8 in .act-ci doesn't crash the run ----
+
+
+@pytest.mark.asyncio
+async def test_non_utf8_file_name_falls_back_with_a_readable_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import os
+
+    from act_ci import runner as runner_module
+    from act_ci.models import TriggerRunRequest
+    from act_ci.security import SecretMasker
+    from act_ci.ui_routes import ADMIN_PRINCIPAL
+
+    monkeypatch.setattr(runner_module.shutil, "which", lambda _cmd: "/fake/docker-not-run")
+    app = _app(tmp_path)
+    svc, worker = app.state.service, app.state.worker
+    repo = svc.create_repo_admin(
+        name="app", git_url="https://github.com/example/app.git", credential_type="none"
+    )
+    svc.set_runner_build_admin(repo["id"], "fallback")
+    ws = tmp_path / "ws"
+    (ws / ".act-ci").mkdir(parents=True)
+    (ws / ".act-ci" / "runner.Dockerfile").write_text("FROM scratch\n")
+    os.symlink(b"target", os.fsencode(ws / ".act-ci") + b"/bad-\xff-link")
+    run_tmp = tmp_path / "run-tmp"
+    run_tmp.mkdir()
+    run = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main"))
+    chosen = await worker._runner_image_for_run(
+        run_id=run.id, repo_row=svc.db.get_repo_by_id(repo["id"]), slot_state=worker.slots[0],
+        workspace_dir=ws, run_tmp_dir=run_tmp, masker=SecretMasker([]),
+        deadline=asyncio.get_running_loop().time() + 60, untrusted=False, ram_mb=None, cpus=None,
+    )
+    assert chosen is None  # the default runner image, with a warning
+    text = "".join(str(s.get("log_text") or "") for s in svc.db.list_run_steps(run.id))
+    assert "bad-\\xff-link is a symbolic link" in text
+    assert "WARNING: jobs use the repository's default runner image" in text

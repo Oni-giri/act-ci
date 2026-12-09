@@ -47,6 +47,7 @@ MAX_CONTEXT_FILES = 1000
 BUILD_TIMEOUT_SECONDS = 30 * 60
 # Most build output kept in the run log. Docker's output after that is dropped.
 MAX_LOG_CHARS = 512 * 1024
+_MASK_OVERLAP_CHARS = 16 * 1024  # longer than any secret (an SSH key is about 3 KB)
 # Most built images remembered per slot.
 MAX_RECORDED_IMAGES = 200
 # Built images kept per repository on each slot: the one just built and the one before it.
@@ -59,6 +60,16 @@ _COPY_CHUNK = 1024 * 1024
 
 class RunnerBuildError(Exception):
     """The image can't be built from this commit. The message is shown in the run log."""
+
+    def __init__(self, message: str) -> None:
+        # File names that aren't UTF-8 decode to lone surrogates, which the database refuses.
+        super().__init__(message.encode("utf-8", "backslashreplace").decode("utf-8"))
+
+
+def _shown(path: bytes | str) -> str:
+    """A file name for the run log, also when it isn't UTF-8 (Git allows any bytes)."""
+    raw = os.fsencode(path)
+    return raw.decode("utf-8", "backslashreplace")
 
 
 @dataclass(frozen=True)
@@ -79,6 +90,11 @@ def clean_mode(value: object) -> str:
     if mode not in MODES:
         raise ValueError(f"Runner image build must be one of: {', '.join(MODES)}")
     return mode
+
+
+def builds_runner_image(repo_row: dict[str, object]) -> bool:
+    """True if the repository builds its runner image from its files (fallback or fail)."""
+    return str(repo_row.get("runner_build") or MODE_OFF) in (MODE_FALLBACK, MODE_FAIL)
 
 
 def dockerfile_present(workspace_dir: Path) -> bool:
@@ -151,7 +167,7 @@ def _list_folder(
         children = sorted(it, key=lambda e: os.fsencode(e.name))
     for child in children:
         child_rel = (rel + b"/" if rel else b"") + os.fsencode(child.name)
-        shown = os.fsdecode(child_rel)
+        shown = _shown(child_rel)
         if child.is_symlink():
             raise RunnerBuildError(
                 f"{CONTEXT_DIR}/{shown} is a symbolic link; the build folder can't have links"
@@ -176,11 +192,11 @@ def _copy_file(
     try:
         fd = os.open(source, flags)
     except OSError as exc:
-        raise RunnerBuildError(f"Couldn't read {source.name}: {exc.strerror}") from None
+        raise RunnerBuildError(f"Couldn't read {_shown(source.name)}: {exc.strerror}") from None
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            raise RunnerBuildError(f"{source.name} isn't a regular file")
+            raise RunnerBuildError(f"{_shown(source.name)} isn't a regular file")
         executable = bool(info.st_mode & 0o111)
         size = 0
         out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -352,16 +368,21 @@ class BuildLog:
             if cut == 0:
                 if len(text) < 64 * 1024:
                     return
-                cut = len(text)  # a very long line: don't hold on to it
+                # A very long line: don't hold on to it, but mask it first and keep its end
+                # back, so a secret that goes on in the next output is masked whole.
+                text = self._mask(text)
+                cut = max(0, len(text) - _MASK_OVERLAP_CHARS)
             text, self._pending = text[:cut], text[cut:]
         else:
             self._pending = ""
         if not text or self._truncated:
             return
+        # Masked before it's cut, so a secret across the cut is masked whole.
+        text = self._mask(text)
         room = MAX_LOG_CHARS - self._kept
         if len(text) > room:
             text = text[:room] + "\n[Build output cut short: it's longer than the log keeps]\n"
             self._truncated = True
             self._pending = ""
         self._kept += len(text)
-        self._append(self._mask(text))
+        self._append(text)
