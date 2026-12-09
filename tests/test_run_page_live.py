@@ -97,8 +97,10 @@ def test_live_script_updates_in_place_and_writes_logs_as_text(
     assert 'dataset.userSet = "1"' in script
     assert 's.details.dataset.userSet !== "1"' in script
     # Logs and the plain output are written with text APIs only.
-    assert "setLogText(s.log, step.log" in script
-    assert 'setLogText(rawLogPre, rawChunks.join("\\n")' in script
+    # Step logs get only new text (ACT-43): appended as a text node, or replaced as text.
+    assert "s.log.appendChild(document.createTextNode(update.text))" in script
+    assert 's.log.textContent = update.text || "(no output)"' in script
+    assert 'setLogText(rawLogPre, chunks.join("\\n")' in script
     assert "document.createTextNode(text.slice(old.length))" in script
     assert "pre.textContent = text" in script
     for line in script.splitlines():

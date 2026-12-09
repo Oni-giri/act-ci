@@ -10,10 +10,13 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from act_ci import __version__
+from act_ci import admin_api
 from act_ci.admin_access import AdminAccess
 from act_ci.api_routes import api_router
 from act_ci.backup import BackupGate, hold_data_dir_lock
@@ -27,6 +30,7 @@ from act_ci.config import (
 from act_ci.db import Database
 from act_ci.github_integration import GitHubIntegration
 from act_ci.github_routes import github_admin_router, github_webhook_router
+from act_ci.log_cursors import LogCursorSigner
 from act_ci.log_reads import LogReadPool
 from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError, Principal
@@ -160,6 +164,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.worker = worker
     app.state.service = service
     app.state.log_reads = LogReadPool()
+    app.state.log_cursors = LogCursorSigner(secret_box.derive_log_cursor_key())
     app.state.github = github
     app.state.schedules = schedules
     app.state.data_dir_lock = data_dir_lock
@@ -173,6 +178,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(ApiError)
     async def handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
+        if admin_api.is_admin_api_path(request.url.path):
+            return admin_api.api_error_response(exc)
         headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
         return JSONResponse(
             status_code=exc.status_code,
@@ -186,6 +193,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> JSONResponse:
         # Ensure malformed JSON/body on /api/* still records an audit entry!
         path = request.url.path
+        if admin_api.is_admin_api_path(path):
+            return admin_api.validation_error_response(request, exc)
         if path.startswith("/api/"):
             auth = request.headers.get("authorization")
             try:
@@ -218,10 +227,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content={"detail": exc.errors()},
         )
 
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_error(request: Request, exc: StarletteHTTPException) -> Response:
+        if admin_api.is_admin_api_path(request.url.path):
+            return admin_api.http_error_response(request, exc)
+        return await http_exception_handler(request, exc)
+
+    app.add_middleware(admin_api.SecurityHeadersMiddleware)
+
     app.include_router(api_router)
     app.include_router(github_webhook_router)
     app.include_router(mcp_router)
     app.include_router(ui_router)
     app.include_router(github_admin_router)
     app.include_router(backup_router)
+    app.include_router(admin_api.admin_api_router)
     return app

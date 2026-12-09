@@ -2795,6 +2795,80 @@ class Database:
             ).fetchone()
         return int(row["n"]), int(row["chars"]), int(row["last"])
 
+    def list_run_step_meta(self, run_id: str) -> list[dict[str, Any]]:
+        """A run's steps in order, with each log's length (``log_chars``) but not its text.
+
+        Reads no log chunks, so polling a run's details costs the same however long its logs are.
+        """
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, run_id, seq, job_id, job_name, step_id, step_name, stage,
+                       status, exit_code, started_at, finished_at, log_chars
+                FROM run_steps
+                WHERE run_id = ?
+                ORDER BY seq ASC
+                """,
+                (run_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_step_log(self, run_id: str, job_id: str, step_id: str) -> dict[str, Any] | None:
+        """One step and its whole log text (``log_text``), read in one snapshot, so
+        ``log_chars`` is the length of that text. ``None`` if the run has no such step."""
+        with self.connection(write=False) as conn:
+            conn.execute("BEGIN;")  # one snapshot for the step and its log
+            try:
+                row = conn.execute(
+                    """
+                    SELECT id, run_id, seq, job_id, job_name, step_id, step_name, stage,
+                           status, exit_code, started_at, finished_at, log_chars
+                    FROM run_steps
+                    WHERE run_id = ? AND job_id = ? AND step_id = ?
+                    """,
+                    (run_id, job_id, step_id),
+                ).fetchone()
+                pieces: list[str] = []
+                if row is not None:
+                    pieces = [
+                        chunk["text"]
+                        for chunk in conn.execute(
+                            """
+                            SELECT text FROM run_step_log_chunks
+                            WHERE step_row_id = ? ORDER BY chunk_no
+                            """,
+                            (row["id"],),
+                        )
+                    ]
+            finally:
+                conn.execute("COMMIT;")
+        if row is None:
+            return None
+        step = dict(row)
+        step["log_text"] = "".join(pieces)
+        return step
+
+    def step_logs_starting_with(self, step_row_ids: list[int], prefix: str) -> set[int]:
+        """The steps among ``step_row_ids`` whose log starts with ``prefix``, such as
+        ``LOG_CLEARED_PREFIX``. Reads only the start of each log's first chunk."""
+        if not step_row_ids or not prefix:
+            return set()
+        found: set[int] = set()
+        with self.connection(write=False) as conn:
+            for start in range(0, len(step_row_ids), 500):
+                batch = step_row_ids[start : start + 500]
+                placeholders = ", ".join("?" for _ in batch)
+                rows = conn.execute(
+                    f"""
+                    SELECT step_row_id FROM run_step_log_chunks
+                    WHERE chunk_no = 0 AND step_row_id IN ({placeholders})
+                      AND substr(text, 1, ?) = ?
+                    """,
+                    (*batch, len(prefix), prefix),
+                ).fetchall()
+                found.update(int(r["step_row_id"]) for r in rows)
+        return found
+
     def count_run_steps_by_status(self, run_ids: list[str]) -> dict[str, dict[str, int]]:
         """Return ``{run_id: {step_status: count}}`` without loading any log text."""
         counts: dict[str, dict[str, int]] = {run_id: {} for run_id in run_ids}
