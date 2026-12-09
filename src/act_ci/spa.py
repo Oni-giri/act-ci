@@ -78,6 +78,7 @@ BUILD_ID = re.compile(r"[0-9a-f]{8,64}")
 SHA256_BASE64 = re.compile(r"[A-Za-z0-9+/]{43}=")
 INLINE_SCRIPT = re.compile(r"<script\b([^>]*)>([\s\S]*?)</script\s*>", re.IGNORECASE)
 SCRIPT_SRC = re.compile(r"\bsrc\s*=", re.IGNORECASE)
+BUILD_META = re.compile(r'<meta\s+name="act-ci-build"\s+content="([^"]*)"\s*/?>', re.IGNORECASE)
 
 COMPRESSED_TYPES = {".js": "text/javascript", ".css": "text/css"}
 OTHER_TYPES = {
@@ -198,6 +199,16 @@ def load_build(dist_dir: Path, page_patterns: Sequence[str] | None = None) -> Sp
     """
     if page_patterns is None:
         page_patterns = SPA_PAGE_PATTERNS
+    try:
+        return _read_build(dist_dir, page_patterns)
+    except BuildError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any problem reading it means it can't be served
+        # OSError, UnicodeDecodeError, RecursionError from a deeply nested manifest, and so on.
+        raise BuildError(f"can't read the build: {type(exc).__name__}: {exc}") from exc
+
+
+def _read_build(dist_dir: Path, page_patterns: Sequence[str]) -> SpaBuild | None:
     index_path = dist_dir / "index.html"
     manifest_path = dist_dir / MANIFEST_NAME
     if not index_path.is_file() and not manifest_path.is_file():
@@ -216,6 +227,10 @@ def load_build(dist_dir: Path, page_patterns: Sequence[str] | None = None) -> Sp
         raise BuildError("the build manifest has no valid build_id")
     if not isinstance(theme_hash, str) or not SHA256_BASE64.fullmatch(theme_hash):
         raise BuildError("the build manifest has no valid theme_script_sha256")
+    # index.html and the manifest come from the same build (the app compares this ID with the
+    # server's to notice upgrades).
+    if BUILD_META.findall(html) != [build_id]:
+        raise BuildError("index.html's <meta name=\"act-ci-build\"> doesn't match the manifest's build_id")
     # The CSP allows exactly one inline script. Check it's the one the manifest names, so a
     # mismatched copy fails here rather than leaving the page without its theme.
     scripts = inline_scripts(html)
@@ -244,11 +259,16 @@ def _check_listed_files(dist_dir: Path, manifest: dict, html: str) -> None:
         listed.extend(names)
     if entry not in manifest["first_load_js"]:
         raise BuildError("the build manifest's first_load_js doesn't include its entry")
+    assets_dir = (dist_dir / "assets").resolve()
     for name in listed:
         if not LISTED_FILE.fullmatch(name):
             raise BuildError(f"the build manifest lists a bad file name: {name!r}")
-        if not (dist_dir / name).is_file():
+        path = dist_dir / name
+        if not path.is_file():
             raise BuildError(f"the build is missing {name}")
+        # The asset route refuses files that resolve outside assets/, so they'd be missing too.
+        if path.resolve().parent != assets_dir:
+            raise BuildError(f"{name} is a link to outside the build")
 
 
 def _route_key(parts: Iterable[str], is_param) -> str:
@@ -506,7 +526,9 @@ class SpaServer:
             if key != self._cache_key:
                 try:
                     self._cache = load_build(self.dist_dir, self.page_patterns)
-                except BuildError as exc:
+                except Exception as exc:  # noqa: BLE001 - load_build already wraps; be sure
+                    if not isinstance(exc, BuildError):
+                        exc = BuildError(f"can't read the build: {type(exc).__name__}: {exc}")
                     logger.error(
                         "The web interface build in %s is damaged, so its pages return 503: %s",
                         self.dist_dir,

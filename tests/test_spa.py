@@ -738,11 +738,13 @@ def test_startup_survives_an_unexpected_error_reading_the_build(
     def broken(*args, **kwargs):
         raise RuntimeError("disk on fire")
 
-    monkeypatch.setattr(spa, "load_build", broken)
+    monkeypatch.setattr(spa, "_read_build", broken)
     with caplog.at_level(logging.INFO, logger="act_ci.spa"):
         with TestClient(spa_app) as c:
             assert c.get("/healthz").status_code == 200
-    assert any("Couldn't check" in r.getMessage() for r in caplog.records)
+            assert c.get("/spa-test").status_code == 503
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and "damaged" in errors[0] and "disk on fire" in errors[0]
 
 
 def test_check_packaged_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -893,3 +895,80 @@ def test_dependabot_watches_every_dependency_kind() -> None:
     watched = {(u["package-ecosystem"], u["directory"]) for u in config["updates"]}
     # docker covers the Dockerfile's base images (the Node build stage and Python).
     assert watched == {("pip", "/"), ("npm", "/frontend"), ("docker", "/"), ("github-actions", "/")}
+
+
+# ---- Any problem reading the build is a damaged build (503), never a 500 ----
+
+
+def _set_index(dist: Path, old: str, new: str) -> None:
+    index = dist / "index.html"
+    index.write_text(index.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["deep-json", "not-utf8-manifest", "not-utf8-index", "unreadable-assets", "unreadable-manifest"],
+)
+def test_unreadable_or_strange_builds_are_damaged(tmp_path: Path, damage: str) -> None:
+    dist = write_build(tmp_path / "dist")
+    manifest = dist / "build-manifest.json"
+    if damage == "deep-json":
+        manifest.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    elif damage == "not-utf8-manifest":
+        manifest.write_bytes(b'{"build_id": "\xff\xfe"}')
+    elif damage == "not-utf8-index":
+        (dist / "index.html").write_bytes(b"<html>\xff\xfe</html>")
+    elif damage == "unreadable-assets":
+        os.chmod(dist / "assets", 0o000)
+    elif damage == "unreadable-manifest":
+        os.chmod(manifest, 0o000)
+    try:
+        with pytest.raises(spa.BuildError):
+            spa.load_build(dist, PAGES)
+    finally:
+        os.chmod(dist / "assets", 0o755)
+        os.chmod(manifest, 0o644)
+
+
+def test_an_unexpected_error_is_a_cached_503_not_a_500(
+    spa_client: TestClient, dist: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+
+    def broken(*args, **kwargs):
+        calls.append(1)
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(spa, "_read_build", broken)
+    os.utime(dist / "build-manifest.json", ns=(5 * 10**8, 5 * 10**8))  # startup read it already
+    for _ in range(3):
+        resp = spa_client.get("/spa-test")
+        assert resp.status_code == 503 and "files are damaged" in resp.text
+    assert len(calls) == 1  # not retried on every request
+    os.utime(dist / "build-manifest.json", ns=(10**9, 10**9))
+    assert spa_client.get("/spa-test").status_code == 503
+    assert len(calls) == 2  # retried once the files change
+
+
+@pytest.mark.parametrize("damage", ["other-id", "no-meta", "two-metas"])
+def test_index_build_id_must_match_the_manifest(tmp_path: Path, damage: str) -> None:
+    dist = write_build(tmp_path / "dist")
+    meta = f'<meta name="act-ci-build" content="{BUILD_ID}">'
+    if damage == "other-id":
+        _set_index(dist, meta, '<meta name="act-ci-build" content="feedfacefeedface">')
+    elif damage == "no-meta":
+        _set_index(dist, meta, "")
+    else:
+        _set_index(dist, meta, meta + meta)
+    with pytest.raises(spa.BuildError, match="act-ci-build"):
+        spa.load_build(dist, PAGES)
+
+
+def test_a_listed_file_linked_from_outside_the_build_is_damaged(tmp_path: Path) -> None:
+    dist = write_build(tmp_path / "dist")
+    outside = tmp_path / "outside.js"
+    outside.write_text("1;", encoding="utf-8")
+    (dist / "assets" / "unhashed.js").unlink()
+    (dist / "assets" / "unhashed.js").symlink_to(outside)
+    with pytest.raises(spa.BuildError, match="outside"):
+        spa.load_build(dist, PAGES)
