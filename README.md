@@ -708,3 +708,14 @@ The dependency cache test also needs `ACT_CI_TEST_CACHE_ADDRESS`: an IPv4 addres
 ```bash
 python3 scripts/level3_smoke_test.py
 ```
+
+### UI speed
+
+`scripts/ui_bench` measures page loads, page changes and live updates of the admin UI in Chromium, with 200 test runs and a growing 2 MiB log. It doesn't use Docker. See [scripts/ui_bench/README.md](scripts/ui_bench/README.md).
+
+```bash
+pip install -e ".[dev,bench]" && python -m playwright install chromium
+PYTHONPATH=src python -m scripts.ui_bench --out /tmp/ui-bench/run1
+```
+
+`frontend/route-map.json` says where each UI route goes in the React UI; `tests/test_ui_route_inventory.py` fails when a route is missing from it.

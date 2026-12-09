@@ -1,0 +1,233 @@
+"""The UI speed harness's non-browser parts (ACT-44): seed data, log growth, page definitions,
+statistics and server timing. The browser measures themselves live in scripts/ui_bench and
+aren't run here."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from act_ci import github_store, insights, schedules
+from act_ci.app import create_app
+from act_ci.db import MAX_STEP_LOG_CHARS
+from scripts.ui_bench.__main__ import parse_args
+from scripts.ui_bench.pages import PAGES_DIR, load_pages
+from scripts.ui_bench.seed import (
+    LIVE_STEP_MAX_CHARS,
+    LIVE_STEP_START_CHARS,
+    LogGrower,
+    seed,
+    step_chars,
+)
+from scripts.ui_bench.server import TimingMiddleware, bench_settings
+from scripts.ui_bench.stats import markdown_report, percentile, summarize, summarize_samples
+
+
+@pytest.fixture(scope="module")
+def seeded(tmp_path_factory):
+    app = create_app(bench_settings(tmp_path_factory.mktemp("ui-bench") / "data"))
+    result = seed(app)
+    # As a browser on this computer (no admin password: only local requests are allowed).
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        yield app, result, client
+
+
+def test_bench_settings_cannot_reach_docker_or_start_the_worker(tmp_path: Path) -> None:
+    s = bench_settings(tmp_path)
+    assert s.docker_host == "unix:///nonexistent/docker.sock"
+    assert s.enable_worker is False and s.prune_interval_seconds == 0
+    assert s.host == "127.0.0.1"
+
+
+def test_seed_has_200_runs_in_every_status(seeded) -> None:
+    app, result, _ = seeded
+    counts = result.counts
+    assert counts["runs"] == 200
+    for status in ("queued", "running", "passed", "failed", "cancelled", "timed_out"):
+        assert counts[f"runs_{status}"] >= 1, status
+    assert counts["runs_running"] == 2
+    with app.state.db.connection() as conn:
+        multi_job = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT run_id FROM run_steps GROUP BY run_id "
+            "HAVING COUNT(DISTINCT job_id) > 1)"
+        ).fetchone()[0]
+        overlays = conn.execute("SELECT COUNT(*) FROM runs WHERE has_overlay = 1").fetchone()[0]
+        private = conn.execute("SELECT COUNT(*) FROM runs WHERE is_private = 1").fetchone()[0]
+        failed_steps = conn.execute("SELECT COUNT(*) FROM run_steps WHERE status = 'failed'").fetchone()[0]
+        reruns = conn.execute("SELECT COUNT(*) FROM runs WHERE rerun_of_run_id IS NOT NULL").fetchone()[0]
+    assert multi_job >= 50 and overlays >= 20 and private >= 10 and failed_steps >= 40 and reruns == 1
+
+
+def test_seed_covers_repos_credentials_limits_schedules_tokens_and_activity(seeded) -> None:
+    app, result, _ = seeded
+    db = app.state.db
+    repos = db.list_repos()
+    assert len(repos) == 8
+    assert {r["credential_type"] for r in repos} == {"global", "none", "token", "deploy_key"}
+    assert sum(1 for r in repos if r["encrypted_secrets"]) >= 6
+    assert db.get_global_git_credential()["encrypted_git_credential"]
+    assert sum(len(db.list_workflow_resource_limits(r["id"])) for r in repos) >= 5
+    assert len(schedules.list_schedule_rows(app.state.service)) >= 10
+    tokens = db.list_tokens()
+    assert len(tokens) == 6 and any(t["revoked_at"] for t in tokens)
+    assert {t["role"] for t in tokens} == {"operator", "viewer"}
+    assert db.count_audit_logs() >= 400
+
+
+def test_seed_keeps_artifacts_and_github_settings(seeded) -> None:
+    app, result, _ = seeded
+    db = app.state.db
+    assert len(app.state.service.artifact_store().list_files(result.ids["featured_run"])) == 3
+    gh = github_store.get_settings(db)
+    assert gh["encrypted_read_token"] and gh["encrypted_status_token"] and gh["webhook_enabled"]
+    assert len(github_store.list_pr_commits(db, limit=100)) == 12
+    assert insights.get_impact_settings(db)["rate_per_minute"] == 0.008
+
+
+def test_seed_never_stores_secrets_in_plain_text(seeded) -> None:
+    app, _, _ = seeded
+    with app.state.db.connection() as conn:
+        dump = "\n".join(conn.iterdump())
+    for plain in ("bench-secret-0-0-value", "github_pat_bench_read", "ghp_bench_repo_token",
+                  "github_pat_bench_global", "bench-webhook-secret", "YmVuY2gta2V5"):
+        assert plain not in dump, plain
+
+
+def test_live_steps_start_near_2_mib_and_grow_without_passing_the_cap(seeded) -> None:
+    app, result, _ = seeded
+    db = app.state.db
+    big, small = result.live_steps
+    assert step_chars(db, big) == LIVE_STEP_START_CHARS
+    assert LIVE_STEP_MAX_CHARS < MAX_STEP_LOG_CHARS
+    grower = LogGrower(db, result.live_steps, chunk_chars=1024, interval=0.01)
+    before = [step_chars(db, s) for s in result.live_steps]
+    grower.tick()
+    assert [step_chars(db, s) for s in result.live_steps] == [b + 1024 for b in before]
+    grower.top_up(big, MAX_STEP_LOG_CHARS * 2)
+    assert step_chars(db, big) == LIVE_STEP_MAX_CHARS
+    assert grower.append(big, 1024) == 0  # full: no more growth, never truncated
+    with db.connection() as conn:
+        status = conn.execute(
+            "SELECT status FROM run_steps WHERE run_id = ? AND step_id = ?", (big.run_id, big.step_id)
+        ).fetchone()[0]
+    assert status == "running"
+
+
+def test_log_grower_thread_appends_at_a_steady_rate(tmp_path: Path) -> None:
+    app = create_app(bench_settings(tmp_path / "data"))
+    result = seed(app, runs=20, live_step_chars=4096)
+    db = app.state.db
+    step = result.live_steps[0]
+    grower = LogGrower(db, [step], chunk_chars=100, interval=0.02)
+    grower.start()
+    try:
+        import time
+
+        deadline = time.monotonic() + 5
+        while grower.appends < 5 and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        grower.stop()
+    assert not grower.running
+    assert grower.appends >= 5
+    assert step_chars(db, step) == 4096 + 100 * grower.appends
+
+
+def test_jinja_page_definitions_match_the_seeded_app(seeded) -> None:
+    app, result, client = seeded
+    ui, pages = load_pages(PAGES_DIR / "jinja.json", result.ids)
+    assert ui == "jinja"
+    names = {p.name for p in pages}
+    assert {"runs", "run", "run-live", "repos", "repo-limits", "repo-schedules", "impact",
+            "tokens", "activity", "github", "backup"} == names
+    html = {}
+    for p in pages:
+        resp = client.get(p.url)
+        assert resp.status_code == 200, p.name
+        html[p.name] = resp.text
+        for _, text in p.texts:
+            assert text in resp.text, (p.name, text)
+        for sel in p.selectors:
+            for attr in re.findall(r'\[href="([^"]+)"\]', sel):
+                assert f'href="{attr}"' in resp.text, (p.name, sel)
+            for ident in re.findall(r"#([A-Za-z][\w-]*)", sel):
+                assert f'id="{ident}"' in resp.text, (p.name, sel)
+    for p in pages:
+        # The link that leads to a page is on its 'via' page.
+        href = re.search(r'href="([^"]+)"', p.link).group(1)
+        assert f'href="{href}"' in html[p.via], (p.name, p.via)
+    live = next(p for p in pages if p.name == "run-live")
+    assert live.poll and any(re.search(rx, f"{live.url}/live") for rx in live.poll)
+    assert len(html["run-live"]) > LIVE_STEP_START_CHARS
+
+
+def test_page_definitions_reject_unknown_placeholders_and_bad_via(tmp_path: Path) -> None:
+    def write(pages) -> Path:
+        path = tmp_path / "pages.json"
+        path.write_text(json.dumps({"ui": "x", "pages": pages}))
+        return path
+
+    page = {"name": "a", "url": "/a/{nope}", "via": "b", "link": "a", "ready": {"selectors": ["h1"]}}
+    other = {"name": "b", "url": "/b", "via": "a", "link": "a", "ready": {"selectors": ["h1"]}}
+    with pytest.raises(ValueError, match="unknown placeholder"):
+        load_pages(write([page, other]), {})
+    with pytest.raises(ValueError, match="invalid 'via'"):
+        load_pages(write([{**page, "url": "/a", "via": "zzz"}, other]), {})
+    with pytest.raises(ValueError, match="no ready check"):
+        load_pages(write([{**page, "url": "/a", "ready": {}}, other]), {})
+
+
+def test_percentiles_and_summaries() -> None:
+    values = list(range(1, 21))  # 1..20
+    assert percentile(values, 50) == 10.5
+    assert percentile(values, 95) == pytest.approx(19.05)
+    assert percentile([5.0], 95) == 5.0
+    s = summarize(values)
+    assert s["n"] == 20 and s["median"] == 10.5 and s["p95"] == 19.05 and s["max"] == 20
+    multi = summarize_samples([{"a": 1, "b": 2, "flag": True}, {"a": 3, "b": 4, "flag": False}])
+    assert set(multi) == {"a", "b"} and multi["a"]["median"] == 2
+
+
+def test_markdown_report_lists_measures() -> None:
+    sample = {"ready_ms": 10.0, "paint_ms": 12.0, "ttfb_ms": 2.0, "dcl_ms": 8.0, "transfer_bytes": 2048}
+    result = {
+        "ui": "jinja", "state": "active", "iterations": 1, "warmup": 0, "duration_s": 1.0,
+        "growth": "off", "seed": {"counts": {"runs": 200, "repos": 8}},
+        "environment": {"started_at": "now", "load_before": [0.1], "cpus": 2},
+        "measures": {
+            "first_load": {"runs": {"samples": [sample], "summary": summarize_samples([sample])}},
+            "live": {"run-live": {
+                "samples": [], "step_chars_before": 1024, "step_chars_after": 2048,
+                "summary": summarize_samples([{"server_ms": 3.0, "body_bytes": 4096}]),
+            }},
+            "rss": {"before_browser": {"rss_mib_median": 80.0}},
+        },
+    }
+    text = markdown_report(result)
+    assert "| runs | 10 / 10 | 12 / 12 |" in text
+    assert "| run-live | 1 | 4.0 / 4.0 |" in text
+    assert "| before_browser | 80.0 |" in text
+
+
+def test_timing_middleware_records_server_time_and_body_size(tmp_path: Path) -> None:
+    app = create_app(bench_settings(tmp_path / "data"))
+    timed = TimingMiddleware(app)
+    with TestClient(timed) as client:
+        resp = client.get("/healthz")
+    assert resp.status_code == 200
+    assert re.fullmatch(r"app;dur=\d+\.\d\d", resp.headers["server-timing"])
+    [record] = timed.matching([r"^/healthz$"])
+    assert record.status == 200 and record.body_bytes == len(resp.content) and record.server_ms > 0
+    assert timed.matching([r"^/runs"]) == []
+
+
+def test_cli_selects_pages_and_measures() -> None:
+    args = parse_args(["--pages", "runs,repos", "--measures", "first_load,live", "--iterations", "20"])
+    assert args.pages == "runs,repos" and args.measures == ["first_load", "live"]
+    assert parse_args([]).measures == ["first_load", "navigate", "revisit", "back", "live", "rss"]
+    with pytest.raises(SystemExit):
+        parse_args(["--measures", "nonsense"])

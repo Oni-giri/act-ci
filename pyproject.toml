@@ -28,6 +28,10 @@ dev = [
   "pytest-asyncio>=0.24.0,<2.0.0",
   "httpx2>=2.0.0,<3.0.0",
 ]
+# The UI speed harness (scripts/ui_bench); not needed to run or test Act-CI.
+bench = [
+  "playwright>=1.49.0,<2.0.0",
+]
 
 [project.scripts]
 act-ci = "act_ci.cli:main"

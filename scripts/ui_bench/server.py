@@ -1,0 +1,162 @@
+"""Run Act-CI in this process for the harness: temporary data, loopback only, no Docker, no worker."""
+
+from __future__ import annotations
+
+import ctypes
+import gc
+import re
+import socket
+import statistics
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from act_ci.config import Settings
+
+
+def bench_settings(data_dir: Path) -> Settings:
+    """Settings that can't reach Docker or the network, and never start the runner."""
+    return Settings(
+        data_dir=data_dir,
+        host="127.0.0.1",
+        port=0,
+        docker_host="unix:///nonexistent/docker.sock",
+        act_binary="act",
+        git_binary="git",
+        docker_binary="docker",
+        master_key_env="ui-bench-master-key-0123456789abcdef0123456789",
+        csrf_secret_env="ui-bench-csrf-secret-0123456789abcdef012345678",
+        allow_local_repos=True,
+        prune_interval_seconds=0,
+        prune_until="168h",
+        enable_worker=False,
+        artifacts_max_mb=50,
+        artifacts_run_max_mb=10,
+    )
+
+
+@dataclass
+class Timing:
+    method: str
+    path: str
+    status: int
+    server_ms: float  # request received to last body byte handed to the server
+    body_bytes: int
+    finished_at: float  # time.perf_counter()
+
+
+class TimingMiddleware:
+    """Records server time and response size of every HTTP request, without changing the app.
+
+    Also adds ``Server-Timing: app;dur=<ms to response start>`` so the browser can see it.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+        self.records: list[Timing] = []
+        self._lock = threading.Lock()
+
+    def clear(self) -> None:
+        with self._lock:
+            self.records = []
+
+    def matching(self, patterns: list[str], since: float = 0.0) -> list[Timing]:
+        regexes = [re.compile(p) for p in patterns]
+        with self._lock:
+            return [
+                r for r in self.records
+                if r.finished_at >= since and any(rx.search(r.path) for rx in regexes)
+            ]
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        start = time.perf_counter()
+        state = {"status": 0, "bytes": 0}
+
+        async def timed_send(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                state["status"] = message["status"]
+                dur = (time.perf_counter() - start) * 1000
+                headers = list(message.get("headers", []))
+                headers.append((b"server-timing", f"app;dur={dur:.2f}".encode()))
+                message = {**message, "headers": headers}
+            elif message["type"] == "http.response.body":
+                state["bytes"] += len(message.get("body", b""))
+                if not message.get("more_body"):
+                    end = time.perf_counter()
+                    with self._lock:
+                        self.records.append(
+                            Timing(scope["method"], scope["path"], state["status"],
+                                   (end - start) * 1000, state["bytes"], end)
+                        )
+            await send(message)
+
+        await self.app(scope, receive, timed_send)
+
+
+class BenchServer:
+    """uvicorn on a free 127.0.0.1 port, in a background thread of this process."""
+
+    def __init__(self, app: Any) -> None:
+        import uvicorn
+
+        self.app = app
+        self.timing = TimingMiddleware(app)
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self.port = self._sock.getsockname()[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self._server = uvicorn.Server(
+            uvicorn.Config(self.timing, log_level="warning", access_log=False, lifespan="on")
+        )
+        self._thread = threading.Thread(
+            target=self._server.run, kwargs={"sockets": [self._sock]}, name="ui-bench-server", daemon=True
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+        deadline = time.monotonic() + 20
+        while not self._server.started:
+            if time.monotonic() > deadline or not self._thread.is_alive():
+                raise RuntimeError("Act-CI didn't start")
+            time.sleep(0.02)
+
+    def stop(self) -> None:
+        self._server.should_exit = True
+        self._thread.join(timeout=10)
+        self._sock.close()
+
+
+def rss_kib() -> int:
+    """This process's resident memory (Linux)."""
+    with open("/proc/self/status", encoding="ascii") as fh:
+        for line in fh:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1])
+    raise RuntimeError("VmRSS not found")
+
+
+def idle_rss(settle_seconds: float = 3.0, samples: int = 6) -> dict[str, Any]:
+    """Collect garbage, hand freed heap back to the OS, wait, then sample RSS."""
+    gc.collect()
+    trimmed = False
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+        trimmed = True
+    except (OSError, AttributeError):
+        pass
+    time.sleep(settle_seconds)
+    values = []
+    for _ in range(samples):
+        values.append(rss_kib())
+        time.sleep(0.5)
+    return {
+        "rss_mib_median": round(statistics.median(values) / 1024, 1),
+        "rss_mib_samples": [round(v / 1024, 1) for v in values],
+        "malloc_trim": trimmed,
+    }
