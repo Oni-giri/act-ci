@@ -444,6 +444,8 @@ The answer is short: `status`, `finished`, `conclusion` (the final status, once 
 
 For a [partial run](#run-only-one-job), such as a [rerun of failed jobs](#rerun-only-the-failed-jobs), the answer also has `partial: true`, the `job`, and `rerun_of_run_id`, and its `hint` says a pass covers only that job. For a run whose failed jobs were rerun, `reruns` lists the new runs to wait for. A run that is replaced or cancelled, also by a newer pull request commit, ends the wait at once.
 
+A JSON-RPC batch to `/mcp` can hold at most one `wait_for_run` call (and at most 100 calls), so one request never waits longer than the maximum; a `wait_for_run` sent as a notification (without an `id`) doesn't wait.
+
 Many MCP clients and HTTP proxies stop a request after 60 to 120 seconds, so keep `timeout_seconds` below your client's limit and call again if needed. Waiting callers use no thread and don't load the database; Act-CI wakes them when a run ends, and checks each run again every 5 seconds in case it ended some other way. Turning on drain mode releases callers waiting for queued runs, and stopping Act-CI releases all of them, at once.
 
 ### Failed tests summary

@@ -514,3 +514,44 @@ def test_settings_have_safe_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ACT_CI_RUN_WAIT_MAX_WAITERS", "-3")
     cfg = load_settings()
     assert cfg.run_wait_max_seconds == 120 and cfg.run_wait_max_waiters == 0
+
+
+def test_a_batch_waits_at_most_once(tmp_path: Path) -> None:
+    """Review 4 C3: a batch runs its items one after another, so N waits held one request for
+    N times the maximum. Only the first wait_for_run of a batch waits; the others are refused,
+    and a wait sent as a notification doesn't wait at all."""
+    import time
+
+    app, tok = _app(tmp_path, run_wait_max_seconds=1)
+    run_id = _queue_run(app)
+
+    def wait_call(i: int | None) -> dict[str, Any]:
+        call: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "wait_for_run", "arguments": {"run_id": run_id, "timeout_seconds": 1}},
+        }
+        if i is not None:
+            call["id"] = i
+        return call
+
+    with TestClient(app) as client:
+        started = time.monotonic()
+        resp = client.post("/mcp", headers=_h(tok["vw"]), json=[wait_call(i) for i in range(4)])
+        took = time.monotonic() - started
+        assert resp.status_code == 200
+        replies = resp.json()
+        assert took < 1.9, f"one request waited {took:.1f}s with a 1s maximum wait"
+        assert [r["id"] for r in replies] == [0, 1, 2, 3]
+        assert replies[0]["result"]["structuredContent"]["timed_out"] is True
+        assert all("one wait_for_run call per batch" in r["error"]["message"] for r in replies[1:])
+
+        started = time.monotonic()
+        resp = client.post("/mcp", headers=_h(tok["vw"]), json=wait_call(None))
+        assert resp.status_code == 202
+        assert time.monotonic() - started < 0.9
+
+        ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+        resp = client.post("/mcp", headers=_h(tok["vw"]), json=[ping] * 101)
+        assert resp.status_code == 400
+        assert "at most 100" in resp.json()["error"]["message"]

@@ -818,6 +818,12 @@ async def _wait_for_run_rpc(
     )
 
 
+# A batch runs its items one after another, so it's limited: at most this many items, and at
+# most one wait_for_run, so one request never waits longer than ACT_CI_RUN_WAIT_MAX_SECONDS.
+MAX_BATCH_ITEMS = 100
+MAX_WAITS_PER_BATCH = 1
+
+
 async def _handle_rpc(
     svc: CiService,
     principal: Principal,
@@ -832,6 +838,10 @@ async def _handle_rpc(
     wait_for_run waits on the event loop without a thread.
     """
     if _waits_for_run(msg) and msg.get("jsonrpc") == "2.0":
+        if "id" not in msg:
+            # A notification gets no answer, so waiting would only hold the connection.
+            svc.record_protocol_call(principal, "runs.wait", "invalid_request:notification")
+            return None
         return encode_json(await _wait_for_run_rpc(svc, principal, msg, request))
     if _reads_logs(msg):
         return await log_reads.run(_encoded_rpc_response, svc, principal, msg)
@@ -880,8 +890,33 @@ async def mcp_post_endpoint(request: Request) -> Response:
                 status_code=400,
                 content=_jsonrpc_error(None, -32600, "Empty JSON-RPC batch"),
             )
+        if len(parsed_body) > MAX_BATCH_ITEMS:
+            svc.record_protocol_call(principal, "mcp.batch_too_large", "invalid_request")
+            return JSONResponse(
+                status_code=400,
+                content=_jsonrpc_error(
+                    None, -32600, f"A JSON-RPC batch can hold at most {MAX_BATCH_ITEMS} calls"
+                ),
+            )
         responses = []
+        waits = 0
         for item in parsed_body:  # one at a time, so results and side effects stay in order
+            if _waits_for_run(item):
+                waits += 1
+                if waits > MAX_WAITS_PER_BATCH:
+                    svc.record_protocol_call(principal, "runs.wait", "invalid_request:batch")
+                    if isinstance(item, dict) and "id" in item:
+                        responses.append(
+                            encode_json(
+                                _jsonrpc_error(
+                                    item.get("id"),
+                                    -32600,
+                                    "Only one wait_for_run call per batch: send the others "
+                                    "separately",
+                                )
+                            )
+                        )
+                    continue
             resp = await _handle_rpc(svc, principal, log_reads, item, request)
             if resp is not None:
                 responses.append(resp)
