@@ -1,0 +1,151 @@
+# Developing the web app
+
+The admin UI is moving from Jinja templates to this React app (tracker ACT-13). Until the switch
+(ACT-50), the Jinja pages still own every URL, and the app serves no page in production.
+
+## Stack
+
+Vite 8, React 19, TypeScript 5, React Router 8 in data mode (`createBrowserRouter`, a
+`route.lazy` per page) and TanStack Query 5. Vitest for unit tests, Python Playwright for browser
+tests. Versions are pinned exactly in `package.json` and `package-lock.json`. Add a library only
+when a change needs it, and never one that injects `<style>` tags (the CSP forbids them).
+
+`.npmrc` turns off dependencies' install scripts and pins exact versions on `npm install`.
+
+## Layout
+
+```text
+index.html          the page, with the inline theme script (the only inline script allowed)
+vite.config.ts      build (base /ui-assets/app/, vendor chunk) and dev-server proxy
+scripts/            postbuild.mjs (gzip copies, build manifest), check-size.mjs, tests
+src/main.tsx        router, QueryClient, LinkProvider
+src/routes.tsx      every page, each with route.lazy
+src/pages/          one module per page, exporting `Component`
+src/components/     app parts (layout, error and loading states)
+src/lib/            API client, data hooks, links, prefetch, build ID
+```
+
+Rules the unit tests enforce (`src/structure.test.ts`):
+
+- Every page is lazy. Nothing outside `pages/` imports a page module statically.
+- Pages and components get data through hooks in `lib/data.ts`, never `fetch` or `lib/api.ts`
+  directly, and never use `dangerouslySetInnerHTML`.
+- Links use `<AppLink href>`. `main.tsx` provides React Router's `Link` through `LinkProvider`;
+  links to URLs the app doesn't own become normal links, so the server page loads.
+
+## Commands
+
+```bash
+npm ci              # install exactly what package-lock.json lists
+npm run typecheck
+npm test            # Vitest
+npm run build       # dist/: Vite build, then scripts/postbuild.mjs
+npm run size        # fails above the size limits
+npm run dev         # dev server, see below
+```
+
+## Build output
+
+`npm run build` writes `dist/`:
+
+- `index.html`, with `<meta name="act-ci-build">` added.
+- `assets/<name>-<hash>.js|css` and a `.gz` copy of each (Node's zlib, level 9).
+- `build-manifest.json`: the build ID, the theme script's SHA-256, the first-load and lazy chunks,
+  and every file's size.
+
+The Docker image builds this in a Node stage and copies `dist/` to `src/act_ci/static/app/` before
+`pip install .`. From source, do the same by hand:
+
+```bash
+rm -rf ../src/act_ci/static/app && cp -r dist ../src/act_ci/static/app
+```
+
+`src/act_ci/spa.py` serves it:
+
+- `index.html` only at the URL patterns in `SPA_PAGE_PATTERNS` (empty until ACT-50), after the
+  admin access check, with `Cache-Control: no-cache`, an ETag and this CSP:
+  `default-src 'self'; script-src 'self' 'sha256-<theme script>'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
+  Patterns that could match `/api`, `/mcp`, `/admin/api`, `/ui-assets`, login, logout or the
+  backup download are refused.
+- `/ui-assets/app/assets/*` with `public, max-age=31536000, immutable`, the `.gz` copy when the
+  browser accepts gzip (`Content-Encoding: gzip`, `Vary: Accept-Encoding`), and `404` for anything
+  else under `/ui-assets/app/`.
+- Without a build, or with a damaged one (the manifest's script hash must match `index.html`),
+  page URLs return `503`. The API, MCP, `/healthz` and the Jinja pages don't need the build.
+- `act_ci.spa.build_id(app)` gives the build ID, for the `X-Act-CI-Build` header on `/admin/api`.
+  The app compares it with its own and loads the whole page at the next click after an upgrade.
+  A missing code file reloads the page once per build, then shows an error.
+
+The theme script in `index.html` is a copy of the one in `templates/base.html` (the `om-theme`
+setting). Change both together. The CSP hash is computed from the built file, never by hand.
+
+## Size limits
+
+From the plan's quality gates, checked by `npm run size` in CI:
+
+- JavaScript on first load (the entry and its static imports): 150 KB gzipped at most.
+- Each lazily loaded chunk: 50 KB gzipped at most.
+
+React, React Router and TanStack Query go in the `vendor` chunk, which changes rarely and stays
+cached. Don't raise a limit without asking.
+
+## Dev server
+
+Two processes: Act-CI with demo data, and Vite.
+
+```bash
+# Terminal 1, from the repository root. Starts Act-CI in-process on 127.0.0.1:8755, with the
+# worker off and Docker pointing nowhere, and temporary data.
+python scripts/dev_server.py                  # no password: this computer only
+python scripts/dev_server.py --password dev   # with the admin login
+
+# Terminal 2
+cd frontend && npm run dev                    # http://localhost:5173
+```
+
+Open `http://localhost:5173/`. Vite serves the app at every page URL and proxies these to Act-CI
+(`ACT_CI_DEV_BACKEND`, default `http://127.0.0.1:8755`): `/admin/api`, `/api`, `/mcp`, `/healthz`,
+`/login`, `/logout`, `/ui-assets` (except the app's own files), artifact downloads
+(`/runs/<id>/artifacts/...`) and `/backup/download`.
+
+No check is turned off. The proxy keeps the browser's `Host` header (`changeOrigin: false`), so
+the origin and CSRF checks see the same host as the browser's `Origin`, and it sends no
+`X-Forwarded-*`, `Forwarded` or `Via` headers (and removes any), so the connection still counts as
+"this computer" for the no-password access check. With `--password`, log in at
+`http://localhost:5173/login`.
+
+The dev server applies no CSP; check CSP problems with a build and the browser tests.
+
+To try a build through Act-CI itself:
+
+```bash
+npm run build
+python scripts/dev_server.py --ui-dist frontend/dist --page /next-test   # from the repository root
+# then open http://127.0.0.1:8755/next-test
+```
+
+## Browser tests
+
+`tests/browser/` starts Act-CI in-process on 127.0.0.1, serving the build in `frontend/dist`
+(or `src/act_ci/static/app`, or `ACT_CI_UI_DIST`), and drives Chromium with Python Playwright.
+They're marked `browser` and skipped unless you run `pytest -m browser`, and also when the build
+or Playwright is missing (`ACT_CI_REQUIRE_BROWSER_TESTS=1` makes that an error, as in CI).
+
+```bash
+pip install -e ".[dev,browser]" && python -m playwright install chromium
+pytest -m browser -v
+```
+
+The smoke test registers a test page URL and checks: no console errors, nothing blocked by the
+CSP, the theme set before the body exists, a lazy page loaded on hover and click without a full
+reload, Back and refresh, and cache and gzip headers on hashed files.
+
+Until ACT-42 lands, `omakase.css` still `@import`s Google Fonts, which the CSP blocks; the smoke
+test ignores that one violation (`KNOWN_UNTIL_ACT_42`).
+
+## CI
+
+`.github/workflows/frontend.yml` (`on: workflow_call`) runs `npm ci`, the type check, Vitest, the
+build and the size check, then the browser tests with the build. `tests.yml` calls it for pull
+requests and `main`; `ci-publish.yml` calls it for tags, and publishing waits for it.
+Dependabot (`.github/dependabot.yml`) proposes pip, npm and GitHub Actions updates weekly.
