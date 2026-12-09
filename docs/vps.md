@@ -132,7 +132,7 @@ It does **not** include the master key, run artifacts or the dependency cache ke
 - it was made by this version of Act-CI or an older one (older databases are upgraded; a backup from a **newer** Act-CI is refused, so update first),
 - the master key in place can decrypt the backup's secrets (it says so clearly if not).
 
-It refuses to run while Act-CI is running on the same data folder. Then it moves the current database aside as `/data/act_ci.db.before-restore-<time>` and puts the backup in its place.
+It refuses to run while Act-CI is running on the same data folder. Then it moves the current database aside as `/data/act_ci.db.before-restore-<time>` (with its `-wal` and `-shm` files, also when `act_ci.db` itself is missing) and puts the backup in its place.
 
 1. **Stop `web`:**
    ```bash

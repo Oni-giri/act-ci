@@ -159,6 +159,7 @@ def pr_was_fork(db: Database, repo_id: int, pr_number: int) -> bool:
 
 
 _HEX_REF_RE = re.compile(r"[0-9a-f]{7,64}")
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # a whole SHA-1 or SHA-256
 # pull/<n> anywhere in a ref, such as refs/pull/9/head or refs/remotes/origin/pull/9/merge.
 _PULL_REF_RE = re.compile(r"(?:^|/)pull/([0-9]+)(?:/|$)")
 
@@ -382,7 +383,8 @@ _STATUS_COLUMNS = """
     p.head_sha AS pr_head_sha, p.pr_number AS pr_number,
     cs.posted_state AS posted_state, cs.attempts AS attempts,
     cs.next_attempt_at AS next_attempt_at, cs.context AS cs_context,
-    cs.commit_sha AS cs_commit_sha
+    cs.commit_sha AS cs_commit_sha, r.rerun_of_run_id AS rerun_of_run_id,
+    r.requested_ref AS requested_ref
 """
 _STATUS_FILTER = """
     s.post_statuses = 1 AND s.statuses_since IS NOT NULL
@@ -443,7 +445,23 @@ def list_status_candidates(db: Database, limit: int = 100) -> list[dict[str, Any
     ordered = sorted(found.values(), key=lambda r: (r["created_at"], r["_rowid"]))[:limit]
     for row in ordered:
         del row["_rowid"]
+        if row.get("rerun_of_run_id"):
+            _fill_rerun_status_fields(db, row)
     return ordered
+
+
+def _fill_rerun_status_fields(db: Database, row: dict[str, Any]) -> None:
+    """A rerun of failed jobs (ACT-37) reports like the run it reruns: under the pull request's
+    context when that was a pull request run, and on its commit, known before it starts (it's
+    the SHA the rerun asks for)."""
+    if row.get("pr_number") is None:
+        commit = pr_commit_for_run_or_original(db, str(row["rerun_of_run_id"]))
+        if commit is not None:
+            row["pr_number"] = commit["pr_number"]
+            row["pr_head_sha"] = commit["head_sha"]
+    ref = str(row.get("requested_ref") or "").lower()
+    if not row.get("commit_sha") and _FULL_SHA_RE.fullmatch(ref):
+        row["commit_sha"] = ref
 
 
 def upsert_commit_status(

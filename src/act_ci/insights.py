@@ -79,6 +79,7 @@ def ram_suggestions(db: Database, settings: Settings, repo_row: dict[str, Any]) 
               AND r.status IN ({status_marks})
               AND r.has_overlay = 0 AND r.has_replacement_workflow = 0
               AND COALESCE(r.job_filter, '') = ''
+              AND r.reused_from_run_id IS NULL
               AND rr.measurement_source = ?
               AND rr.peak_ram_bytes IS NOT NULL AND rr.peak_ram_bytes > 0
               AND rr.oom_killed = 0

@@ -53,9 +53,10 @@ def ui_backup_page(request: Request, flash: str | None = Query(default=None)) ->
 class _Cleanup:
     """Deletes the backup's temp folder and frees the gate, once, however the download ends."""
 
-    def __init__(self, work: Path, gate: backup.BackupGate) -> None:
+    def __init__(self, work: Path, gate: backup.BackupGate, lease: int | None = None) -> None:
         self._work = work
         self._gate = gate
+        self._lease = lease
         self._done = threading.Lock()
         self._finished = False
 
@@ -67,7 +68,7 @@ class _Cleanup:
         try:
             shutil.rmtree(self._work, ignore_errors=True)
         finally:
-            self._gate.finish()
+            self._gate.finish(self._lease)
 
 
 async def _send_then_delete(archive: Path, cleanup: _Cleanup) -> AsyncIterator[bytes]:
@@ -103,7 +104,8 @@ async def ui_backup_download(request: Request, csrf_token: str = Form(default=""
     _require_csrf(request, csrf_token)
     settings: Settings = request.app.state.settings
     gate: backup.BackupGate = request.app.state.backup_gate
-    if not gate.try_start():
+    lease = gate.try_start()
+    if lease is None:
         backup.record_backup_event(settings.db_path, ADMIN_ACTOR, "backup.download", "denied:busy")
         return _redirect("A backup is already being made. Try again when it has finished.")
     try:
@@ -111,7 +113,7 @@ async def ui_backup_download(request: Request, csrf_token: str = Form(default=""
             backup.prepare_download, settings.data_dir, env_key=settings.master_key_env
         )
     except (backup.BackupError, OSError, sqlite3.Error) as exc:
-        gate.finish()
+        gate.finish(lease)
         backup.record_backup_event(
             settings.db_path, ADMIN_ACTOR, "backup.download", f"error:{exc.__class__.__name__}"
         )
@@ -120,7 +122,7 @@ async def ui_backup_download(request: Request, csrf_token: str = Form(default=""
     backup.record_backup_event(settings.db_path, ADMIN_ACTOR, "backup.download", "ok")
     return _BackupResponse(
         archive,
-        _Cleanup(work, gate),
+        _Cleanup(work, gate, lease),
         media_type="application/gzip",
         headers={
             "Content-Disposition": f'attachment; filename="{archive.name}"',

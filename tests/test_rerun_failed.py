@@ -266,7 +266,9 @@ def test_fork_pull_request_runs_cant_be_rerun(tmp_path: Path) -> None:
     page = TestClient(app).get(f"/runs/{fork_run['id']}")
     assert "/rerun-failed" not in page.text
 
-    # A run asked for by hand that checked out a known fork commit isn't rerun either.
+    # A run asked for by hand that checked out a known fork commit can be rerun: that commit
+    # was a branch head when it ran (a fast-forward merged pull request), and the runner checks
+    # again when the rerun checks it out (test_agy_review_fixes.py).
     by_hand = _finished_run(app, commit=FORK_SHA)
     repo = app.state.db.get_repo_by_name("app")
     github_store.add_pr_commit(
@@ -274,8 +276,8 @@ def test_fork_pull_request_runs_cant_be_rerun(tmp_path: Path) -> None:
         base_ref="main", head_repo="stranger/app", is_fork=True, state="awaiting_approval",
         source="poll",
     )
-    with pytest.raises(ValidationApiError, match="fork pull request"):
-        svc.rerun_failed_jobs(ADMIN_PRINCIPAL, by_hand)
+    rerun = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, by_hand).runs[0]
+    assert app.state.db.get_run(rerun.id)["requested_ref"] == FORK_SHA
     assert app.state.db.list_reruns_of(fork_run["id"]) == []
 
 

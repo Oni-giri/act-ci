@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import IO, Any, Iterator
+from typing import IO, Any, Callable, Iterator
 
 from cryptography.fernet import InvalidToken
 
@@ -51,6 +51,7 @@ MAX_MANIFEST_BYTES = 64 * 1024
 # tar keeps long names and extended headers in entries of their own, which tarfile reads into
 # memory whole. Ours are tiny; a large one is a file made to use up memory.
 MAX_TAR_HEADER_BYTES = 64 * 1024
+MAX_TAR_HEADERS = 8  # long-name and pax header entries in one archive (a backup has two files)
 MAC_FIELD = "manifest_hmac_sha256"
 CHUNK_BYTES = 1024 * 1024
 # Keep this much disk free on top of what a backup or restore needs.
@@ -438,29 +439,39 @@ def prepare_download(data_dir: Path, *, env_key: str | None) -> tuple[Path, Path
 
 
 class BackupGate:
-    """Lets only one admin-page backup exist at a time, so they can't fill the disk."""
+    """Lets only one admin-page backup exist at a time, so they can't fill the disk.
+
+    A download that never finished stops counting after ``stale_seconds``. Each start gets
+    its own lease, so when that old download ends at last, it doesn't free a newer one's."""
 
     def __init__(self, stale_seconds: float = STALE_DOWNLOAD_SECONDS) -> None:
         self._lock = threading.Lock()
         self._started: float | None = None
+        self._lease = 0
         self._stale_seconds = stale_seconds
 
-    def try_start(self) -> bool:
+    def _held(self, now: float) -> bool:
+        return self._started is not None and now - self._started < self._stale_seconds
+
+    def try_start(self) -> int | None:
+        """A lease (a number above 0) to pass to ``finish``, or None if a backup is running."""
         with self._lock:
             now = time.monotonic()
-            if self._started is not None and now - self._started < self._stale_seconds:
-                return False
+            if self._held(now):
+                return None
             self._started = now
-            return True
+            self._lease += 1
+            return self._lease
 
-    def finish(self) -> None:
+    def finish(self, lease: int | None = None) -> None:
         with self._lock:
-            self._started = None
+            if lease is None or lease == self._lease:
+                self._started = None
 
     @property
     def busy(self) -> bool:
         with self._lock:
-            return self._started is not None
+            return self._held(time.monotonic())
 
 
 # ---- Restoring a backup ----
@@ -468,7 +479,8 @@ class BackupGate:
 
 class _LimitedTarInfo(tarfile.TarInfo):
     """Refuses long-name and extended (pax) header entries larger than MAX_TAR_HEADER_BYTES
-    before tarfile reads them into memory."""
+    before tarfile reads them into memory, global pax headers (backups never have them, and
+    tarfile keeps them all), and more than MAX_TAR_HEADERS such entries in one archive."""
 
     def _proc_member(self, tarfile_obj: Any) -> Any:
         special = (
@@ -481,11 +493,24 @@ class _LimitedTarInfo(tarfile.TarInfo):
         )
         if self.type in special and self.size > MAX_TAR_HEADER_BYTES:
             raise BackupError("The backup has an unexpected entry (an oversized tar header).")
+        if self.type == tarfile.XGLTYPE:
+            raise BackupError("The backup has an unexpected entry (a global tar header).")
+        if self.type in special:
+            seen = getattr(tarfile_obj, "_act_ci_headers", 0) + 1
+            tarfile_obj._act_ci_headers = seen
+            if seen > MAX_TAR_HEADERS:
+                raise BackupError("The backup has an unexpected entry (too many tar headers).")
         return super()._proc_member(tarfile_obj)
 
 
-def _read_archive(archive: Path, work: Path) -> tuple[dict[str, Any], Path, str]:
-    """Check the archive's entries and copy the database out. Returns (manifest, db, sha256)."""
+def _read_archive(
+    archive: Path, work: Path, check_manifest: Callable[[dict[str, Any]], None]
+) -> tuple[dict[str, Any], Path, str]:
+    """Check the archive's entries and copy the database out. Returns (manifest, db, sha256).
+
+    The manifest comes first in a backup. ``check_manifest`` checks it (its signature) before
+    anything else is read, and the database must then have the size the manifest gives, so
+    nothing an attacker wrote is copied to the disk."""
     manifest: dict[str, Any] | None = None
     db_file: Path | None = None
     digest = hashlib.sha256()
@@ -515,9 +540,19 @@ def _read_archive(archive: Path, work: Path) -> tuple[dict[str, Any], Path, str]
                         raise BackupError("The backup's manifest is not valid JSON.") from None
                     if not isinstance(manifest, dict):
                         raise BackupError("The backup's manifest is not valid.")
+                    check_manifest(manifest)
                 else:
                     if db_file is not None:
                         raise BackupError("The backup has two databases.")
+                    if manifest is None:
+                        raise BackupError(
+                            f"{archive} has no manifest before its database, so it isn't an "
+                            "Act-CI backup made by `act_ci backup` or the admin page."
+                        )
+                    if member.size != manifest.get("database_bytes"):
+                        raise BackupError(
+                            "The backup file is damaged: the database doesn't match its checksum."
+                        )
                     _ensure_free_space(work, member.size)
                     db_file = work / DB_NAME
                     fd = os.open(str(db_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -742,6 +777,18 @@ def _drop_missing_artifacts(db_file: Path, data_dir: Path) -> int:
     return dropped
 
 
+def _before_restore_path(data_dir: Path) -> Path:
+    """Where the old database goes: ``act_ci.db.before-restore-<time>``, never over an
+    earlier one (two restores in the same second)."""
+    base = f"{DB_NAME}.before-restore-{_utc_now().strftime('%Y%m%dT%H%M%SZ')}"
+    path = data_dir / base
+    n = 1
+    while any(Path(f"{path}{suffix}").exists() for suffix in ("", "-wal", "-shm")):
+        n += 1
+        path = data_dir / f"{base}-{n}"
+    return path
+
+
 def restore_backup(archive: Path, data_dir: Path, *, env_key: str | None) -> dict[str, Any]:
     """Replace the database in ``data_dir`` with the one in ``archive``.
 
@@ -759,10 +806,13 @@ def restore_backup(archive: Path, data_dir: Path, *, env_key: str | None) -> dic
             )
         work = _make_work_dir(data_dir, RESTORE_TEMP_PREFIX)
         try:
-            manifest, db_file, sha256 = _read_archive(archive, work)
             key_location = master_key_location(data_dir, env_key)
-            _check_format(manifest)
-            _check_signature(manifest, box, key_location)
+
+            def check_signed(manifest: dict[str, Any]) -> None:
+                _check_format(manifest)
+                _check_signature(manifest, box, key_location)
+
+            manifest, db_file, sha256 = _read_archive(archive, work, check_signed)
             _check_manifest(manifest, db_file, sha256)
             versions = _check_integrity(db_file)
             _check_schema(versions, manifest)
@@ -776,14 +826,16 @@ def restore_backup(archive: Path, data_dir: Path, *, env_key: str | None) -> dic
 
             target = data_dir / DB_NAME
             previous: Path | None = None
+            kept_aside = _before_restore_path(data_dir)
             if target.exists():
-                stamp = _utc_now().strftime("%Y%m%dT%H%M%SZ")
-                previous = data_dir / f"{DB_NAME}.before-restore-{stamp}"
+                previous = kept_aside
                 os.replace(target, previous)
-                for suffix in ("-wal", "-shm"):
-                    side = Path(f"{target}{suffix}")
-                    if side.exists():
-                        os.replace(side, Path(f"{previous}{suffix}"))
+            # Also when the database file itself is gone: SQLite would apply an old write-ahead
+            # log left next to it to the restored database.
+            for suffix in ("-wal", "-shm"):
+                side = Path(f"{target}{suffix}")
+                if side.exists():
+                    os.replace(side, Path(f"{kept_aside}{suffix}"))
             os.replace(db_file, target)
             os.chmod(target, 0o600)
         finally:

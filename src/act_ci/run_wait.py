@@ -134,6 +134,12 @@ class RunWaiters:
             return self.default_seconds, False
         if isinstance(requested, bool) or not isinstance(requested, (int, float)):
             raise ValidationApiError("timeout_seconds must be a number")
+        if isinstance(requested, int):
+            # JSON integers can be too large for a float: compare them as integers.
+            if requested < 0:
+                raise ValidationApiError("timeout_seconds must be 0 or more")
+            if requested > self.max_seconds:
+                return self.max_seconds, True
         value = float(requested)
         if not math.isfinite(value) or value < 0:
             raise ValidationApiError("timeout_seconds must be 0 or more")

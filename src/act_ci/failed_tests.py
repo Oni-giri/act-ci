@@ -586,6 +586,8 @@ def _summarize_report(file_name: str, data: bytes, out: _Collector) -> TestSumma
 # ---------------------------------------------------------------------------
 
 _JUNIT_START_RE = re.compile(r"<(testsuites|testsuite)[\s>/]")
+# A whole start or end tag: ``[^<>]*`` stops at the next tag, so scanning stays linear.
+_JUNIT_TAG_RE = re.compile(r"<(/?)(testsuites|testsuite)(?=[\s>/])([^<>]*)>")
 _PLAYWRIGHT_START_RE = re.compile(r'(?m)^[ \t]*\{[ \t]*\r?\n[ \t]*"config"[ \t]*:')
 
 
@@ -597,15 +599,29 @@ def _embedded_junit(text: str, out: _Collector) -> bool:
         if not match:
             break
         start = match.start()
-        closing = f"</{match.group(1)}>"
-        end = text.find(closing, start)
-        end = len(text) if end < 0 else end + len(closing)
-        end = min(end, start + MAX_REPORT_BYTES)
+        end = _junit_end(text, start, match.group(1))
         out.budget.check()
         if _parse_junit(text[start:end], out):
             found = True
         pos = max(end, match.end())
     return found
+
+
+def _junit_end(text: str, start: int, name: str) -> int:
+    """Where the element starting at ``start`` ends, counting nested elements of the same
+    name (a ``<testsuite>`` may hold more ``<testsuite>`` elements). At most MAX_REPORT_BYTES."""
+    limit = min(len(text), start + MAX_REPORT_BYTES)
+    depth = 0
+    for tag in _JUNIT_TAG_RE.finditer(text, start, limit):
+        if tag.group(2) != name:
+            continue
+        if tag.group(1):
+            depth -= 1
+        elif not tag.group(3).endswith("/"):
+            depth += 1
+        if depth <= 0:
+            return tag.end()
+    return limit
 
 
 def _embedded_playwright(text: str, out: _Collector) -> bool:

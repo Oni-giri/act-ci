@@ -269,6 +269,21 @@ def test_clamp_defaults_and_rejects_bad_values() -> None:
     assert RunWaiters(max_seconds=0).clamp(None) == (0.0, False)
 
 
+def test_huge_integer_timeouts_are_clamped_not_a_server_error(tmp_path: Path) -> None:
+    # JSON integers have no size limit, and float() can't hold 10**400 (agy F-16).
+    waiters = RunWaiters()
+    assert waiters.clamp(10**400) == (300.0, True)
+    with pytest.raises(ApiError) as exc:
+        waiters.clamp(-(10**400))
+    assert exc.value.status_code == 422
+    app, t = _app(tmp_path, run_wait_max_seconds=1)
+    run_id = _queue_run(app)
+    with TestClient(app) as client:
+        data = _mcp(client, t["op"], {"run_id": run_id, "timeout_seconds": 10**400})
+        result = data["result"]["structuredContent"]
+        assert result["timeout_seconds"] == 1 and result["timeout_clamped"] is True
+
+
 def test_bad_arguments_are_refused(tmp_path: Path) -> None:
     app, t = _app(tmp_path)
     run_id = _queue_run(app)
