@@ -1,0 +1,565 @@
+"""Live log updates send only new text, and stay masked (ACT-43).
+
+A "browser" here does what the run page's script does: it keeps each step's text and cursor,
+appends new text or replaces it on ``reset``, and sends the cursor back unchanged. After every
+update its text must equal a full masked read of the same stored log (``get_run_logs``).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import random
+import re
+import sqlite3
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from act_ci import live_logs
+from act_ci.db import LOG_CLEARED_PREFIX, MAX_STEP_LOG_CHARS, STEP_LOG_TRUNCATION_MARKER
+from act_ci.log_cursors import LogCursorSigner, cut_piece
+from act_ci.security import SecretMasker
+from act_ci.ui_routes import ADMIN_PRINCIPAL
+
+SECRET = "supersecretvalue"
+
+
+def _add_run(
+    app: FastAPI, *, secrets: dict[str, str] | None = None, status: str = "running"
+) -> str:
+    svc = app.state.service
+    if svc.db.get_repo_by_name("app") is None:
+        svc.create_repo_admin(
+            name="app", git_url="https://github.com/example/app.git",
+            secrets_dict=secrets or {"ONE": SECRET},
+        )
+    repo = svc.db.get_repo_by_name("app")
+    run_id = svc.db.create_run(
+        repo_id=repo["id"], repo_name="app", requested_ref="main", workflow_path=None,
+        event_name=None, is_private=False, has_overlay=False, has_replacement_workflow=False,
+        encrypted_payload="", callback_url=None, triggered_by="admin-ui",
+    )["id"]
+    _set_status(app, run_id, status)
+    return run_id
+
+
+def _set_status(app: FastAPI, run_id: str, status: str) -> None:
+    with app.state.service.db.connection(write=True) as conn:
+        conn.execute(
+            "UPDATE runs SET status = ?, finished_at = ? WHERE id = ?",
+            (status, None if status in ("queued", "running") else "2020-01-01T00:00:00Z", run_id),
+        )
+
+
+def _write(
+    app: FastAPI, run_id: str, text: str, *, step: str = "s1", job: str = "build",
+    status: str | None = None,
+) -> None:
+    app.state.service.db.upsert_step_log(
+        run_id, job_id=job, job_name="Build", step_id=step, step_name=f"Step {step}",
+        status=status, append_text=text,
+    )
+
+
+def _full_read(app: FastAPI, run_id: str, step: str = "s1", job: str = "build") -> str:
+    logs = app.state.service.get_run_logs(ADMIN_PRINCIPAL, run_id)
+    for j in logs.jobs:
+        for s in j.steps:
+            if (s.job_id, s.step_id) == (job, step):
+                return s.log
+    raise AssertionError("no such step")
+
+
+def _logs(client: TestClient, run_id: str, steps: list[dict[str, Any]]) -> Any:
+    return client.get(f"/admin/api/runs/{run_id}/logs", params={"steps": json.dumps(steps)})
+
+
+class Browser:
+    """The run page's script, without the page."""
+
+    def __init__(self, client: TestClient, run_id: str) -> None:
+        self.client = client
+        self.run_id = run_id
+        self.text: dict[tuple[str, str], str] = {}
+        self.cursor: dict[tuple[str, str], str | None] = {}
+        self.complete: dict[tuple[str, str], bool] = {}
+        self.bodies: list[str] = []
+
+    def poll(self, *steps: tuple[str, str]) -> list[dict[str, Any]]:
+        steps = steps or (("build", "s1"),)
+        resp = _logs(
+            self.client,
+            self.run_id,
+            [{"job_id": j, "step_id": s, "cursor": self.cursor.get((j, s))} for j, s in steps],
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["cache-control"] == "no-store"
+        self.bodies.append(resp.text)
+        updates = resp.json()["steps"]
+        for update in updates:
+            key = (update["job_id"], update["step_id"])
+            if update["deferred"] or not update["found"]:
+                continue
+            if update["reset"]:
+                self.text[key] = update["text"]
+            else:
+                self.text[key] = self.text.get(key, "") + update["text"]
+            self.cursor[key] = update["cursor"]
+            self.complete[key] = update["complete"]
+        return updates
+
+    def poll_until_complete(self, *steps: tuple[str, str], limit: int = 100) -> int:
+        steps = steps or (("build", "s1"),)
+        for count in range(1, limit + 1):
+            self.poll(*steps)
+            if all(self.complete.get(key) for key in steps):
+                return count
+        raise AssertionError("never complete")
+
+    def shows(self, step: str = "s1", job: str = "build") -> str:
+        return self.text.get((job, step), "")
+
+
+def _check_split(client: TestClient, secrets: dict[str, str], output: str, hidden: list[str]) -> None:
+    """Write ``output`` in two updates split at every position, polling after each."""
+    for cut in range(len(output) + 1):
+        run_id = _add_run(client.app, secrets=secrets)
+        browser = Browser(client, run_id)
+        for piece in (output[:cut], output[cut:]):
+            _write(client.app, run_id, piece)
+            browser.poll()
+            assert browser.complete[("build", "s1")]
+            assert browser.shows() == _full_read(client.app, run_id), cut
+        final = browser.shows()
+        for value in hidden:
+            assert value not in final, (cut, value)
+        # The final response never holds a secret either.
+        for value in hidden:
+            assert value not in browser.bodies[-1], (cut, value)
+
+
+# ---- Masking ----
+
+
+def test_a_secret_split_at_every_position_stays_masked(client: TestClient) -> None:
+    _check_split(client, {"ONE": SECRET}, f"token={SECRET} done\nnext line\n", [SECRET])
+
+
+def test_a_secret_split_at_every_position_from_the_pages_cursor(client: TestClient) -> None:
+    output = f"before\ntoken={SECRET} done\n"
+    for cut in range(len(output) + 1):
+        run_id = _add_run(client.app)
+        _write(client.app, run_id, output[:cut])
+        page = client.get(f"/runs/{run_id}").text
+        cursor = re.search(r'data-cursor="([^"]+)"', page).group(1)
+        browser = Browser(client, run_id)
+        browser.text[("build", "s1")] = _full_read(client.app, run_id)
+        browser.cursor[("build", "s1")] = cursor
+        _write(client.app, run_id, output[cut:])
+        browser.poll()
+        assert browser.shows() == _full_read(client.app, run_id) == "before\ntoken=*** done\n"
+
+
+def test_multi_line_secrets(client: TestClient) -> None:
+    multi = "first-secret-line\nsecond-secret-line"
+    _check_split(
+        client, {"KEY": multi}, f"key:\n{multi}\nend\n",
+        ["first-secret-line", "second-secret-line"],
+    )
+
+
+def test_overlapping_secrets(client: TestClient) -> None:
+    one, two = "abcdefgh12345", "12345xyzzy"
+    # The masker replaces the longest secret first, so "xyzzy" stays, in a full read too.
+    _check_split(client, {"ONE": one, "TWO": two}, f"x={one}xyzzy y={two}\n", [one, two])
+
+
+def test_url_encoded_and_base64_secrets(client: TestClient) -> None:
+    secret = "p@ss w/rd:42!"
+    url = "p%40ss%20w%2Frd%3A42%21"
+    b64 = base64.b64encode(secret.encode()).decode()
+    assert SecretMasker([secret]).mask(f"{url} {b64}") == "*** ***"
+    _check_split(client, {"PW": secret}, f"u={url}\nb={b64}\n", [url, b64])
+
+
+def test_a_secret_added_mid_run_changes_the_masker(client: TestClient) -> None:
+    later = "added-after-start"
+    run_id = _add_run(client.app)
+    browser = Browser(client, run_id)
+    _write(client.app, run_id, f"a={later}\n")
+    browser.poll()
+    # Not a secret yet: a full read shows it too.
+    assert browser.shows() == _full_read(client.app, run_id) == f"a={later}\n"
+    assert browser.complete[("build", "s1")]
+
+    svc = client.app.state.service
+    repo = svc.db.get_repo_by_name("app")
+    svc.update_repo_admin(
+        repo["id"], name="app", git_url=repo["git_url"], credential_type="none",
+        secrets_updates={"LATER": later},
+    )
+    # Nothing new was written, and the cursor is complete: the new masker still re-reads it.
+    updates = browser.poll()
+    assert updates[0]["reset"] is True
+    assert browser.shows() == _full_read(client.app, run_id) == "a=***\n"
+    assert later not in browser.bodies[-1]
+    # And then it's unchanged again.
+    assert browser.poll()[0]["text"] == ""
+
+
+def test_random_writes_always_match_a_full_masked_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = {"A": SECRET, "B": "line-one-secret\nline-two-secret", "C": "sh0rt!"}
+    pool = [SECRET, "line-one-secret", "line-two-secret", "sh0rt!", "é😀𝄞", "plain ", "\n", "x"]
+    rng = random.Random(43)
+    for case in range(12):
+        monkeypatch.setattr(live_logs, "MAX_LOG_RESPONSE_BYTES", rng.choice([3, 7, 50, 10**6]))
+        run_id = _add_run(client.app, secrets=secrets)
+        browser = Browser(client, run_id)
+        text = "".join(rng.choice(pool) for _ in range(40))
+        pos = 0
+        while pos < len(text):
+            step = rng.randint(1, 9)
+            _write(client.app, run_id, text[pos : pos + step])
+            pos += step
+            browser.poll()
+            full = _full_read(client.app, run_id)
+            # Capped: a prefix of the full read, and all of it once complete.
+            assert full.startswith(browser.shows()), case
+            if browser.complete[("build", "s1")]:
+                assert browser.shows() == full
+        browser.poll_until_complete()
+        assert browser.shows() == _full_read(client.app, run_id)
+        for value in (SECRET, "line-one-secret", "line-two-secret", "sh0rt!"):
+            assert value not in browser.shows()
+
+
+# ---- Cursors ----
+
+
+def test_cursors_are_signed_and_bound_to_their_run_and_step(client: TestClient) -> None:
+    run_a = _add_run(client.app)
+    run_b = _add_run(client.app)
+    for run_id in (run_a, run_b):
+        _write(client.app, run_id, "one\n")
+        _write(client.app, run_id, "two\n", step="s2")
+    a = Browser(client, run_a)
+    a.poll(("build", "s1"), ("build", "s2"))
+    good = a.cursor[("build", "s1")]
+    assert _logs(client, run_a, [{"job_id": "build", "step_id": "s1", "cursor": good}]).json()[
+        "steps"
+    ][0] == {
+        "job_id": "build", "step_id": "s1", "found": True, "deferred": False, "text": "",
+        "reset": False, "cursor": good, "complete": True, "log_chars": 4,
+    }
+
+    raw = base64.urlsafe_b64decode(good + "=" * (-len(good) % 4))
+    flipped = bytes([raw[0]]) + bytes([raw[1] ^ 1]) + raw[2:]
+    other_key = LogCursorSigner(b"k" * 32)
+    from act_ci.log_cursors import LogCursor
+
+    forged = other_key.sign(
+        LogCursor(offset=4, prefix_tag=b"\0" * 16, log_chars=4, cleared=False, complete=True,
+                  masker_tag=b"\0" * 16),
+        run_id=run_a, job_id="build", step_id="s1",
+    )
+    bad = {
+        "tampered": base64.urlsafe_b64encode(flipped).rstrip(b"=").decode(),
+        "other key": forged,
+        "other step": a.cursor[("build", "s2")],
+        "empty": "",
+        "garbage": "not a cursor",
+        "too short": good[:-2],
+        "non-ascii": "é" * len(good),
+    }
+    for name, cursor in bad.items():
+        update = _logs(
+            client, run_a, [{"job_id": "build", "step_id": "s1", "cursor": cursor}]
+        ).json()["steps"][0]
+        # Treated as no cursor: the whole text again, from the start.
+        assert (update["reset"], update["text"]) == (True, "one\n"), name
+
+    # Another run's cursor for the same job and step.
+    update = _logs(client, run_b, [{"job_id": "build", "step_id": "s1", "cursor": good}]).json()
+    assert (update["steps"][0]["reset"], update["steps"][0]["text"]) == (True, "one\n")
+
+
+def test_nothing_sent_holds_the_raw_masker_fingerprint(client: TestClient) -> None:
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, f"x={SECRET}\n")
+    svc = client.app.state.service
+    masker = svc.build_masker_for_repo(svc.db.get_repo_by_name("app"))
+    fingerprint = masker.fingerprint()
+    page = client.get(f"/runs/{run_id}").text
+    browser = Browser(client, run_id)
+    browser.poll()
+    details = client.get(f"/admin/api/runs/{run_id}").text
+    cursors = re.findall(r'data-cursor="([^"]+)"', page) + list(browser.cursor.values())
+    assert cursors
+    for sent in (page, details, *browser.bodies):
+        assert fingerprint not in sent and fingerprint.upper() not in sent
+        assert SECRET not in sent
+    raw_fp = bytes.fromhex(fingerprint)
+    for cursor in cursors:
+        decoded = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        for start in range(0, len(raw_fp) - 7):
+            assert raw_fp[start : start + 8] not in decoded
+
+
+def test_a_capped_step_finishes_over_several_polls(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(live_logs, "MAX_LOG_RESPONSE_BYTES", 1000)
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, "".join(f"line {i:04d} {SECRET}\n" for i in range(300)))
+    _set_status(client.app, run_id, "passed")  # log_chars won't change between polls
+    browser = Browser(client, run_id)
+    polls = browser.poll_until_complete()
+    full = _full_read(client.app, run_id)
+    assert polls == -(-len(full.encode()) // 1000)
+    assert browser.shows() == full
+    assert all(len(json.loads(b)["steps"][0]["text"].encode()) <= 1000 for b in browser.bodies)
+    assert sum(json.loads(b)["steps"][0]["reset"] for b in browser.bodies) == 1
+    assert browser.poll()[0]["text"] == ""
+
+
+def test_the_byte_cap_never_splits_a_character() -> None:
+    text = "a😀é𝄞\x00\r\n z"
+    for budget in range(0, 12):
+        pos, pieces = 0, []
+        while pos < len(text):
+            piece = cut_piece(text, pos, budget)
+            assert piece, budget
+            assert len(piece.encode()) <= max(budget, 4)
+            pieces.append(piece)
+            pos += len(piece)
+        assert "".join(pieces) == text
+
+
+@pytest.mark.parametrize("budget", [1, 3, 5, 1000])
+def test_emoji_and_non_bmp_characters(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, budget: int
+) -> None:
+    monkeypatch.setattr(live_logs, "MAX_LOG_RESPONSE_BYTES", budget)
+    run_id = _add_run(client.app)
+    browser = Browser(client, run_id)
+    for piece in ("😀 é ", "𝄞\x00\r\n", f"{SECRET[:3]}", f"{SECRET[3:]}✓ end"):
+        _write(client.app, run_id, piece)
+        browser.poll_until_complete()
+        assert browser.shows() == _full_read(client.app, run_id)
+    assert browser.shows() == "😀 é 𝄞\x00\r\n***✓ end"
+
+
+def _clear_logs(app: FastAPI, marker: str) -> None:
+    app.state.service.db.clear_run_logs_older_than("9999-01-01T00:00:00Z", marker)
+
+
+@pytest.mark.parametrize("same_length", [False, True])
+def test_cleared_logs_start_again(client: TestClient, same_length: bool) -> None:
+    marker = f"{LOG_CLEARED_PREFIX} on 2026-12-09: logs older than 7 days were removed.]\n"
+    old = "x" * len(marker) if same_length else "old output\n"
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, old, status="passed")
+    _set_status(client.app, run_id, "passed")
+    browser = Browser(client, run_id)
+    browser.poll()
+    assert browser.complete[("build", "s1")] and browser.shows() == old
+    assert browser.poll()[0]["text"] == ""  # unchanged
+
+    _clear_logs(client.app, marker)
+    assert _full_read(client.app, run_id) == marker
+    updates = browser.poll()
+    assert (updates[0]["reset"], updates[0]["text"]) == (True, marker)
+    assert browser.shows() == marker
+    assert browser.poll()[0]["text"] == ""  # and unchanged again
+
+
+def test_two_mib_limit_and_late_output(client: TestClient) -> None:
+    run_id = _add_run(client.app)
+    browser = Browser(client, run_id)
+    block = (f"{SECRET} " + "y" * 1000 + "\n") * 1024
+    while len(_full_read(client.app, run_id)) < MAX_STEP_LOG_CHARS:
+        _write(client.app, run_id, block)
+        browser.poll_until_complete()
+        assert browser.shows() == _full_read(client.app, run_id)
+    assert browser.shows().endswith(STEP_LOG_TRUNCATION_MARKER)
+    assert SECRET not in browser.shows()
+
+    # Output after the limit isn't stored: nothing changes.
+    _write(client.app, run_id, "more\n", status="passed")
+    assert browser.poll()[0]["text"] == ""
+
+    # Late output after a step finished (under the limit) still arrives.
+    _write(client.app, run_id, "late line\n", step="s2", status="passed")
+    browser.poll(("build", "s2"))
+    _set_status(client.app, run_id, "passed")
+    _write(client.app, run_id, "later still\n", step="s2")
+    updates = browser.poll(("build", "s2"))
+    assert (updates[0]["reset"], updates[0]["text"]) == (False, "later still\n")
+    assert browser.shows("s2") == "late line\nlater still\n"
+
+
+def test_one_kilobyte_of_new_output_in_a_two_mib_step_is_a_small_update(
+    client: TestClient,
+) -> None:
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, ("z" * 1023 + "\n") * 2047)
+    page = client.get(f"/runs/{run_id}").text
+    browser = Browser(client, run_id)
+    browser.cursor[("build", "s1")] = re.search(r'data-cursor="([^"]+)"', page).group(1)
+    browser.text[("build", "s1")] = _full_read(client.app, run_id)
+    _write(client.app, run_id, "n" * 1023 + "\n")
+    details = client.get(f"/admin/api/runs/{run_id}")
+    browser.poll()
+    assert browser.shows() == _full_read(client.app, run_id)
+    assert len(browser.bodies[-1].encode()) < 10 * 1024
+    assert len(details.content) < 10 * 1024
+
+
+def test_steps_over_the_read_limit_wait_for_the_next_request(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(live_logs, "MAX_LOG_READ_CHARS", 10)
+    run_id = _add_run(client.app)
+    steps = [("build", f"s{i}") for i in range(3)]
+    for _, step in steps:
+        _write(client.app, run_id, f"output of {step}\n", step=step)
+    browser = Browser(client, run_id)
+    first = browser.poll(*steps)
+    assert [u["deferred"] for u in first] == [False, True, True]
+    assert [u["complete"] for u in first] == [True, False, False]
+    browser.poll_until_complete(*steps)
+    for _, step in steps:
+        assert browser.shows(step) == f"output of {step}\n"
+
+
+def test_unknown_steps_runs_and_bad_requests(client: TestClient) -> None:
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, "x\n")
+    update = _logs(client, run_id, [{"job_id": "build", "step_id": "nope", "cursor": None}])
+    assert update.json()["steps"][0]["found"] is False
+    for path in ("", "/report", "/logs?steps=" + json.dumps([{"job_id": "a", "step_id": "b"}])):
+        resp = client.get(f"/admin/api/runs/run_missing{path}")
+        assert resp.status_code == 404, path
+        assert resp.json() == {"detail": "Run 'run_missing' not found", "code": "not_found"}
+    too_many = [{"job_id": "b", "step_id": f"s{i}"} for i in range(21)]
+    bad_params = [
+        "not json", "{}", "[]", json.dumps(too_many), json.dumps([1]),
+        json.dumps([{"job_id": "b"}]), json.dumps([{"job_id": "b", "step_id": ""}]),
+        json.dumps([{"job_id": "b", "step_id": "s", "cursor": 5}]),
+        json.dumps([{"job_id": "b", "step_id": "s"}, {"job_id": "b", "step_id": "s"}]),
+    ]
+    for param in bad_params:
+        resp = client.get(f"/admin/api/runs/{run_id}/logs", params={"steps": param})
+        assert resp.status_code == 422, param
+        assert resp.json()["code"] == "invalid_request"
+        assert resp.headers["cache-control"] == "no-store"
+
+
+# ---- Run details and report ----
+
+
+def _record_sql(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    statements: list[str] = []
+    db = app.state.service.db
+    real = db._connect
+
+    def connect() -> sqlite3.Connection:
+        conn = real()
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(db, "_connect", connect)
+    return statements
+
+
+def test_polling_run_details_reads_no_log_chunks(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, "x" * 100_000, status="passed")
+    _write(client.app, run_id, "y" * 10, step="s2", job="test")
+    statements = _record_sql(client.app, monkeypatch)
+    data = client.get(f"/admin/api/runs/{run_id}").json()
+    assert statements and not [s for s in statements if "run_step_log_chunks" in s]
+    assert data["run"]["id"] == run_id and data["run"]["status"] == "running"
+    assert [(j["job_id"], j["status"]) for j in data["jobs"]] == [
+        ("build", "passed"), ("test", "running"),
+    ]
+    step = data["jobs"][0]["steps"][0]
+    assert step["log_chars"] == 100_000 and step["status"] == "passed"
+    assert "log" not in step and step["step_name"] == "Step s1"
+
+
+def test_an_idle_running_page_reads_no_log_chunks(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, "x" * 100_000)
+    browser = Browser(client, run_id)
+    browser.poll()
+    statements = _record_sql(client.app, monkeypatch)
+    client.get(f"/admin/api/runs/{run_id}")
+    assert browser.poll()[0]["text"] == ""
+    assert statements and not [s for s in statements if "run_step_log_chunks" in s]
+
+
+def test_job_status_comes_from_step_metadata(client: TestClient) -> None:
+    run_id = _add_run(client.app)
+    cases = {"a": ["passed", "running"], "b": ["passed", "failed"], "c": ["skipped", "skipped"],
+             "d": ["cancelled", "passed"], "e": ["passed", "passed"]}
+    for job, statuses in cases.items():
+        for i, status in enumerate(statuses):
+            _write(client.app, run_id, "", job=job, step=f"{job}{i}", status=status)
+    data = client.get(f"/admin/api/runs/{run_id}").json()
+    logs = client.app.state.service.get_run_logs(ADMIN_PRINCIPAL, run_id)
+    assert {j["job_id"]: j["status"] for j in data["jobs"]} == {
+        j.job_id: j.status for j in logs.jobs
+    } == {"a": "running", "b": "failed", "c": "skipped", "d": "cancelled", "e": "passed"}
+
+
+def test_report_has_failures_and_artifacts(client: TestClient) -> None:
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, f"FAILED test_x - {SECRET}\n", status="failed")
+    _set_status(client.app, run_id, "failed")
+    data = client.get(f"/admin/api/runs/{run_id}/report").json()
+    assert data["failures"]["run_id"] == run_id
+    assert data["failures_text"] and SECRET not in json.dumps(data)
+    assert data["artifacts"]["run_id"] == run_id and data["artifacts"]["files"] == []
+    passed = _add_run(client.app)
+    _write(client.app, passed, "ok\n", status="passed")
+    assert client.get(f"/admin/api/runs/{passed}/report").json()["failures"] is None
+
+
+def test_replacement_workflow_is_masked(client: TestClient) -> None:
+    svc = client.app.state.service
+    run_id = _add_run(client.app)
+    payload = svc.secret_box.encrypt_str(
+        json.dumps({"overlay": {"a.txt": SECRET}, "replacement_workflow": f"env: {SECRET}\n"})
+    )
+    with svc.db.connection(write=True) as conn:
+        conn.execute(
+            "UPDATE runs SET encrypted_payload = ?, has_overlay = 1, has_replacement_workflow = 1"
+            " WHERE id = ?",
+            (payload, run_id),
+        )
+    data = client.get(f"/admin/api/runs/{run_id}").json()
+    assert data["replacement_workflow"] == "env: ***\n"
+    assert data["run"]["overlay_files"] == ["a.txt"]
+    assert SECRET not in json.dumps(data)
+
+
+def test_the_page_gives_cursors_only_while_the_run_is_active(client: TestClient) -> None:
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, "hello\n")
+    _write(client.app, run_id, "", step="s2")
+    page = client.get(f"/runs/{run_id}").text
+    assert len(re.findall(r'data-cursor="[A-Za-z0-9_-]+"', page)) == 2
+    assert 'data-log-chars="6"' in page and "data-log-empty" in page
+    assert "/admin/api/runs/" in page and '"/live"' not in page
+    _set_status(client.app, run_id, "passed")
+    assert "data-cursor=" not in client.get(f"/runs/{run_id}").text

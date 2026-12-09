@@ -260,7 +260,8 @@
         </div>
         <div class="om-card-b js-job-steps" style="padding-top:10px;padding-bottom:10px">
           {% for step in job.steps %}
-          <details class="om-step-detail" data-job-id="{{ job.job_id }}" data-step-id="{{ step.step_id }}" data-status="{{ step.status }}" {% if step.status in ('failed', 'running') or loop.last %}open{% endif %}>
+          {% set live = log_cursors.get((job.job_id, step.step_id)) if log_cursors else none %}
+          <details class="om-step-detail" data-job-id="{{ job.job_id }}" data-step-id="{{ step.step_id }}" data-status="{{ step.status }}"{% if live %} data-cursor="{{ live.cursor }}" data-log-chars="{{ live.log_chars }}"{% endif %}{% if not step.log %} data-log-empty{% endif %} {% if step.status in ('failed', 'running') or loop.last %}open{% endif %}>
             <summary class="om-step-summary">
               <span class="js-step-icon" style="display:inline-flex">
               {%- if step.status == 'running' -%}
@@ -559,6 +560,12 @@
     const jobEls = new Map();
     const stepEls = new Map();
     const shownText = new WeakMap();
+    // Per step: the log text shown, and the server's signed cursor for it. The cursor is opaque:
+    // it goes back to the server unchanged, and the server sends only the text after it.
+    const logState = new Map();
+    let shownJobs = [];
+    let rawDirty = false;
+    const MAX_LOG_STEPS = {{ (max_log_steps or 20) | tojson }};
 
     function stepKey(jobId, stepId) {
       return JSON.stringify([String(jobId), String(stepId)]);
@@ -683,8 +690,27 @@
     for (const section of jobsContainer.querySelectorAll("section[data-job-id]")) {
       jobEls.set(section.dataset.jobId, adoptJob(section));
     }
+    function newLogState(jobId, stepId, status) {
+      return {
+        jobId: String(jobId), stepId: String(stepId), text: "", cursor: null, complete: false,
+        logChars: null, status: status, fetchedStatus: null, finalDone: false
+      };
+    }
+
     for (const details of jobsContainer.querySelectorAll("details[data-step-id]")) {
-      stepEls.set(stepKey(details.dataset.jobId, details.dataset.stepId), adoptStep(details));
+      const key = stepKey(details.dataset.jobId, details.dataset.stepId);
+      const s = adoptStep(details);
+      stepEls.set(key, s);
+      const st = newLogState(details.dataset.jobId, details.dataset.stepId, details.dataset.status);
+      // The page shows the whole log as it was read, and its cursor marks that point.
+      st.text = details.hasAttribute("data-log-empty") || !s.log ? "" : s.log.textContent;
+      if (details.dataset.cursor) {
+        st.cursor = details.dataset.cursor;
+        st.complete = true;
+        st.logChars = Number(details.dataset.logChars);
+        st.fetchedStatus = details.dataset.status;
+      }
+      logState.set(key, st);
     }
 
     // A step the user has touched (clicked, opened, closed, selected text in) keeps its
@@ -764,7 +790,12 @@
           if (!s) {
             s = createStep(job, step);
             stepEls.set(key, s);
+            s.log.textContent = "(no output)";
           }
+          if (!logState.has(key)) logState.set(key, newLogState(job.job_id, step.step_id, step.status));
+          const st = logState.get(key);
+          st.status = step.status;
+          st.serverLogChars = step.log_chars;
           placeAfter(j.steps, s.details, prevStep);
           prevStep = s.details;
           setText(s.name, step.step_name);
@@ -778,8 +809,100 @@
           if (s.details.dataset.userSet !== "1" && s.details.open !== wantOpen) {
             s.details.open = wantOpen;
           }
-          setLogText(s.log, step.log || "(no output)");
         }
+      }
+    }
+
+    // Apply one step's update: replace the text when the server says reset, else append it.
+    function applyLog(st, update) {
+      const s = stepEls.get(stepKey(st.jobId, st.stepId));
+      let changed = false;
+      if (!update.found) {
+        st.complete = true;
+        st.logChars = st.serverLogChars;
+        return false;
+      }
+      if (update.reset) {
+        changed = st.text !== update.text;
+        st.text = update.text;
+        if (s && s.log && changed) s.log.textContent = update.text || "(no output)";
+      } else if (update.text) {
+        changed = true;
+        if (s && s.log) {
+          if (st.text === "") s.log.textContent = update.text;
+          else s.log.appendChild(document.createTextNode(update.text));
+        }
+        st.text += update.text;
+      }
+      st.cursor = update.cursor;
+      st.complete = update.complete;
+      if (update.log_chars != null) st.logChars = update.log_chars;
+      if (changed) rawDirty = true;
+      return changed;
+    }
+
+    function updateRawLog() {
+      const chunks = [];
+      for (const job of shownJobs) {
+        for (const step of job.steps) {
+          const st = logState.get(stepKey(job.job_id, step.step_id));
+          if (st && st.text) {
+            chunks.push("=== [" + job.job_name + " / " + step.step_name + "] ===\n" + st.text);
+          }
+        }
+      }
+      setLogText(rawLogPre, chunks.join("\n") || "(no output)");
+    }
+
+    // Steps whose log may have changed: new or not fully loaded, running, just finished, or
+    // with a different stored length. When the run ends, every step once more (late output).
+    function stepsToLoad(runEnded) {
+      const out = [];
+      for (const st of logState.values()) {
+        if (st.serverLogChars === undefined) continue;  // not in the latest run details
+        if (
+          !st.complete ||
+          st.status === "running" ||
+          st.status !== st.fetchedStatus ||
+          st.serverLogChars !== st.logChars ||
+          (runEnded && !st.finalDone)
+        ) {
+          out.push(st);
+        }
+      }
+      return out;
+    }
+
+    // One request at a time, at most MAX_LOG_STEPS steps each. A step the server cut short
+    // (too much new text for one response) is asked for again straight away.
+    async function loadLogs(states, runEnded) {
+      let pending = states;
+      for (let round = 0; pending.length > 0 && round < 20; round++) {
+        const batch = pending.slice(0, MAX_LOG_STEPS);
+        const sent = new Map();
+        const query = batch.map(function (st) {
+          sent.set(stepKey(st.jobId, st.stepId), { cursor: st.cursor, status: st.status });
+          return { job_id: st.jobId, step_id: st.stepId, cursor: st.cursor };
+        });
+        const data = await getJson(
+          "/admin/api/runs/" + encodeURIComponent(runId) + "/logs?steps=" +
+          encodeURIComponent(JSON.stringify(query))
+        );
+        const again = [];
+        for (const update of data.steps || []) {
+          const key = stepKey(update.job_id, update.step_id);
+          const st = logState.get(key);
+          const asked = sent.get(key);
+          // Ignore an answer to a cursor this step no longer has.
+          if (!st || !asked || st.cursor !== asked.cursor) continue;
+          applyLog(st, update);
+          if (!update.deferred) {
+            st.fetchedStatus = asked.status;
+            if (runEnded) st.finalDone = true;
+          }
+          if (!st.complete) again.push(st);
+        }
+        pending = again.concat(pending.slice(MAX_LOG_STEPS));
       }
     }
 
@@ -913,21 +1036,17 @@
       }
 
       let passed = 0, failed = 0, total = 0;
-      const rawChunks = [];
       for (const job of jobs) {
         for (const step of job.steps) {
           total += 1;
           if (step.status === "passed") passed += 1;
           if (step.status === "failed") failed += 1;
-          if (step.log) {
-            rawChunks.push("=== [" + job.job_name + " / " + step.step_name + "] ===\n" + step.log);
-          }
         }
       }
 
       if (jobs.length > 0) {
+        shownJobs = jobs;
         updateJobs(jobs);
-        setLogText(rawLogPre, rawChunks.join("\n") || "(no output)");
       }
 
       if (total > 0) {
@@ -949,36 +1068,85 @@
         if (jobFailed) {
           // Show the "Rerun failed jobs" button.
           window.location.reload();
-          return true;
+          return "reload";
         }
         if (r.reused) {
           // Show the reused result's link and Run again button.
           window.location.reload();
-          return true;
+          return "reload";
         }
-        document.getElementById("cancel-bar-wrap").style.display = "none";
-        const cl = document.getElementById("cleanup-lifecycle-step");
-        if (cl) {
-          cl.classList.remove("om-step-todo");
-          cl.innerHTML = '<span class="om-st om-st-ok" aria-hidden="true"></span><span>Deleted workspace and destroyed all job containers</span>' +
-            (r.finished_at ? '<span class="om-step-t">' + escapeHtml(r.finished_at) + '</span>' : '');
-        }
-        return true;
+        return "ended";
       }
-      return false;
+      return "active";
     }
 
+    function showEnded(r) {
+      document.getElementById("cancel-bar-wrap").style.display = "none";
+      const cl = document.getElementById("cleanup-lifecycle-step");
+      if (cl) {
+        cl.classList.remove("om-step-todo");
+        cl.innerHTML = '<span class="om-st om-st-ok" aria-hidden="true"></span><span>Deleted workspace and destroyed all job containers</span>' +
+          (r.finished_at ? '<span class="om-step-t">' + escapeHtml(r.finished_at) + '</span>' : '');
+      }
+    }
+
+    let stopped = false;
+    let failedPolls = 0;
+
+    // The login ran out (Act-CI's, or a proxy's such as Umbrel's): load the page again so it
+    // can show the login. At most once a minute, so a page that can't load never loops.
+    function reloadForLogin() {
+      stopped = true;
+      let last = 0;
+      try { last = Number(sessionStorage.getItem("act-ci-login-reload") || 0); } catch (e) { /* no storage */ }
+      if (Date.now() - last < 60000) return;
+      try { sessionStorage.setItem("act-ci-login-reload", String(Date.now())); } catch (e) { /* no storage */ }
+      window.location.reload();
+    }
+
+    async function getJson(url) {
+      const resp = await fetch(url, {
+        credentials: "same-origin",
+        redirect: "manual",
+        headers: { Accept: "application/json" }
+      });
+      if (resp.type === "opaqueredirect" || resp.status === 401) {
+        reloadForLogin();
+        throw new Error("Signed out");
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.json();
+    }
+
+    // Run details first (they read no logs), then only the logs that may have changed.
     async function poll() {
+      if (stopped) return;
+      let delay = 1500;
       try {
-        const resp = await fetch("/runs/" + encodeURIComponent(runId) + "/live", { credentials: "same-origin" });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (renderLive(data)) return;
+        const data = await getJson("/admin/api/runs/" + encodeURIComponent(runId));
+        const state = renderLive(data);
+        if (state === "reload") return;
+        const ended = state === "ended";
+        try {
+          await loadLogs(stepsToLoad(ended), ended);
+        } finally {
+          if (rawDirty) {
+            rawDirty = false;
+            updateRawLog();
+          }
+        }
+        failedPolls = 0;
+        if (ended && stepsToLoad(true).length === 0) {
+          showEnded(data.run);
+          return;
         }
       } catch (e) {
-        // Retry next interval
+        if (stopped) return;
+        // Retry, waiting longer after each failure (up to 30 s).
+        failedPolls += 1;
+        delay = Math.min(30000, 1500 * Math.pow(2, failedPolls));
       }
-      setTimeout(poll, 1500);
+      setTimeout(poll, delay);
     }
 
     setTimeout(poll, 1500);

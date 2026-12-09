@@ -10,6 +10,7 @@ import math
 import posixpath
 import re
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import IO, Any, Callable
 from urllib.parse import urlparse
@@ -84,6 +85,32 @@ REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
 SECRET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 GROUP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+
+
+def job_status(step_statuses: list[str]) -> str:
+    """A job's status from its steps' statuses (in the run page, logs, API and MCP)."""
+    if "running" in step_statuses:
+        return "running"
+    if "failed" in step_statuses:
+        return "failed"
+    if "cancelled" in step_statuses:
+        return "cancelled"
+    if step_statuses and all(st == "skipped" for st in step_statuses):
+        return "skipped"
+    return "passed"
+
+
+@dataclass(frozen=True)
+class RunLogsRead:
+    """A run's logs as ``get_run_logs`` returns them, with what they were built from.
+
+    ``stored_steps`` holds the unmasked log text: keep it on the server.
+    """
+
+    logs: RunLogsResponse
+    run: dict[str, Any]
+    stored_steps: list[dict[str, Any]]
+    masker: SecretMasker
 
 
 def default_branch_group(branch: str) -> str:
@@ -1880,6 +1907,10 @@ class CiService:
         ]
 
     def get_run_logs(self, principal: Principal, run_id: str) -> RunLogsResponse:
+        return self.read_run_logs(principal, run_id).logs
+
+    def read_run_logs(self, principal: Principal, run_id: str) -> RunLogsRead:
+        """``get_run_logs``, plus the stored steps and masker it used (for live log cursors)."""
         self._require_role(
             principal,
             ("admin", "operator", "viewer"),
@@ -1941,17 +1972,7 @@ class CiService:
                 raw_chunks.append(f"=== [{jname} / {step_view.step_name}] ===\n{masked_log}")
 
         for grp in jobs_order:
-            statuses = [st.status for st in grp.steps]
-            if "running" in statuses:
-                grp.status = "running"
-            elif "failed" in statuses:
-                grp.status = "failed"
-            elif "cancelled" in statuses:
-                grp.status = "cancelled"
-            elif all(st == "skipped" for st in statuses) and statuses:
-                grp.status = "skipped"
-            else:
-                grp.status = "passed"
+            grp.status = job_status([st.status for st in grp.steps])
 
         self._audit(
             principal,
@@ -1960,7 +1981,7 @@ class CiService:
             repo_name=row["repo_name"],
             run_id=row["id"],
         )
-        return RunLogsResponse(
+        logs = RunLogsResponse(
             run_id=row["id"],
             repo=row["repo_name"],
             status=row["status"],
@@ -1969,6 +1990,7 @@ class CiService:
             raw_log="\n".join(raw_chunks),
             partial=bool(row.get("job_filter")),
         )
+        return RunLogsRead(logs=logs, run=row, stored_steps=steps, masker=masker)
 
     async def wait_for_run(
         self,

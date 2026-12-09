@@ -7,21 +7,20 @@ import math
 import sqlite3
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from act_ci import github_store, insights, rerun_failed, schedules
-from act_ci.admin_access import (
-    REFUSED_MESSAGE,
-    AdminAccess,
-    is_this_computer,
-    parse_ip,
-    peer_address,
-)
+from act_ci import github_store, insights, live_logs, rerun_failed, schedules
+from act_ci.admin_auth import AdminLoginRedirect  # noqa: F401 (app.py imports it from here)
+from act_ci.admin_auth import client_ip_for_login as _client_ip_for_login
+from act_ci.admin_auth import is_https_request as _is_https_request
+from act_ci.admin_auth import require_admin_ui as _require_admin_ui
+from act_ci.admin_auth import require_csrf as _require_csrf
+from act_ci.admin_auth import safe_next_path as _safe_next_path
 from act_ci.artifacts import download_response
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci.db import VALID_RUN_STATUSES
@@ -29,12 +28,10 @@ from act_ci.failed_tests import failures_text
 from act_ci.log_reads import encode_pieces, json_response, text_pieces
 from act_ci.models import (
     ApiError,
-    ForbiddenError,
     NotFoundError,
     Principal,
     SetResourceLimitsRequest,
     TriggerRunRequest,
-    UnauthorizedError,
     ValidationApiError,
 )
 from act_ci.security import (
@@ -59,111 +56,6 @@ PROJECT_PALETTE = (
 )
 
 
-class AdminLoginRedirect(Exception):
-    """Raised when an unauthenticated browser hits a standalone Admin UI page."""
-
-    def __init__(self, location: str) -> None:
-        super().__init__(location)
-        self.location = location
-
-
-def _safe_next_path(raw_next: str | None) -> str:
-    if not raw_next:
-        return "/runs"
-    cleaned = raw_next.strip()
-    if (
-        not cleaned.startswith("/")
-        or cleaned.startswith("//")
-        or cleaned.startswith("/\\")
-        or "://" in cleaned
-        or any(ch in cleaned for ch in ("\r", "\n", "\x00"))
-    ):
-        return "/runs"
-    if cleaned.startswith("/login") or cleaned.startswith("/logout"):
-        return "/runs"
-    return cleaned
-
-
-def _is_https_request(request: Request) -> bool:
-    return (
-        request.url.scheme == "https"
-        or request.headers.get("x-forwarded-proto", "")
-        .split(",", 1)[0]
-        .strip()
-        .lower()
-        == "https"
-    )
-
-
-def _client_ip_for_login(request: Request) -> str:
-    """The address to limit failed logins by.
-
-    Only a proxy on this computer, or a login proxy, can say who the client is. Use the last
-    address, because that's the one the proxy added: the client can make up any before it.
-    """
-    peer = peer_address(request)
-    if peer is None:
-        return "unknown"
-    access: AdminAccess = request.app.state.admin_access
-    if is_this_computer(peer) or access.is_login_proxy(peer):
-        forwarded = ",".join(request.headers.getlist("x-forwarded-for"))
-        client = parse_ip(forwarded.rpartition(",")[2].strip())
-        if client is not None:
-            return str(client)
-    return str(peer)
-
-
-def _require_admin_ui(request: Request) -> None:
-    """Reject bearer tokens on all UI routes, and enforce optional standalone admin login."""
-    auth = request.headers.get("authorization")
-    if auth:
-        # Also record attempted bearer access against admin UI in audit log if token is parseable
-        svc: CiService = request.app.state.service
-        try:
-            p = svc.authenticate_bearer(
-                auth,
-                source="api",
-                attempted_action=f"admin.rejected:{request.method}:{request.url.path}",
-            )
-            svc.db.append_audit(
-                source="api",
-                token_id=p.token_id,
-                token_name=p.token_name,
-                role=p.role,
-                action=f"admin.rejected:{request.method}:{request.url.path}",
-                result="denied:admin_route_forbids_bearer",
-            )
-        except ApiError:
-            pass
-        raise ForbiddenError("Bearer tokens cannot access admin UI routes")
-
-    admin_session: AdminSessionSigner | None = getattr(
-        request.app.state, "admin_session", None
-    )
-    path = request.url.path
-    if path == "/healthz" or path.startswith("/ui-assets/"):
-        return
-    if admin_session is None:
-        access: AdminAccess = request.app.state.admin_access
-        if not access.allowed_without_password(request):
-            raise ForbiddenError(REFUSED_MESSAGE)
-        return
-    if path in ("/login", "/logout"):
-        return
-
-    cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
-    if admin_session.verify(cookie_val):
-        return
-
-    if request.method in ("GET", "HEAD") and not path.endswith("/live"):
-        from urllib.parse import quote
-
-        target = path + (f"?{request.url.query}" if request.url.query else "")
-        safe_target = _safe_next_path(target)
-        raise AdminLoginRedirect(f"/login?next={quote(safe_target, safe='')}")
-    raise UnauthorizedError("Admin login required")
-
-
 ui_router = APIRouter(tags=["ui"], dependencies=[Depends(_require_admin_ui)])
 
 ADMIN_PRINCIPAL = Principal(
@@ -172,65 +64,6 @@ ADMIN_PRINCIPAL = Principal(
     token_name="admin-ui",
     source="admin",
 )
-
-
-def _effective_request_host(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-host")
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip().lower()
-    host = request.headers.get("host")
-    if host:
-        return host.strip().lower()
-    return request.url.netloc.lower()
-
-
-def _verify_same_origin_headers(request: Request) -> None:
-    """Enforce same-origin headers on state-changing UI requests.
-
-    Safari (even with no extensions) can send ``Origin: null`` on legitimate
-    same-origin form POSTs (e.g. Private Browsing, tracking protection, or
-    post-redirect) while still sending ``Sec-Fetch-Site: same-origin`` and/or a
-    same-host ``Referer``. Allow ``Origin: null`` only when one of those
-    same-origin signals matches; always reject cross-site Fetch Metadata and
-    always enforce the HttpOnly CSRF cookie + HMAC token in ``_require_csrf``.
-    """
-    expected_host = _effective_request_host(request)
-    if not expected_host:
-        return
-
-    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
-    if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
-        raise ForbiddenError(
-            f"Cross-origin request rejected (Sec-Fetch-Site: {sec_fetch_site})"
-        )
-
-    referer = request.headers.get("referer")
-    referer_host_matches = False
-    if referer:
-        parsed_ref = urlparse(referer.strip())
-        if not parsed_ref.netloc or parsed_ref.netloc.lower() != expected_host:
-            raise ForbiddenError("Cross-origin request rejected (Referer mismatch)")
-        referer_host_matches = True
-
-    origin = request.headers.get("origin")
-    if origin:
-        if origin.strip().lower() == "null":
-            if sec_fetch_site == "same-origin" or referer_host_matches:
-                return
-            raise ForbiddenError("Cross-origin request rejected (null Origin)")
-        parsed = urlparse(origin.strip())
-        if not parsed.netloc or parsed.netloc.lower() != expected_host:
-            raise ForbiddenError("Cross-origin request rejected (Origin mismatch)")
-
-
-def _require_csrf(request: Request, csrf_token: str | None) -> None:
-    _verify_same_origin_headers(request)
-    signer: CsrfSigner = request.app.state.csrf
-    session_id = request.cookies.get(CSRF_COOKIE_NAME) or ""
-    if not CsrfSigner.is_valid_session_id(session_id):
-        raise ForbiddenError("Invalid or missing CSRF session cookie")
-    if not signer.verify(csrf_token, session_id=session_id):
-        raise ForbiddenError("Invalid or missing CSRF token")
 
 
 def _is_partial_run(r: Any) -> bool:
@@ -766,7 +599,8 @@ async def ui_run_detail(run_id: str, request: Request) -> HTMLResponse:
 def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
     svc: CiService = request.app.state.service
     run = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
-    logs = svc.get_run_logs(ADMIN_PRINCIPAL, run_id)
+    read = svc.read_run_logs(ADMIN_PRINCIPAL, run_id)
+    logs = read.logs
     has_failed_step = any(st.status == "failed" for job in logs.jobs for st in job.steps)
     failures = svc.get_run_failures(ADMIN_PRINCIPAL, run_id) if has_failed_step else None
     overlay_info = svc.get_run_private_overlay_admin_or_operator(ADMIN_PRINCIPAL, run_id)
@@ -780,6 +614,9 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
         "runs",
         run=run,
         logs=logs,
+        # Live updates continue from exactly the text shown here (ACT-43).
+        log_cursors=live_logs.page_cursors(request.app.state.log_cursors, read),
+        max_log_steps=live_logs.MAX_LOG_STEPS_PER_REQUEST,
         failures=failures,
         failures_text=failures_text(failures) if failures else "",
         artifacts=artifacts,
