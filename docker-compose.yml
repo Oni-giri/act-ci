@@ -185,6 +185,9 @@ services:
       ACT_CI_CONCURRENT_JOBS: "${ACT_CI_CONCURRENT_JOBS:-1}"
       ACT_CI_CACHE_MAX_MB: "${ACT_CI_CACHE_MAX_MB:-0}"
       ACT_CI_CACHE_DIR: /var/run/actci-cache
+      ACT_CI_ARTIFACTS_MAX_MB: "${ACT_CI_ARTIFACTS_MAX_MB:-0}"
+      ACT_CI_ARTIFACTS_RUN_MAX_MB: "${ACT_CI_ARTIFACTS_RUN_MAX_MB:-100}"
+      ACT_CI_ARTIFACTS_DAYS: "${ACT_CI_ARTIFACTS_DAYS:-7}"
     volumes:
       - app-data:/data
       - dind-run:/var/run/dind
@@ -201,6 +204,22 @@ services:
     command: ["act-ci-cache-proxy"]
     environment:
       ACT_CI_CACHE_SLOT: "0"
+    networks:
+      - jobs
+    volumes:
+      - cache-run:/var/run/actci-cache
+
+  # Optional: lets jobs upload artifacts that Act-CI keeps (ACT_CI_ARTIFACTS_MAX_MB). Start it
+  # with COMPOSE_PROFILES=artifacts. Like the cache proxy, it's only on the jobs network, and only
+  # passes requests on to act's artifact server in web through the cache-run folder.
+  artifacts:
+    build: .
+    profiles: ["artifacts"]
+    restart: unless-stopped
+    init: true
+    command: ["act-ci-artifact-proxy"]
+    environment:
+      ACT_CI_ARTIFACT_PROXY_SLOT: "0"
     networks:
       - jobs
     volumes:

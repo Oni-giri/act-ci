@@ -289,6 +289,31 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "list_run_artifacts",
+        "min_roles": ("operator", "viewer"),
+        "definition": {
+            "name": "list_run_artifacts",
+            "description": (
+                "List the files a CI run uploaded with actions/upload-artifact and Act-CI kept, "
+                "with sizes, whether a size limit cut them, when they expire, and a download_url "
+                "for each. The files aren't returned here: download a file with an HTTP GET of "
+                "its download_url on this server, sending the same bearer token. Viewers can "
+                "list artifacts of non-private runs only."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {
+                        "type": "string",
+                        "description": "The run identifier (e.g. run_...).",
+                    }
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
         "name": "trigger_run",
         "min_roles": ("operator",),
         "definition": {
@@ -574,6 +599,13 @@ def _dispatch_tool_call(
             svc.record_protocol_call(principal, "runs.failures", "invalid_request:missing_run_id")
             raise ApiError(422, "run_id is required", "invalid_request")
         return svc.get_run_failures(principal, run_id).model_dump()
+
+    if tool_name == "list_run_artifacts":
+        run_id = str(arguments.get("run_id") or "").strip()
+        if not run_id:
+            svc.record_protocol_call(principal, "runs.artifacts", "invalid_request:missing_run_id")
+            raise ApiError(422, "run_id is required", "invalid_request")
+        return svc.list_run_artifacts(principal, run_id).model_dump()
 
     if tool_name == "trigger_run":
         try:

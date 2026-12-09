@@ -25,6 +25,9 @@ from urllib.parse import urlparse
 import httpx
 
 from act_ci import __version__ as ACT_CI_VERSION
+from act_ci.artifact_relay import ArtifactRelay, artifact_server_port
+from act_ci.artifacts import ArtifactStore, artifact_server_enabled
+from act_ci.cache_proxy import ARTIFACTS as ARTIFACT_PROXY
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
 from act_ci import github_store
 from act_ci.git_refs import is_branch_head
@@ -90,6 +93,8 @@ logger = logging.getLogger("act_ci.runner")
 
 # How often expired dependency cache entries are deleted.
 CACHE_CLEAN_SECONDS = 3600
+# How often expired kept artifacts are deleted (ACT-36).
+ARTIFACT_CLEAN_SECONDS = 3600
 
 # Docker's output can include warnings. Container IDs and volume names never contain spaces.
 _CONTAINER_ID_RE = re.compile(r"[0-9a-f]{12,64}")
@@ -153,6 +158,8 @@ class SlotState:
     pruning: bool = False
     remote_refs: str = ""  # the Git server's refs, read just after checkout
     cache: ActiveRunCache | None = None
+    # How the active run's jobs reach act's artifact server through the slot's proxy (ACT-36).
+    artifact_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -285,6 +292,9 @@ class RunnerWorker:
         self._cache_servers: dict[str, CacheServer] = {}
         self._cache_servers_lock = threading.Lock()
         self._cache_clean_task: asyncio.Task[None] | None = None
+        self.artifacts = ArtifactStore.from_settings(settings, db)
+        self._artifact_clean_task: asyncio.Task[None] | None = None
+        self._artifact_relays: dict[str, ArtifactRelay] = {}
         self._wake_event = asyncio.Event()
         self._stop_event = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
@@ -494,6 +504,9 @@ class RunnerWorker:
             self._cache_clean_task = asyncio.create_task(
                 self._cache_clean_loop(), name="act-ci-cache-cleaner"
             )
+        self._artifact_clean_task = asyncio.create_task(
+            self._artifact_clean_loop(), name="act-ci-artifact-cleaner"
+        )
 
     async def stop(self) -> None:
         self._stop_event.set()
@@ -501,7 +514,12 @@ class RunnerWorker:
             st.cancel_event.set()
         self._wake_event.set()
 
-        for task in (self._worker_task, self._prune_task, self._cache_clean_task):
+        for task in (
+            self._worker_task,
+            self._prune_task,
+            self._cache_clean_task,
+            self._artifact_clean_task,
+        ):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -531,6 +549,10 @@ class RunnerWorker:
         self._worker_task = None
         self._prune_task = None
         self._cache_clean_task = None
+        self._artifact_clean_task = None
+        relays, self._artifact_relays = list(self._artifact_relays.values()), {}
+        for relay in relays:
+            await relay.close()
         await asyncio.to_thread(self._close_cache_servers)
         self._callback_tasks.clear()
         self._inflight_callback_runs.clear()
@@ -722,11 +744,16 @@ class RunnerWorker:
         cache = slot_state.cache
         assert cache is not None
         endpoint = tcp_endpoint_of(cache.url)
+        others = self._artifact_endpoints(slot_state)  # ACT-36
         if endpoint is None:
+            if others:
+                await self._let_jobs_reach_artifacts(slot_state, allowed_networks)
             return  # a public or unusual address: the firewall doesn't block it
         docker_host = slot_state.slot.docker_host
         try:
-            await apply_allowed_networks(docker_host, allowed_networks, tcp_endpoints=[endpoint])
+            await apply_allowed_networks(
+                docker_host, allowed_networks, tcp_endpoints=[endpoint, *others]
+            )
             return
         except JobNetworkError as exc:
             logger.warning(
@@ -734,7 +761,84 @@ class RunnerWorker:
             )
         slot_state.cache = None
         await asyncio.to_thread(self._close_run_cache, cache, save=False)
+        await apply_allowed_networks(docker_host, allowed_networks, tcp_endpoints=others)
+
+    @staticmethod
+    def _artifact_endpoints(slot_state: SlotState) -> list[str]:
+        endpoint = tcp_endpoint_of(slot_state.artifact_url)
+        return [endpoint] if endpoint else []
+
+    async def _let_jobs_reach_artifacts(
+        self, slot_state: SlotState, allowed_networks: list[str]
+    ) -> None:
+        """Open the job firewall for the artifact proxy's address and port only (ACT-36).
+
+        If the sidecar can't add the exception, jobs can't upload artifacts; if it then can't go
+        back to the run's own rules either, the run stops, as for any firewall problem.
+        """
+        endpoints = self._artifact_endpoints(slot_state)
+        if not endpoints:
+            return
+        docker_host = slot_state.slot.docker_host
+        try:
+            await apply_allowed_networks(docker_host, allowed_networks, tcp_endpoints=endpoints)
+            return
+        except JobNetworkError as exc:
+            logger.warning("Jobs can't upload artifacts in %s: %s", slot_state.active_run_id, exc)
+        slot_state.artifact_url = None
         await apply_allowed_networks(docker_host, allowed_networks)
+
+    async def _artifact_proxy_url(
+        self, run_id: str, slot_state: SlotState, *, untrusted: bool
+    ) -> str | None:
+        """How this run's jobs reach act's artifact server, or None to leave it to act (ACT-36).
+
+        Only while keeping artifacts is on, and only with the shared proxy folder
+        (``ACT_CI_CACHE_DIR``, as in the Compose files). Fork pull request code gets no network
+        exceptions (ACT-3), so it can't upload artifacts.
+        """
+        folder = self.settings.cache_dir
+        if not self.artifacts.enabled or folder is None or untrusted:
+            return None
+        slot = slot_state.slot
+        problem = ""
+        try:
+            await self._slot_artifact_relay(slot_state)
+            address = await asyncio.to_thread(
+                read_cache_proxy_address, folder, slot.slot_index, ARTIFACT_PROXY
+            )
+            if address is None:
+                problem = (
+                    "the slot's artifact proxy isn't running. In Compose, add the "
+                    "artifacts profile (COMPOSE_PROFILES=artifacts)."
+                )
+        except OSError as exc:
+            address, problem = None, f"Act-CI couldn't listen for it: {exc}"
+        if address is None:
+            self._append_system_step(
+                run_id,
+                step_id="artifacts-network",
+                step_name="Artifacts",
+                status="passed",
+                exit_code=0,
+                text=f"Jobs can't upload artifacts in this run: {problem}\n",
+            )
+            return None
+        return f"http://{address}"
+
+    async def _slot_artifact_relay(self, slot_state: SlotState) -> ArtifactRelay:
+        """The slot's relay to act's artifact server, started the first time it's needed."""
+        slot = slot_state.slot
+        relay = self._artifact_relays.get(slot.slot_id)
+        if relay is None:
+            assert self.settings.cache_dir is not None
+            relay = ArtifactRelay(
+                cache_socket_path(self.settings.cache_dir, slot.slot_index, ARTIFACT_PROXY),
+                artifact_server_port(slot.slot_index),
+            )
+            await relay.start()
+            self._artifact_relays[slot.slot_id] = relay
+        return relay
 
     def _cache_plan(
         self,
@@ -820,6 +924,52 @@ class RunnerWorker:
                 await asyncio.to_thread(self.dep_cache.clean, self._repo_cache_keys())
             except (OSError, sqlite3.Error) as exc:
                 logger.warning("Could not clean the dependency cache: %s", exc)
+
+    async def _artifact_clean_loop(self) -> None:
+        """Delete expired kept artifacts, now and then every hour (ACT-36)."""
+        while not self._stop_event.is_set():
+            try:
+                stats = await asyncio.to_thread(self.artifacts.clean)
+                if any(stats.values()):
+                    logger.info("Deleted kept artifacts: %s", stats)
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("Could not clean kept artifacts: %s", exc)
+            try:
+                await asyncio.sleep(ARTIFACT_CLEAN_SECONDS)
+            except asyncio.CancelledError:
+                break
+
+    async def _keep_run_artifacts(self, run_id: str, run_tmp_dir: Path) -> None:
+        """Copy the run's uploaded artifacts out of its temporary folder (ACT-36). Problems
+        are logged and noted on the run, and never change its result."""
+        source = run_tmp_dir / "artifacts"
+        if not self.artifacts.enabled or not source.is_dir():
+            return
+        try:
+            result = await asyncio.to_thread(self.artifacts.collect, run_id, source)
+            text = result.summary()
+        except asyncio.CancelledError:
+            # Act-CI is stopping. Don't skip the cleanup that follows this in the run's
+            # ``finally``: carry on, and let the copy end on its own.
+            task = asyncio.current_task()
+            if task is not None:
+                task.uncancel()
+            logger.warning("Stopped waiting for the artifacts of %s to be kept", run_id)
+            return
+        except Exception as exc:  # noqa: BLE001 - the run must still finish
+            logger.warning("Could not keep the artifacts of %s: %s", run_id, exc)
+            text = f"Couldn't keep this run's artifacts: {exc}\n"
+        if not text:
+            return
+        with contextlib.suppress(Exception):
+            self._append_system_step(
+                run_id,
+                step_id="artifacts",
+                step_name="Keep artifacts",
+                status="passed",
+                exit_code=0,
+                text=text,
+            )
 
     async def prune_old_images(self, slot: Slot | None = None) -> tuple[int, str]:
         """Delete old unused images and build cache on one slot's Docker daemon.
@@ -1259,8 +1409,13 @@ class RunnerWorker:
                 slot_state.cache = await self._open_run_cache(
                     run_row=run_row, repo_row=repo_row, commit_sha=commit_sha, slot_state=slot_state
                 )
+            slot_state.artifact_url = await self._artifact_proxy_url(
+                run_id, slot_state, untrusted=untrusted
+            )
             if slot_state.cache is not None and has_firewall:
                 await self._let_jobs_reach_the_cache(slot_state, allowed_networks)
+            elif slot_state.artifact_url is not None and has_firewall:
+                await self._let_jobs_reach_artifacts(slot_state, allowed_networks)
             if slot_state.cache is not None:
                 # Hide the token everywhere, including in job and step names.
                 masker = SecretMasker(
@@ -1457,10 +1612,13 @@ class RunnerWorker:
             )
         finally:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
+            # act has stopped by now, so its uploads are complete: keep them first (ACT-36).
+            await self._keep_run_artifacts(run_id, run_tmp_dir)
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
             cache, slot_state.cache = slot_state.cache, None
             slot_state.remote_refs = ""
+            slot_state.artifact_url = None
             try:
                 if cache is not None:
                     await asyncio.to_thread(self._close_run_cache, cache, save=act_finished)
@@ -2043,7 +2201,11 @@ class RunnerWorker:
             cmd.extend(["--artifact-server-path", str(artifact_dir)])
             if artifact_addr:
                 cmd.extend(["--artifact-server-addr", artifact_addr])
-            port = artifact_port if artifact_port is not None else (34567 + target_slot.slot_index)
+            port = (
+                artifact_port
+                if artifact_port is not None
+                else artifact_server_port(target_slot.slot_index)
+            )
             cmd.extend(["--artifact-server-port", str(port)])
         for label in ACT_PLATFORM_LABELS:
             cmd.extend(["-P", f"{label}={default_image}"])
@@ -2087,17 +2249,19 @@ class RunnerWorker:
             os.close(fd)
 
         allow_dind = bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind"))
-        enable_art = os.environ.get("ACT_CI_ARTIFACT_SERVER", "0").lower() in (
-            "1",
-            "true",
-            "yes",
-        )
+        enable_art = artifact_server_enabled(self.settings)
         artifact_dir: Path | None = None
         artifact_addr: str | None = None
+        runtime_url: str | None = None
         if enable_art:
             artifact_dir = run_tmp_dir / "artifacts"
             artifact_dir.mkdir(parents=True, exist_ok=True)
             artifact_addr = self._detect_local_container_ip() if allow_dind else None
+            if target_state.artifact_url:
+                # Jobs come through the slot's artifact proxy and relay (ACT-36): act listens on
+                # loopback only, and tells jobs the proxy's address instead of its own.
+                artifact_addr = "127.0.0.1"
+                runtime_url = f"{target_state.artifact_url}/"
 
         cmd = self.build_act_command(
             default_image=repo_row["default_image"],
@@ -2126,6 +2290,8 @@ class RunnerWorker:
         }
         if not allow_dind:
             env["ACT_CONTAINER_DAEMON_SOCKET"] = "-"
+        if runtime_url is not None:
+            env["ACTIONS_RUNTIME_URL"] = runtime_url  # act gives jobs this, and RESULTS_URL
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -2621,8 +2787,7 @@ class RunnerWorker:
             budgets_enabled=self.settings.budgets_enabled,
             allow_dind=bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind")),
             concurrent_jobs=max(1, self.settings.concurrent_jobs),
-            artifact_server=os.environ.get("ACT_CI_ARTIFACT_SERVER", "0").lower()
-            in ("1", "true", "yes"),
+            artifact_server=artifact_server_enabled(self.settings),
             timeout_seconds=max(1, int(repo_row.get("timeout_seconds") or 1800)),
             is_private=bool(run_row.get("is_private")),
             job_firewall=job_firewall,

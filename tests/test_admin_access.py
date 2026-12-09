@@ -346,7 +346,15 @@ def test_compose_files_keep_every_sidecar_on_its_own_network(name: str) -> None:
         if block.startswith("cache"):
             assert re.findall(r"(?m)^      - (\S+):", block) == ["cache-run"]
             assert 'profiles: ["cache"]' in block
-    assert set(networks) == {"web", *sidecars, *proxies}
+    # The same for each slot's optional artifact proxy (ACT-36).
+    artifact_proxies = {k: v for k, v in networks.items() if k.startswith("artifacts")}
+    assert sorted(artifact_proxies.values()) == sorted(sidecars.values())
+    for block in blocks:
+        if block.startswith("artifacts"):
+            assert re.findall(r"(?m)^      - (\S+):", block) == ["cache-run"]
+            assert 'profiles: ["artifacts"]' in block
+            assert 'command: ["act-ci-artifact-proxy"]' in block
+    assert set(networks) == {"web", *sidecars, *proxies, *artifact_proxies}
 
 
 def test_refused_message_explains_what_to_do(test_settings: Settings) -> None:

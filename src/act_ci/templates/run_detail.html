@@ -217,6 +217,38 @@
   </section>
   {% endif %}
 
+  {% if artifacts and (artifacts.files or artifacts.kept_at) %}
+  <section class="om-card" id="run-artifacts" aria-label="Artifacts">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Artifacts</h2>
+      {% if run.private %}<span class="om-mark om-m-sealed">Hidden from viewers</span>{% endif %}
+      <span class="om-hint" style="margin-left:auto">{{ artifacts.total_bytes|filesize }}{% if artifacts.expires_at %} · deleted after {{ artifacts.expires_at }}{% endif %}</span>
+    </div>
+    {% if artifacts.truncated or artifacts.note %}
+    <div class="om-card-b">
+      <p class="om-hint" style="margin:0" id="run-artifacts-note">{% if artifacts.truncated %}Some artifacts weren't kept. {% endif %}{{ artifacts.note }}</p>
+    </div>
+    {% endif %}
+    {% if artifacts.files %}
+    <div style="overflow-x:auto">
+      <table class="om-table">
+        <thead><tr><th>Artifact</th><th>File</th><th style="text-align:right">Size</th><th></th></tr></thead>
+        <tbody>
+          {% for f in artifacts.files %}
+          <tr>
+            <td class="om-mono" style="font-size:12.5px">{{ f.artifact }}</td>
+            <td class="om-mono" style="font-size:12.5px">{{ f.path }}</td>
+            <td class="om-mono" style="font-size:12.5px;text-align:right">{{ f.size_bytes|filesize }}</td>
+            <td><a href="{{ f.download_url }}" download>Download</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
   <div id="view-steps">
     <div id="jobs-container" style="display:flex;flex-direction:column;gap:16px">
       {% for job in logs.jobs %}

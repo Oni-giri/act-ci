@@ -108,6 +108,7 @@ def validate_scheduler_settings(settings: "Settings") -> None:
                 "ACT_CI_CACHE_ADDRESS must be an IPv4 address that jobs can reach, "
                 "not 0.0.0.0 or a loopback address."
             )
+    validate_artifact_settings(settings)
     if settings.max_skip_wait_seconds < 0:
         raise RuntimeError("ACT_CI_MAX_SKIP_WAIT_SECONDS cannot be negative.")
     if settings.live_ram_headroom_mb < 0:
@@ -116,6 +117,19 @@ def validate_scheduler_settings(settings: "Settings") -> None:
         raise RuntimeError(
             f"ACT_CI_CGROUP_CTL_DIRS has {len(settings.cgroup_ctl_dirs)} entries, "
             f"expected {len(hosts)} to match ACT_CI_DOCKER_HOSTS."
+        )
+
+
+def validate_artifact_settings(settings: "Settings") -> None:
+    if settings.artifacts_max_mb < 0:
+        raise RuntimeError(
+            "ACT_CI_ARTIFACTS_MAX_MB cannot be negative (0 turns keeping artifacts off)."
+        )
+    if settings.artifacts_run_max_mb < 1:
+        raise RuntimeError("ACT_CI_ARTIFACTS_RUN_MAX_MB must be at least 1.")
+    if settings.artifacts_days < 0:
+        raise RuntimeError(
+            "ACT_CI_ARTIFACTS_DAYS cannot be negative (0 keeps them until newer runs need room)."
         )
 
 
@@ -165,6 +179,10 @@ class Settings:
     cache_dir: Path | None = None
     run_wait_max_seconds: int = 300
     run_wait_max_waiters: int = 100
+    # Kept run artifacts (ACT-36). 0 MB in total turns keeping them off.
+    artifacts_max_mb: int = 0
+    artifacts_run_max_mb: int = 100
+    artifacts_days: int = 7
 
     def effective_docker_hosts(self) -> tuple[str, ...]:
         if self.docker_hosts:
@@ -188,6 +206,10 @@ class Settings:
     @property
     def dependency_cache_dir(self) -> Path:
         return self.data_dir / "dependency-cache"
+
+    @property
+    def artifacts_dir(self) -> Path:
+        return self.data_dir / "artifacts"
 
     @property
     def db_path(self) -> Path:
@@ -309,6 +331,10 @@ def load_settings() -> Settings:
     run_wait_max_waiters = max(
         0, int(os.environ.get("ACT_CI_RUN_WAIT_MAX_WAITERS", "").strip() or 100)
     )
+    # Kept run artifacts (off by default).
+    artifacts_max_mb = int(os.environ.get("ACT_CI_ARTIFACTS_MAX_MB", "").strip() or 0)
+    artifacts_run_max_mb = int(os.environ.get("ACT_CI_ARTIFACTS_RUN_MAX_MB", "").strip() or 100)
+    artifacts_days = int(os.environ.get("ACT_CI_ARTIFACTS_DAYS", "").strip() or 7)
 
     return Settings(
         data_dir=data_dir,
@@ -348,4 +374,7 @@ def load_settings() -> Settings:
         cache_dir=cache_dir,
         run_wait_max_seconds=run_wait_max_seconds,
         run_wait_max_waiters=run_wait_max_waiters,
+        artifacts_max_mb=artifacts_max_mb,
+        artifacts_run_max_mb=artifacts_run_max_mb,
+        artifacts_days=artifacts_days,
     )

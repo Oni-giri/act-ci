@@ -367,3 +367,36 @@ class QueueStatusView(BaseModel):
     safe_to_restart: bool = Field(
         description="True while draining once no run is active, so a restart fails no run."
     )
+
+
+class RunArtifactFileView(BaseModel):
+    """One file kept from a run's ``actions/upload-artifact`` uploads (ACT-36)."""
+
+    id: int
+    artifact: str = Field(description="The artifact's name, as the workflow gave it.")
+    path: str = Field(description="The file's path inside the artifact.")
+    size_bytes: int
+    download_url: str = Field(
+        description=(
+            "Path on this server that downloads the file. API and MCP clients send their bearer "
+            "token with it."
+        )
+    )
+
+
+class RunArtifactsView(BaseModel):
+    run_id: str
+    keeping_enabled: bool = Field(
+        description="Whether this server keeps new runs' artifacts (ACT_CI_ARTIFACTS_MAX_MB)."
+    )
+    files: list[RunArtifactFileView]
+    total_bytes: int = 0
+    truncated: bool = Field(
+        default=False,
+        description="True if a size limit or a full disk stopped some files being kept.",
+    )
+    note: str = ""
+    kept_at: str | None = None
+    expires_at: str | None = Field(
+        default=None, description="When they'll be deleted (UTC), or null if they don't expire."
+    )

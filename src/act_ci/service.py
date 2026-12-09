@@ -5,15 +5,18 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import logging
 import math
 import posixpath
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import IO, Any, Callable
 from urllib.parse import urlparse
 
 _UNSET: Any = object()
 
+from act_ci.artifacts import ArtifactStore, KeptFile
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci import github_store, rerun_failed
 from act_ci.git_refs import unsafe_ref_reason
@@ -38,6 +41,8 @@ from act_ci.models import (
     RepoPublicView,
     RerunFailedJobsResponse,
     ResourceLimitsView,
+    RunArtifactFileView,
+    RunArtifactsView,
     RunLogsResponse,
     RunPublicView,
     RunResourceMetricsView,
@@ -68,6 +73,8 @@ from act_ci.security import (
     generate_api_token,
     hash_api_token,
 )
+
+logger = logging.getLogger("act_ci.service")
 
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
@@ -843,7 +850,26 @@ class CiService:
         return self.db.delete_workflow_resource_limit(repo_id, norm_wf)
 
     def delete_repo_admin(self, repo_id: int) -> bool:
-        return self.db.delete_repo(repo_id)
+        run_ids = self._repo_run_ids(repo_id)
+        deleted = self.db.delete_repo(repo_id)
+        if deleted and run_ids:
+            # The database deletes the runs' artifact rows with them; delete the files too.
+            try:
+                self.artifact_store().delete_runs(run_ids)
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("Couldn't delete artifacts of a removed repository: %s", exc)
+        return deleted
+
+    def _repo_run_ids(self, repo_id: int) -> list[str]:
+        with self.db.connection() as conn:
+            return [
+                str(r["run_id"])
+                for r in conn.execute(
+                    "SELECT a.run_id FROM run_artifact_sets a JOIN runs r ON r.id = a.run_id "
+                    "WHERE r.repo_id = ?",
+                    (repo_id,),
+                ).fetchall()
+            ]
 
     # ---- Repository and workflow resource limits (UI, API and MCP) ----
 
@@ -2022,6 +2048,88 @@ class CiService:
             run_id=row["id"],
         )
         return view
+
+    # ---- Kept run artifacts (ACT-36): the same access rules as the run's logs ----
+
+    def artifact_store(self) -> ArtifactStore:
+        store = getattr(self, "_artifact_store", None)
+        if store is None:
+            store = ArtifactStore.from_settings(self.settings, self.db)
+            self._artifact_store = store
+        return store
+
+    def _run_for_artifacts(
+        self, principal: Principal, run_id: str, action: str
+    ) -> dict[str, Any]:
+        self._require_role(
+            principal, ("admin", "operator", "viewer"), action=action, run_id=run_id
+        )
+        row = self.db.get_run(run_id)
+        if not row:
+            self._audit(principal, action, "not_found", run_id=run_id)
+            raise NotFoundError(f"Run '{run_id}' not found")
+        if row["is_private"] and principal.role == "viewer":
+            self._audit(
+                principal,
+                action,
+                "denied:private_run",
+                repo_name=row["repo_name"],
+                run_id=row["id"],
+            )
+            raise ForbiddenError("Viewer tokens cannot read artifacts of private runs")
+        return row
+
+    def list_run_artifacts(self, principal: Principal, run_id: str) -> RunArtifactsView:
+        row = self._run_for_artifacts(principal, run_id, "runs.artifacts")
+        store = self.artifact_store()
+        masker = self.build_masker_for_repo(self.db.get_repo_by_id(row["repo_id"]))
+        prefix = "" if principal.source == "admin" else "/api/v1"
+        files = [
+            RunArtifactFileView(
+                id=f.id,
+                artifact=masker.mask(f.artifact),
+                path=masker.mask(f.path),
+                size_bytes=f.size_bytes,
+                download_url=f"{prefix}/runs/{row['id']}/artifacts/{f.id}",
+            )
+            for f in store.list_files(row["id"])
+        ]
+        summary = store.run_summary(row["id"]) or {}
+        self._audit(
+            principal, "runs.artifacts", "ok", repo_name=row["repo_name"], run_id=row["id"]
+        )
+        return RunArtifactsView(
+            run_id=row["id"],
+            keeping_enabled=store.enabled,
+            files=files,
+            total_bytes=int(summary.get("total_bytes") or 0),
+            truncated=bool(summary.get("truncated")),
+            note=masker.mask(str(summary.get("note") or "")),
+            kept_at=summary.get("kept_at"),
+            expires_at=summary.get("expires_at"),
+        )
+
+    def open_run_artifact(
+        self, principal: Principal, run_id: str, file_id: int
+    ) -> tuple[KeptFile, IO[bytes]]:
+        """Check access and open one kept file. The caller closes it."""
+        action = "runs.artifacts.download"
+        row = self._run_for_artifacts(principal, run_id, action)
+        store = self.artifact_store()
+        kept = store.get_file(row["id"], file_id)
+        handle: IO[bytes] | None = None
+        if kept is not None:
+            try:
+                handle = store.open_file(kept)
+            except OSError:
+                handle = None
+        if kept is None or handle is None:
+            self._audit(
+                principal, action, "not_found", repo_name=row["repo_name"], run_id=row["id"]
+            )
+            raise NotFoundError("Artifact file not found")
+        self._audit(principal, action, "ok", repo_name=row["repo_name"], run_id=row["id"])
+        return kept, handle
 
     def cancel_run(self, principal: Principal, run_id: str) -> RunPublicView:
         self._require_role(

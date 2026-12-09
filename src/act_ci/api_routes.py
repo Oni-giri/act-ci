@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Query, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from act_ci.failed_tests import RunFailuresResponse
+from act_ci.artifacts import download_response
 from act_ci.log_reads import json_response
 from act_ci.models import (
     Principal,
@@ -13,6 +15,7 @@ from act_ci.models import (
     RepoPublicView,
     RerunFailedJobsResponse,
     ResourceLimitsView,
+    RunArtifactsView,
     RunLogsResponse,
     RunPublicView,
     SetResourceLimitsRequest,
@@ -182,6 +185,31 @@ async def api_get_run_failures(run_id: str, request: Request) -> Response:
 
 def _run_failures_response(svc: CiService, principal: Principal, run_id: str) -> Response:
     return json_response(svc.get_run_failures(principal, run_id).model_dump())
+
+
+@api_router.get("/runs/{run_id}/artifacts", response_model=RunArtifactsView)
+async def api_list_run_artifacts(run_id: str, request: Request) -> RunArtifactsView:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="runs.artifacts",
+        run_id=run_id,
+    )
+    return svc.list_run_artifacts(principal, run_id)
+
+
+@api_router.get("/runs/{run_id}/artifacts/{file_id}")
+async def api_download_run_artifact(run_id: str, file_id: int, request: Request) -> Response:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="runs.artifacts.download",
+        run_id=run_id,
+    )
+    kept, handle = await run_in_threadpool(svc.open_run_artifact, principal, run_id, file_id)
+    return download_response(kept, handle)
 
 
 @api_router.post("/runs/{run_id}/cancel", response_model=RunPublicView)
