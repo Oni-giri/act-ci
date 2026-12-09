@@ -117,14 +117,14 @@ async def _artifact_proxy(folder: Path, address: str) -> AsyncIterator[str]:
 
 
 def _artifact_settings(settings: Settings, tmp_path: Path, **overrides: Any) -> Settings:
-    return dataclasses.replace(
-        settings,
-        cache_dir=tmp_path / "proxy-folder",
-        artifacts_max_mb=50,
-        artifacts_run_max_mb=20,
-        artifacts_days=7,
-        **overrides,
-    )
+    values: dict[str, Any] = {
+        "cache_dir": tmp_path / "proxy-folder",
+        "artifacts_max_mb": 50,
+        "artifacts_run_max_mb": 20,
+        "artifacts_days": 7,
+    }
+    values.update(overrides)
+    return dataclasses.replace(settings, **values)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -483,6 +483,12 @@ MARKER_WORKFLOW = _workflow(
 )
 
 
+def _remove_built_images(docker_host: str, repo_id: int) -> None:
+    """Each test starts with a new database, so repository IDs repeat on the shared Docker."""
+    for tag in _built_tags(docker_host, repo_id):
+        _docker(docker_host, "image", "rm", "-f", tag)
+
+
 def _built_tags(docker_host: str, repo_id: int) -> list[str]:
     out = _docker(
         docker_host, "image", "ls", "--format", "{{.Repository}}:{{.Tag}}",
@@ -509,6 +515,7 @@ async def test_runner_image_is_built_reused_rebuilt_and_falls_back(
         name="build", git_url=str(repo), default_image=TEST_RUNNER_IMAGE, timeout_seconds=900
     )
     repo_id = int(app.state.db.get_repo_by_name("build")["id"])
+    _remove_built_images(docker_host, repo_id)
     svc.set_runner_build_admin(repo_id, "fallback")
     worker: RunnerWorker = app.state.worker
     await worker.start()
@@ -583,6 +590,7 @@ async def test_runner_image_over_the_size_limit_is_not_used(
         name="size", git_url=str(repo), default_image=TEST_RUNNER_IMAGE, timeout_seconds=900
     )
     repo_id = int(app.state.db.get_repo_by_name("size")["id"])
+    _remove_built_images(docker_host, repo_id)
     svc.set_runner_build_admin(repo_id, "fallback")
     worker: RunnerWorker = app.state.worker
     await worker.start()
