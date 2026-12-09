@@ -972,3 +972,23 @@ def test_a_listed_file_linked_from_outside_the_build_is_damaged(tmp_path: Path) 
     (dist / "assets" / "unhashed.js").symlink_to(outside)
     with pytest.raises(spa.BuildError, match="outside"):
         spa.load_build(dist, PAGES)
+
+
+def test_level_3_looks_for_the_startup_success_line_only() -> None:
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "level3_smoke_test.py"
+    module_spec = importlib.util.spec_from_file_location("level3_smoke_test", path)
+    assert module_spec is not None and module_spec.loader is not None
+    level3 = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(level3)
+    ok = "INFO act_ci.spa: Web interface build 0123456789abcdef0123 in /usr/lib/act_ci/static/app"
+    assert level3.startup_build_ok(ok)
+    for bad in (
+        ok + "\nERROR act_ci.spa: Couldn't check the web interface build in /app/static/app",
+        "ERROR act_ci.spa: Couldn't check the web interface build in /app/static/app",
+        "ERROR act_ci.spa: The web interface build in /app is damaged, so its pages return 503: x",
+        "INFO act_ci.spa: No web interface build in /usr/lib/act_ci/static/app; its pages return 503",
+        "",
+    ):
+        assert not level3.startup_build_ok(bad), bad

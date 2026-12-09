@@ -188,6 +188,19 @@ def _wait_ready(timeout_s: float = 60.0) -> None:
     raise RuntimeError("Act-CI web container did not become healthy in time")
 
 
+# spa.py logs this at startup when the web interface build is complete.
+_BUILD_OK_LOG = re.compile(r"Web interface build [0-9a-f]{8,64} in /\S+")
+
+
+def startup_build_ok(logs: str) -> bool:
+    """Startup found a complete web interface build, and logged no problem reading it."""
+    return (
+        _BUILD_OK_LOG.search(logs) is not None
+        and "web interface build in" not in logs  # "Couldn't check ..." / "... is damaged ..."
+        and "No web interface build" not in logs
+    )
+
+
 def _exec(service: str, command: str, *, stdin: str | None = None) -> str:
     result = subprocess.run(
         ["docker", "compose", "-p", COMPOSE_PROJECT, "exec", "-T", service, "sh", "-ec", command],
@@ -497,7 +510,7 @@ def main() -> None:
             stderr=subprocess.STDOUT,
             text=True,
         ).stdout
-        assert "web interface build" in logs.lower() and "is damaged" not in logs, logs[-2000:]
+        assert startup_build_ok(logs), logs[-2000:]
 
         # Wait until DinD daemon is reachable from the web container via DOCKER_HOST
         for _ in range(30):
