@@ -556,3 +556,11 @@ def test_api_and_mcp_list_schedules_for_operators_only(tmp_path: Path) -> None:
 
         actions = [a["action"] for a in svc.db.list_audit_logs(limit=50)]
         assert actions.count("schedules.list") >= 5
+
+
+@pytest.mark.parametrize("expr", ["² 3 * * *", "0 3 * * ①", "*/³ * * * *", "٣ 3 * * *"])
+def test_unicode_digits_give_a_cron_error(expr: str) -> None:
+    """Review 4 C2: characters ``str.isdigit()`` accepts but ``int()`` doesn't (or that aren't
+    plain digits) are a form error, not a 500."""
+    with pytest.raises(CronError):
+        CronExpression.parse(expr)

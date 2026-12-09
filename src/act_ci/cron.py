@@ -54,11 +54,16 @@ class CronError(ValueError):
     """An invalid cron expression. The message is shown to the admin as is."""
 
 
+def _is_number(text: str) -> bool:
+    """ASCII digits only: ``str.isdigit()`` also accepts ``²`` or ``①``, which ``int()`` refuses."""
+    return text.isascii() and text.isdigit()
+
+
 def _parse_value(text: str, label: str, lo: int, hi: int, names: dict[str, int] | None) -> int:
     upper = text.upper()
     if names and upper in names:
         return names[upper]
-    if not text.isdigit():
+    if not _is_number(text):
         hint = " or a name like " + next(iter(names)) if names else ""
         raise CronError(f"{label}: '{text}' isn't a number{hint}")
     value = int(text)
@@ -75,7 +80,7 @@ def _parse_field(text: str, label: str, lo: int, hi: int, names: dict[str, int] 
         base, slash, step_text = item.partition("/")
         step = 1
         if slash:
-            if not step_text.isdigit() or int(step_text) < 1:
+            if not _is_number(step_text) or int(step_text) < 1:
                 raise CronError(f"{label}: step '{step_text}' must be a whole number from 1")
             step = int(step_text)
         if base == "*":
