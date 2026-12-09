@@ -341,6 +341,30 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "rerun_failed_jobs",
+        "min_roles": ("operator",),
+        "definition": {
+            "name": "rerun_failed_jobs",
+            "description": (
+                "Rerun only the failed jobs of a finished run, at the same commit, with the same "
+                "workflow, event and settings. Queues one partial run per failed job (jobs it "
+                "needs run too); each links back with rerun_of_run_id. Fork pull request runs "
+                "can't be rerun."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {
+                        "type": "string",
+                        "description": "The finished run whose failed jobs to rerun.",
+                    }
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
         "name": "get_queue_status",
         "min_roles": ("operator", "viewer"),
         "definition": {
@@ -475,6 +499,13 @@ def _dispatch_tool_call(
             raise ApiError(422, "run_id is required", "invalid_request")
         run = svc.cancel_run(principal, run_id)
         return run.model_dump(exclude_none=True)
+
+    if tool_name == "rerun_failed_jobs":
+        run_id = str(arguments.get("run_id") or "").strip()
+        if not run_id:
+            svc.record_protocol_call(principal, "runs.rerun_failed", "invalid_request:missing_run_id")
+            raise ApiError(422, "run_id is required", "invalid_request")
+        return svc.rerun_failed_jobs(principal, run_id).model_dump(exclude_none=True)
 
     if tool_name == "get_queue_status":
         return svc.queue_status(principal).model_dump()

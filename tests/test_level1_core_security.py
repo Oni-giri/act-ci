@@ -99,6 +99,7 @@ def _seed_world(app_instance, tmp_path: Path) -> dict[str, Any]:
         exit_code=1,
         append_text=f"Executing private check with {canary}\n",
     )
+    db.set_run_commit_sha(priv_run.id, "c" * 40)  # so its failed job can be rerun (ACT-37)
     db.finish_run(
         priv_run.id,
         status="failed",
@@ -286,6 +287,19 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "POST /api/v1/runs/{run_id}/rerun-failed",
+        "method": "POST",
+        "route_template": "/api/v1/runs/{run_id}/rerun-failed",
+        "path": lambda w: f"/api/v1/runs/{w['priv_run_id']}/rerun-failed",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 403,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
         "id": "GET /api/v1/queue",
         "method": "GET",
         "route_template": "/api/v1/queue",
@@ -450,6 +464,17 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
         "id": "mcp:cancel_run",
         "tool": "cancel_run",
         "args": lambda w: {"run_id": w["cancel_run_id"]},
+        "expected": {
+            "operator": "ok",
+            "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:rerun_failed_jobs",
+        "tool": "rerun_failed_jobs",
+        "args": lambda w: {"run_id": w["priv_run_id"]},
         "expected": {
             "operator": "ok",
             "viewer": "denied",
@@ -643,6 +668,7 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
         "get_run_log",
         "trigger_run",
         "cancel_run",
+        "rerun_failed_jobs",
         "get_queue_status",
         "set_drain_mode",
     }

@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 _UNSET: Any = object()
 
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
-from act_ci import github_store
+from act_ci import github_store, rerun_failed
 from act_ci.git_refs import unsafe_ref_reason
 from act_ci.job_network import parse_networks
 from act_ci.db import (
@@ -35,6 +35,7 @@ from act_ci.models import (
     QueueStatusView,
     RegisterRepoRequest,
     RepoPublicView,
+    RerunFailedJobsResponse,
     ResourceLimitsView,
     RunLogsResponse,
     RunPublicView,
@@ -1549,7 +1550,7 @@ class CiService:
         that pull request's newer commits, even if a request uses the same group."""
 
         def allowed(old: dict[str, Any]) -> bool:
-            if github_store.pr_commit_for_run(self.db, old["id"]) is not None:
+            if github_store.pr_commit_for_run_or_original(self.db, old["id"]) is not None:
                 return False
             return may_cancel is None or may_cancel(old)
 
@@ -1598,6 +1599,7 @@ class CiService:
         replaced_by_shown: str | None = row.get("replaced_by_run_id")
         job_shown: str | None = row.get("job_filter")
         reused_from_shown: str | None = row.get("reused_from_run_id")
+        rerun_of_shown: str | None = row.get("rerun_of_run_id")
         wait_reason_shown: str | None = (
             masker.mask(wait_reason)
             if (wait_reason and row["status"] == "queued")
@@ -1617,6 +1619,7 @@ class CiService:
             wait_reason_shown = None
             job_shown = None
             reused_from_shown = None
+            rerun_of_shown = None
         elif can_inspect_private and row["encrypted_payload"]:
             try:
                 payload = json.loads(self.secret_box.decrypt_str(row["encrypted_payload"]))
@@ -1687,6 +1690,8 @@ class CiService:
             partial=bool(row.get("job_filter")),
             reused=bool(row.get("reused_from_run_id")),
             reused_from_run_id=reused_from_shown,
+            rerun_of_run_id=rerun_of_shown,
+            partial_reason=rerun_failed.partial_reason(rerun_of_shown),
         )
 
     def list_runs(
@@ -1770,6 +1775,11 @@ class CiService:
         )
         if view.resources is not None:
             view.resources.containers = self._container_peak_views(row["id"], masker)
+        if not (row["is_private"] and principal.role == "viewer"):
+            links = rerun_failed.rerun_links(self, row["id"])
+            for link in links:
+                link.job = masker.mask(link.job) if link.job else None
+            view.reruns = links or None
         return view
 
     def _container_peak_views(
@@ -1927,7 +1937,7 @@ class CiService:
         repo_row = self.db.get_repo_by_id(row["repo_id"])
         if not repo_row:
             raise NotFoundError(f"Repository for run '{run_id}' no longer exists")
-        pr_commit = github_store.pr_commit_for_run(self.db, run_id)
+        pr_commit = github_store.pr_commit_for_run_or_original(self.db, run_id)
         if pr_commit and pr_commit["is_fork"]:
             # A copy wouldn't be linked to the approved commit, so it would run fork code as
             # trusted code, with secrets (ACT-3).
@@ -2003,6 +2013,10 @@ class CiService:
             self.build_masker_for_repo(repo_row),
             self.db.get_run_resources(new_row["id"]),
         )
+
+    def rerun_failed_jobs(self, principal: Principal, run_id: str) -> RerunFailedJobsResponse:
+        """Queue one partial run per failed job, at the same commit (ACT-37)."""
+        return rerun_failed.rerun_failed_jobs(self, principal, run_id)
 
     def get_run_private_overlay_admin_or_operator(
         self, principal: Principal, run_id: str

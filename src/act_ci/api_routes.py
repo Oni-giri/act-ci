@@ -10,6 +10,7 @@ from act_ci.models import (
     QueueStatusView,
     RegisterRepoRequest,
     RepoPublicView,
+    RerunFailedJobsResponse,
     ResourceLimitsView,
     RunLogsResponse,
     RunPublicView,
@@ -151,6 +152,18 @@ async def api_cancel_run(run_id: str, request: Request) -> RunPublicView:
         run_id=run_id,
     )
     return svc.cancel_run(principal, run_id)
+
+
+@api_router.post("/runs/{run_id}/rerun-failed", response_model=RerunFailedJobsResponse)
+async def api_rerun_failed_jobs(run_id: str, request: Request) -> RerunFailedJobsResponse:
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="runs.rerun_failed",
+        run_id=run_id,
+    )
+    return svc.rerun_failed_jobs(principal, run_id)
 
 
 @api_router.get("/queue", response_model=QueueStatusView)

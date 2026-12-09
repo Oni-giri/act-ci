@@ -305,6 +305,27 @@ def pr_commit_for_run(db: Database, run_id: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+def pr_commit_for_run_or_original(db: Database, run_id: str) -> dict[str, Any] | None:
+    """The pull request commit of a run, or of the run it reruns failed jobs of (ACT-37).
+
+    A rerun of failed jobs runs the same commit with the same trust as the original: a rerun
+    of a fork pull request run stays untrusted, and a pull request run keeps its event.
+    """
+    seen: set[str] = set()
+    current: str | None = run_id
+    while current and current not in seen:
+        seen.add(current)
+        commit = pr_commit_for_run(db, current)
+        if commit is not None:
+            return commit
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT rerun_of_run_id FROM runs WHERE id = ?", (current,)
+            ).fetchone()
+        current = row["rerun_of_run_id"] if row else None
+    return None
+
+
 def list_pr_commits(
     db: Database, *, states: tuple[str, ...] | None = None, limit: int = 50
 ) -> list[dict[str, Any]]:

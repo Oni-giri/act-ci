@@ -43,6 +43,12 @@
         <button type="submit" class="om-btn om-btn-p">Re-run commit</button>
       </form>
       {% endif %}
+      {% if rerun_jobs %}
+      <form method="post" action="/runs/{{ run.id|urlencode }}/rerun-failed" style="margin:0">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="om-btn" title="Starts one partial run per failed job ({{ rerun_jobs|join(', ') }}) at commit {{ run.commit_sha }}. Jobs a failed job needs run again too.">Rerun failed jobs</button>
+      </form>
+      {% endif %}
     </div>
 
     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:13px;color:var(--ink-subtle)">
@@ -51,7 +57,7 @@
       {% if run.private %}<span class="om-mark om-m-sealed">Private</span>{% endif %}
       {% if run.has_overlay %}<span class="om-mark om-l-feat">overlay</span>{% endif %}
       {% if run.has_replacement_workflow %}<span class="om-mark om-m-adv om-mk-hollow">Replacement workflow</span>{% endif %}
-      {% if run.partial %}<span class="om-mark om-m-adv om-mk-hollow">Partial run</span>{% endif %}
+      {% if run.partial %}<span class="om-mark om-m-adv om-mk-hollow">{% if run.rerun_of_run_id %}Partial: reruns failed jobs{% else %}Partial run{% endif %}</span>{% endif %}
       {% if run.reused %}<span class="om-mark om-l-feat">Reused result</span>{% endif %}
       <span id="run-header-ratio" class="om-tline">
         <span class="om-ratio" style="width:90px" aria-hidden="true">
@@ -68,6 +74,14 @@
       </span>
     </div>
   </div>
+
+  {% if error %}
+  <div class="om-alert" role="alert">
+    <div style="display:flex;flex-direction:column;gap:4px">
+      <strong style="font-weight:600">{{ error }}</strong>
+    </div>
+  </div>
+  {% endif %}
 
   <div id="cancel-bar-wrap" {% if run.status not in ('queued', 'running') %}style="display:none"{% endif %}>
     <div class="om-card" style="padding:14px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:12px">
@@ -125,10 +139,37 @@
 
   {% if run.partial %}
   <div class="om-card" style="padding:14px 18px;display:flex;flex-direction:column;gap:4px">
+    {% if run.rerun_of_run_id %}
+    <strong id="run-rerun-of" style="font-weight:600">Partial — reruns failed jobs of run <a href="/runs/{{ run.rerun_of_run_id|urlencode }}" class="om-mono">{{ run.rerun_of_run_id }}</a></strong>
+    {% else %}
     <strong style="font-weight:600">Partial run: only some jobs ran</strong>
+    {% endif %}
     <span style="color:var(--ink-2)">
       {% if run.job %}Only job <span class="om-mono">{{ run.job }}</span> and the jobs it needs ran.{% else %}A job was chosen for this run.{% endif %}
+      {% if run.rerun_of_run_id %}Same commit, workflow, event and settings as that run.{% endif %}
       A pass here doesn't mean the whole workflow passed.
+    </span>
+  </div>
+  {% endif %}
+
+  {% if run.reruns %}
+  <div id="run-reruns" class="om-card" style="padding:14px 18px;display:flex;flex-direction:column;gap:6px">
+    <strong style="font-weight:600">Failed jobs rerun</strong>
+    <span style="color:var(--ink-2)">Each failed job was rerun in its own partial run, at the same commit. Jobs skipped because a job they need failed weren't rerun.</span>
+    <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px">
+      {% for r in run.reruns %}
+      <li><a href="/runs/{{ r.run_id|urlencode }}" class="om-mono">{{ r.run_id }}</a>{% if r.job %} · job <span class="om-mono">{{ r.job }}</span>{% endif %} · {{ r.status }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% elif rerun_jobs %}
+  <div class="om-card" style="padding:14px 18px;display:flex;flex-direction:column;gap:4px">
+    <strong style="font-weight:600">Rerun failed jobs</strong>
+    <span style="color:var(--ink-2)">
+      <strong>Rerun failed jobs</strong> starts one partial run per failed job
+      ({% for j in rerun_jobs %}<span class="om-mono">{{ j }}</span>{% if not loop.last %}, {% endif %}{% endfor %})
+      at commit <span class="om-mono">{{ run.commit_sha }}</span>, with this run's workflow, event and settings.
+      Jobs a failed job needs run again too. Jobs skipped because a job they need failed aren't rerun: use <strong>Re-run commit</strong> for a full result.
     </span>
   </div>
   {% endif %}
@@ -856,6 +897,14 @@
       }
 
       if (r.status !== "queued" && r.status !== "running") {
+        const jobFailed = jobs.some(function (j) {
+          return j.status === "failed" && j.job_id !== "__system__" && j.job_id !== "__workflow__";
+        });
+        if (jobFailed) {
+          // Show the "Rerun failed jobs" button.
+          window.location.reload();
+          return true;
+        }
         if (r.reused) {
           // Show the reused result's link and Run again button.
           window.location.reload();

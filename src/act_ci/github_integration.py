@@ -60,7 +60,7 @@ def pr_group(pr_number: int) -> str:
 
 
 def _is_run_of_pr(db: Database, run_id: str, repo_id: int, pr_number: int) -> bool:
-    commit = store.pr_commit_for_run(db, run_id)
+    commit = store.pr_commit_for_run_or_original(db, run_id)
     return (
         commit is not None
         and int(commit["repo_id"]) == repo_id

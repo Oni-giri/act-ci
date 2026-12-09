@@ -116,7 +116,8 @@ CREATE TABLE IF NOT EXISTS runs (
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
-    token_id INTEGER
+    token_id INTEGER,
+    rerun_of_run_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
@@ -854,8 +855,33 @@ class Database:
                     except Exception:
                         conn.execute("ROLLBACK;")
                         raise
+
+                self._migrate_rerun_link(conn, now)
             finally:
                 conn.close()
+
+    @staticmethod
+    def _migrate_rerun_link(conn: sqlite3.Connection, now: str) -> None:
+        """Migration 18: link a rerun of failed jobs to the run it reruns (ACT-37)."""
+        index_sql = (
+            "CREATE INDEX IF NOT EXISTS idx_runs_rerun_of ON runs(rerun_of_run_id)"
+        )
+        if conn.execute("SELECT 1 FROM schema_migrations WHERE version = 18").fetchone():
+            conn.execute(index_sql)
+            return
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            run_cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
+            if "rerun_of_run_id" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN rerun_of_run_id TEXT")
+            conn.execute(index_sql)
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (18, ?)", (now,)
+            )
+            conn.execute("COMMIT;")
+        except Exception:
+            conn.execute("ROLLBACK;")
+            raise
 
     @staticmethod
     def _migrate_run_options(conn: sqlite3.Connection, now: str) -> None:
@@ -1507,6 +1533,31 @@ class Database:
         with self.connection(write=False) as conn:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return dict(row) if row else None
+
+    def failed_job_ids(self, run_id: str) -> list[str]:
+        """Job IDs with a failed step, in the order they first appear in the logs (ACT-37)."""
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT job_id, MIN(seq) AS first_seq FROM run_steps
+                WHERE run_id = ? AND status = 'failed'
+                GROUP BY job_id ORDER BY first_seq ASC
+                """,
+                (run_id,),
+            ).fetchall()
+        return [str(r["job_id"]) for r in rows]
+
+    def list_reruns_of(self, run_id: str) -> list[dict[str, Any]]:
+        """Runs that rerun failed jobs of ``run_id``, oldest first (ACT-37)."""
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, status, job_filter, created_at FROM runs
+                WHERE rerun_of_run_id = ? ORDER BY created_at ASC, rowid ASC
+                """,
+                (run_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def list_runs(
         self,
