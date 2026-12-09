@@ -1,6 +1,7 @@
 """Every UI route must have a place in the React UI (ACT-44).
 
-``frontend/route-map.json`` maps each route of ``create_app()`` (except ``/api/v1`` and ``/mcp``)
+``frontend/route-map.json`` maps each route of ``create_app()`` (except ``/api/v1``, ``/mcp`` and
+``/admin/api``, which is the React UI's own data API)
 to its React page, its planned ``/admin/api`` endpoint(s), or ``"server"``. Adding, removing or
 renaming a UI route without updating the map fails here, so the parity target can't move silently.
 """
@@ -16,14 +17,14 @@ from fastapi.routing import APIRoute
 from starlette.routing import Mount, Route
 
 ROUTE_MAP = Path(__file__).resolve().parent.parent / "frontend" / "route-map.json"
-EXCLUDED_PREFIXES = ("/api/v1/", "/mcp")
+EXCLUDED_PREFIXES = ("/api/v1/", "/mcp", "/admin/api/")
 IGNORED_METHODS = {"HEAD", "OPTIONS"}
 API_ENDPOINT = re.compile(r"^(GET|POST|PUT|PATCH|DELETE) /admin/api/[A-Za-z0-9_\-/{}.]+$")
 PAGE_PATH = re.compile(r"^/[A-Za-z0-9_\-/:]*$")
 
 
 def _excluded(path: str) -> bool:
-    return path == "/api/v1" or path.startswith(EXCLUDED_PREFIXES)
+    return path in ("/api/v1", "/admin/api") or path.startswith(EXCLUDED_PREFIXES)
 
 
 def ui_routes(app) -> set[str]:
@@ -134,6 +135,7 @@ def test_route_map_check_reports_missing_and_stale_routes() -> None:
             APIRoute("/brand-new", lambda: None, methods=["POST"]),
             APIRoute("/api/v1/runs", lambda: None, methods=["GET"]),
             APIRoute("/mcp", lambda: None, methods=["POST"]),
+            APIRoute("/admin/api/runs/{run_id}", lambda: None, methods=["GET"]),
         ]
 
     assert ui_routes(FakeApp()) == {"GET /runs", "POST /brand-new"}
