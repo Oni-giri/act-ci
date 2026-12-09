@@ -25,6 +25,7 @@ INIT_SCRIPT = """
 (() => {
   const SPECS = __SPECS__;
   const now = () => performance.timeOrigin + performance.now();
+  const T0 = "__uiBenchT0";
   const st = { url: null, readyAt: null, paintAt: null, bfcache: false };
   window.__uiBench = st;
   const isReady = (spec) => {
@@ -57,14 +58,18 @@ INIT_SCRIPT = """
   window.addEventListener("pageshow", (e) => {
     if (e.persisted) { st.url = null; st.bfcache = true; check(); }
   });
+  // Actions run in a new task, so the page.evaluate() that starts them returns before any
+  // navigation. The action time goes to sessionStorage, which the next page in this tab keeps.
+  const act = (fn) => {
+    sessionStorage.removeItem(T0);
+    setTimeout(() => { sessionStorage.setItem(T0, String(now())); fn(); }, 0);
+  };
   window.__uiBenchClick = (sel) => {
     const el = document.querySelector(sel);
     if (!el) throw new Error("link not found: " + sel);
-    const t = now();
-    el.click();
-    return t;
+    act(() => el.click());
   };
-  window.__uiBenchBack = () => { const t = now(); history.back(); return t; };
+  window.__uiBenchBack = () => act(() => history.back());
   check();
 })();
 """
@@ -86,6 +91,13 @@ NAV_TIMING = """() => {
 }"""
 
 WAIT_READY = """(u) => { const s = window.__uiBench; return !!(s && s.url === u && s.paintAt !== null); }"""
+
+
+def since_action(st: dict[str, Any]) -> dict[str, float]:
+    """Times from the click (or Back) to content and paint."""
+    if not st.get("t0"):
+        raise RuntimeError("the action time wasn't recorded")
+    return {"ready_ms": st["readyAt"] - st["t0"], "paint_ms": st["paintAt"] - st["t0"]}
 
 
 class Bench:
@@ -130,7 +142,9 @@ class Bench:
         while True:
             try:
                 page.wait_for_function(WAIT_READY, arg=target.url, polling="raf")
-                return page.evaluate("() => ({ ...window.__uiBench })")
+                return page.evaluate(
+                    "() => ({ ...window.__uiBench, t0: Number(sessionStorage.getItem('__uiBenchT0')) })"
+                )
             except Exception as exc:  # noqa: BLE001 - a navigation may replace the context once
                 if "context was destroyed" not in str(exc) or time.monotonic() > deadline:
                     raise
@@ -141,16 +155,16 @@ class Bench:
         page.wait_for_load_state("load")
         return st
 
-    def click(self, page: PwPage, selector: str) -> float:
+    def click(self, page: PwPage, selector: str) -> None:
         page.wait_for_timeout(self.settle_ms)
-        return page.evaluate("(sel) => window.__uiBenchClick(sel)", selector)
+        page.evaluate("(sel) => window.__uiBenchClick(sel)", selector)
 
     def go(self, page: PwPage, target: Page) -> dict[str, Any]:
         """Click the link to ``target`` on the current page; returns times relative to the click."""
-        t0 = self.click(page, target.link)
+        self.click(page, target.link)
         st = self.wait_ready(page, target)
         page.wait_for_load_state("load")
-        return {"ready_ms": st["readyAt"] - t0, "paint_ms": st["paintAt"] - t0}
+        return since_action(st)
 
     def _repeat(self, n: int, warmup: int, fn: Callable[[], dict[str, Any]]) -> list[dict[str, Any]]:
         samples = []
@@ -228,14 +242,10 @@ class Bench:
             def once() -> dict[str, Any]:
                 self.go(page, via)
                 page.wait_for_timeout(self.settle_ms)
-                t0 = page.evaluate("() => window.__uiBenchBack()")
+                page.evaluate("() => window.__uiBenchBack()")
                 st = self.wait_ready(page, target)
                 page.wait_for_load_state("load")
-                return {
-                    "ready_ms": st["readyAt"] - t0,
-                    "paint_ms": st["paintAt"] - t0,
-                    "bfcache": bool(st.get("bfcache")),
-                }
+                return {**since_action(st), "bfcache": bool(st.get("bfcache"))}
 
             return self._repeat(n, warmup, once)
         finally:
