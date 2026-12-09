@@ -21,6 +21,7 @@ import {
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const viteManifestPath = join(dist, ".vite", "manifest.json");
 
+/** @param {string} dir */
 function listFiles(dir) {
   return readdirSync(dir, { withFileTypes: true, recursive: true })
     .filter((entry) => entry.isFile())
@@ -28,6 +29,7 @@ function listFiles(dir) {
 }
 
 const graph = chunkGraph(JSON.parse(readFileSync(viteManifestPath, "utf8")));
+/** @type {{ module: { routes: import("./buildinfo.mjs").RouteLike[] } }} */
 const { module: routesModule } = await runnerImport(fileURLToPath(new URL("../src/routes.tsx", import.meta.url)), {
   configFile: false,
   logLevel: "error",
@@ -43,13 +45,15 @@ if (scripts.length !== 1) {
 }
 
 const served = listFiles(dist).filter((name) => !name.endsWith(".gz") && name !== MANIFEST_NAME);
-const buildId = computeBuildId(served.map((name) => [name, readFileSync(join(dist, name))]));
+const buildId = computeBuildId(served.map((name) => /** @type {[string, Buffer]} */ ([name, readFileSync(join(dist, name))])));
 const html = addBuildMeta(builtHtml, buildId);
 writeFileSync(indexPath, html);
 
+/** @type {Record<string, { bytes: number, gzip_bytes?: number }>} */
 const files = {};
 for (const name of served.filter((n) => n.startsWith("assets/")).sort()) {
   const content = readFileSync(join(dist, name));
+  /** @type {{ bytes: number, gzip_bytes?: number }} */
   const info = { bytes: content.length };
   if (COMPRESSIBLE.test(name)) {
     const gz = gzipSync(content, { level: constants.Z_BEST_COMPRESSION });
@@ -62,12 +66,14 @@ for (const name of served.filter((n) => n.startsWith("assets/")).sort()) {
 
 const manifest = {
   build_id: buildId,
-  theme_script_sha256: scriptHash(inlineScripts(html)[0]),
+  theme_script_sha256: scriptHash(inlineScripts(html)[0] ?? ""),
   routes,
   entry: graph.entry,
   first_load_js: graph.firstLoadJs,
+  first_load_css: graph.firstLoadCss,
   lazy_js: graph.lazyJs,
   css: graph.css,
+  pages: graph.pages,
   files,
 };
 writeFileSync(join(dist, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`);

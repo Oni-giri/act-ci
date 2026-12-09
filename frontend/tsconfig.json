@@ -1,4 +1,6 @@
 {
+  // The app: browser code only, so no Node types. Tests, vite.config.ts and scripts/ run in Node
+  // and are checked with tsconfig.node.json; `npm run typecheck` checks both.
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
@@ -15,7 +17,8 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["vite/client", "node"]
+    "types": ["vite/client"]
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx"]
 }

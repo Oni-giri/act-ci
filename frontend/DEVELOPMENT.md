@@ -37,7 +37,8 @@ Rules the unit tests enforce (`src/structure.test.ts`):
 
 ```bash
 npm ci              # install exactly what package-lock.json lists
-npm run typecheck
+npm run typecheck   # tsconfig.json (the app, browser types only) and tsconfig.node.json
+                    # (vite.config.ts, scripts/ and the tests, with Node's types)
 npm test            # Vitest
 npm run build       # dist/: Vite build, then scripts/postbuild.mjs
 npm run size        # fails above the size limits
@@ -92,8 +93,11 @@ setting). Change both together. The CSP hash is computed from the built file, ne
 
 From the plan's quality gates, checked by `npm run size` in CI:
 
-- JavaScript on first load (the entry and its static imports): 150 KB gzipped at most.
-- Each lazily loaded chunk: 50 KB gzipped at most.
+- First load (the entry, its static imports, and their CSS): 150 KB gzipped at most. The plan's
+  gate counts only JavaScript; counting CSS too is stricter.
+- Each page, on top of the first load: its own chunk, everything it imports statically and their
+  CSS, 50 KB gzipped at most. A chunk shared by two pages counts for both.
+- Each lazily loaded chunk on its own: 50 KB gzipped at most.
 
 React, React Router and TanStack Query go in the `vendor` chunk, which changes rarely and stays
 cached. Don't raise a limit without asking.

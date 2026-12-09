@@ -5,22 +5,39 @@ export const MANIFEST_NAME = "build-manifest.json";
 export const BUILD_META = "act-ci-build";
 export const COMPRESSIBLE = /\.(js|css)$/;
 
-/** Every inline <script> (no src attribute) in an HTML document, as its exact text. */
+/**
+ * One chunk in Vite's manifest (dist/.vite/manifest.json).
+ * @typedef {{ file: string, isEntry?: boolean, isDynamicEntry?: boolean, imports?: string[], dynamicImports?: string[], css?: string[] }} ViteChunk
+ * @typedef {Record<string, ViteChunk>} ViteManifest
+ */
+
+/**
+ * Every inline <script> (no src attribute) in an HTML document, as its exact text.
+ * @param {string} html
+ * @returns {string[]}
+ */
 export function inlineScripts(html) {
+  /** @type {string[]} */
   const scripts = [];
   const pattern = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
   for (const match of html.matchAll(pattern)) {
-    if (!/\bsrc\s*=/i.test(match[1])) scripts.push(match[2]);
+    if (!/\bsrc\s*=/i.test(match[1] ?? "")) scripts.push(match[2] ?? "");
   }
   return scripts;
 }
 
-/** The CSP source hash of a script: base64 SHA-256 of its UTF-8 text. */
+/**
+ * The CSP source hash of a script: base64 SHA-256 of its UTF-8 text.
+ * @param {string} text
+ */
 export function scriptHash(text) {
   return createHash("sha256").update(text, "utf8").digest("base64");
 }
 
-/** A build ID that changes whenever any served file changes. */
+/**
+ * A build ID that changes whenever any served file changes.
+ * @param {Iterable<[string, Uint8Array]>} files name and content of each file
+ */
 export function computeBuildId(files) {
   const hash = createHash("sha256");
   for (const [name, content] of [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
@@ -29,7 +46,11 @@ export function computeBuildId(files) {
   return hash.digest("hex").slice(0, 20);
 }
 
-/** Adds <meta name="act-ci-build"> after <meta charset>, so the app knows which build it is. */
+/**
+ * Adds <meta name="act-ci-build"> after <meta charset>, so the app knows which build it is.
+ * @param {string} html
+ * @param {string} buildId
+ */
 export function addBuildMeta(html, buildId) {
   if (!/^[0-9a-f]+$/.test(buildId)) throw new Error(`Bad build ID: ${buildId}`);
   const tag = `<meta name="${BUILD_META}" content="${buildId}">`;
@@ -39,41 +60,80 @@ export function addBuildMeta(html, buildId) {
 }
 
 /**
- * The JS a first visit downloads (the entry and everything it imports statically) and the lazily
- * loaded chunks, from Vite's manifest.
+ * What a first visit downloads (the entry and everything it imports statically, and their CSS),
+ * the lazily loaded chunks, and for each lazily loaded page what opening it downloads on top of
+ * the first load: its own chunk and everything that imports statically, with their CSS.
+ * @param {ViteManifest} viteManifest
  */
 export function chunkGraph(viteManifest) {
   const entries = Object.entries(viteManifest);
   const entryKey = entries.find(([, chunk]) => chunk.isEntry)?.[0];
   if (!entryKey) throw new Error("Vite's manifest has no entry");
-  const firstLoad = new Set();
-  const visit = (key) => {
-    const chunk = viteManifest[key];
-    if (!chunk || firstLoad.has(chunk.file)) return;
-    firstLoad.add(chunk.file);
-    for (const imported of chunk.imports ?? []) visit(imported);
-  };
-  visit(entryKey);
+  const first = staticClosure(viteManifest, entryKey, { js: new Set(), css: new Set() });
+  /** @type {Set<string>} */
   const css = new Set();
   for (const [, chunk] of entries) for (const file of chunk.css ?? []) css.add(file);
   const lazy = entries
     .map(([, chunk]) => chunk.file)
-    .filter((file) => file.endsWith(".js") && !firstLoad.has(file));
+    .filter((file) => file.endsWith(".js") && !first.js.has(file));
+  /** @type {Record<string, { js: string[], css: string[] }>} */
+  const pages = {};
+  for (const [key, chunk] of entries.sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (!chunk.isDynamicEntry) continue;
+    const page = staticClosure(viteManifest, key, first);
+    pages[key] = { js: [...page.js].sort(), css: [...page.css].sort() };
+  }
   return {
-    entry: viteManifest[entryKey].file,
-    firstLoadJs: [...firstLoad].sort(),
+    entry: /** @type {ViteChunk} */ (viteManifest[entryKey]).file,
+    firstLoadJs: [...first.js].sort(),
+    firstLoadCss: [...first.css].sort(),
     lazyJs: [...new Set(lazy)].sort(),
     css: [...css].sort(),
+    pages,
   };
 }
+
+/**
+ * The JS and CSS files a chunk loads (itself and its static imports, recursively), leaving out
+ * the ones in `loaded`.
+ * @param {ViteManifest} viteManifest
+ * @param {string} key
+ * @param {{ js: Set<string>, css: Set<string> }} loaded
+ */
+function staticClosure(viteManifest, key, loaded) {
+  /** @type {{ js: Set<string>, css: Set<string> }} */
+  const out = { js: new Set(), css: new Set() };
+  /** @type {Set<string>} */
+  const seen = new Set();
+  /** @param {string} k */
+  const visit = (k) => {
+    const chunk = viteManifest[k];
+    if (!chunk || seen.has(k)) return;
+    seen.add(k);
+    if (!loaded.js.has(chunk.file)) out.js.add(chunk.file);
+    for (const file of chunk.css ?? []) if (!loaded.css.has(file)) out.css.add(file);
+    for (const imported of chunk.imports ?? []) visit(imported);
+  };
+  visit(key);
+  return out;
+}
+
+/**
+ * A React Router route, as far as pagePaths needs it.
+ * @typedef {{ path?: string, index?: boolean, children?: RouteLike[] }} RouteLike
+ */
 
 /**
  * The URL paths of the app's pages, from its React Router route tree, for the build manifest.
  * The server checks them against its own page list (SPA_PAGE_PATTERNS in src/act_ci/spa.py).
  * Pages are leaf routes (and index routes); the catch-all "*" (not found) isn't a page. Paths
  * use plain text and ":name" parts only, which the server can serve.
+ * @param {RouteLike[]} routes
+ * @param {string} [parent]
+ * @returns {string[]}
  */
 export function pagePaths(routes, parent = "/") {
+  /** @type {Set<string>} */
   const paths = new Set();
   for (const route of routes) {
     if (route.path === "*") continue;
@@ -92,6 +152,10 @@ export function pagePaths(routes, parent = "/") {
   return [...paths].sort();
 }
 
+/**
+ * @param {string} parent
+ * @param {string} path
+ */
 function joinPath(parent, path) {
   if (path.startsWith("/")) return path === "/" ? "/" : path.replace(/\/+$/, "");
   const joined = `${parent.replace(/\/+$/, "")}/${path}`.replace(/\/+$/, "");

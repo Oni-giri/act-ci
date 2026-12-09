@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addBuildMeta, chunkGraph, computeBuildId, inlineScripts, pagePaths, scriptHash } from "./buildinfo.mjs";
-import { checkSizes, CHUNK_LIMIT, FIRST_LOAD_LIMIT } from "./check-size.mjs";
+import { checkSizes, CHUNK_LIMIT, FIRST_LOAD_LIMIT, PAGE_LIMIT } from "./check-size.mjs";
 
 describe("inlineScripts", () => {
   it("finds scripts without src, exactly as written", () => {
@@ -37,39 +37,84 @@ describe("addBuildMeta", () => {
 });
 
 describe("chunkGraph", () => {
+  /** @type {import("./buildinfo.mjs").ViteManifest} */
   const manifest = {
-    "index.html": { file: "assets/index-1.js", isEntry: true, imports: ["_vendor"], dynamicImports: ["src/pages/Home.tsx"], css: ["assets/index-1.css"] },
+    "index.html": { file: "assets/index-1.js", isEntry: true, imports: ["_vendor"], dynamicImports: ["src/pages/Home.tsx", "src/pages/Runs.tsx"], css: ["assets/index-1.css"] },
     _vendor: { file: "assets/vendor-1.js" },
     "src/pages/Home.tsx": { file: "assets/Home-1.js", isDynamicEntry: true, imports: ["_vendor", "_shared"] },
-    _shared: { file: "assets/shared-1.js" },
+    "src/pages/Runs.tsx": { file: "assets/Runs-1.js", isDynamicEntry: true, imports: ["_shared", "_table"], css: ["assets/Runs-1.css"], dynamicImports: ["src/pages/Home.tsx"] },
+    _shared: { file: "assets/shared-1.js", css: ["assets/shared-1.css", "assets/index-1.css"] },
+    _table: { file: "assets/table-1.js", imports: ["_shared", "_vendor"] },
   };
 
-  it("splits first-load JS from lazy chunks", () => {
+  it("splits the first load from lazy chunks, and works out what each page adds", () => {
     expect(chunkGraph(manifest)).toEqual({
       entry: "assets/index-1.js",
       firstLoadJs: ["assets/index-1.js", "assets/vendor-1.js"],
-      lazyJs: ["assets/Home-1.js", "assets/shared-1.js"],
-      css: ["assets/index-1.css"],
+      firstLoadCss: ["assets/index-1.css"],
+      lazyJs: ["assets/Home-1.js", "assets/Runs-1.js", "assets/shared-1.js", "assets/table-1.js"],
+      css: ["assets/Runs-1.css", "assets/index-1.css", "assets/shared-1.css"],
+      pages: {
+        // Its chunk and its static imports, without what the first load already has, and
+        // without what it only imports dynamically.
+        "src/pages/Home.tsx": { js: ["assets/Home-1.js", "assets/shared-1.js"], css: ["assets/shared-1.css"] },
+        "src/pages/Runs.tsx": {
+          js: ["assets/Runs-1.js", "assets/shared-1.js", "assets/table-1.js"],
+          css: ["assets/Runs-1.css", "assets/shared-1.css"],
+        },
+      },
     });
   });
 });
 
 describe("checkSizes", () => {
-  const manifest = (first, lazy) => ({
+  /**
+   * @param {Record<string, number>} sizes gzipped size of each file
+   * @param {Partial<import("./check-size.mjs").SizeManifest>} [parts]
+   * @returns {import("./check-size.mjs").SizeManifest}
+   */
+  const manifest = (sizes, parts = {}) => ({
     first_load_js: ["a.js"],
+    first_load_css: [],
     lazy_js: ["b.js"],
     css: [],
-    files: { "a.js": { gzip_bytes: first }, "b.js": { gzip_bytes: lazy } },
+    pages: { "src/pages/B.tsx": { js: ["b.js"], css: [] } },
+    files: Object.fromEntries(Object.entries(sizes).map(([file, gzip_bytes]) => [file, { gzip_bytes }])),
+    ...parts,
   });
 
   it("passes at the limits and fails above them", () => {
-    expect(checkSizes(manifest(FIRST_LOAD_LIMIT, CHUNK_LIMIT)).failures).toEqual([]);
-    expect(checkSizes(manifest(FIRST_LOAD_LIMIT + 1, CHUNK_LIMIT)).failures).toHaveLength(1);
-    expect(checkSizes(manifest(1, CHUNK_LIMIT + 1)).failures).toHaveLength(1);
+    expect(checkSizes(manifest({ "a.js": FIRST_LOAD_LIMIT, "b.js": CHUNK_LIMIT })).failures).toEqual([]);
+    expect(checkSizes(manifest({ "a.js": FIRST_LOAD_LIMIT + 1, "b.js": CHUNK_LIMIT })).failures).toHaveLength(1);
+    // The chunk and the page that is only that chunk.
+    expect(checkSizes(manifest({ "a.js": 1, "b.js": CHUNK_LIMIT + 1 })).failures).toHaveLength(2);
   });
 
-  it("fails when a size is missing", () => {
-    expect(() => checkSizes({ ...manifest(1, 1), files: {} })).toThrow();
+  it("counts first-load CSS in the first-load budget", () => {
+    const sizes = { "a.js": FIRST_LOAD_LIMIT - 10, "a.css": 11, "b.js": 1 };
+    const result = checkSizes(manifest(sizes, { first_load_css: ["a.css"], css: ["a.css"] }));
+    expect(result.firstLoad).toBe(FIRST_LOAD_LIMIT + 1);
+    expect(result.failures).toEqual([expect.stringMatching(/^First load is/)]);
+  });
+
+  it("limits what a page loads in all, not just its own chunk", () => {
+    // Each file is within the chunk limit, but the page needs all three.
+    const sizes = { "a.js": 1, "b.js": 20 * 1024, "shared.js": 20 * 1024, "b.css": 11 * 1024 };
+    const result = checkSizes(
+      manifest(sizes, {
+        lazy_js: ["b.js", "shared.js"],
+        css: ["b.css"],
+        pages: { "src/pages/B.tsx": { js: ["b.js", "shared.js"], css: ["b.css"] } },
+      }),
+    );
+    expect(PAGE_LIMIT).toBe(50 * 1024);
+    expect(result.failures).toEqual([expect.stringMatching(/^Page src\/pages\/B\.tsx loads 51\.0 KB/)]);
+  });
+
+  it("fails when a size or a list is missing", () => {
+    expect(() => checkSizes({ ...manifest({ "a.js": 1, "b.js": 1 }), files: {} })).toThrow();
+    const { pages: _pages, ...withoutPages } = manifest({ "a.js": 1, "b.js": 1 });
+    expect(() => checkSizes(/** @type {any} */ (withoutPages))).toThrow();
   });
 });
 
