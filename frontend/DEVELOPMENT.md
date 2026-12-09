@@ -158,4 +158,4 @@ test ignores that one violation (`KNOWN_UNTIL_ACT_42`).
 `.github/workflows/frontend.yml` (`on: workflow_call`) runs `npm ci`, the type check, Vitest, the
 build and the size check, then the browser tests with the build. `tests.yml` calls it for pull
 requests and `main`; `ci-publish.yml` calls it for tags, and publishing waits for it.
-Dependabot (`.github/dependabot.yml`) proposes pip, npm and GitHub Actions updates weekly.
+Dependabot (`.github/dependabot.yml`) proposes pip, npm, Docker base image and GitHub Actions updates weekly.

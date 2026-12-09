@@ -883,3 +883,13 @@ def test_adding_a_page_the_app_does_not_know_makes_the_build_damaged(spa_client:
     spa_client.app.state.spa.add_pages(["/not-in-the-app"])
     resp = spa_client.get("/spa-test")
     assert resp.status_code == 503 and "files are damaged" in resp.text
+
+
+def test_dependabot_watches_every_dependency_kind() -> None:
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    config = yaml.safe_load((root / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    watched = {(u["package-ecosystem"], u["directory"]) for u in config["updates"]}
+    # docker covers the Dockerfile's base images (the Node build stage and Python).
+    assert watched == {("pip", "/"), ("npm", "/frontend"), ("docker", "/"), ("github-actions", "/")}
