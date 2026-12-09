@@ -89,47 +89,75 @@ Because the app always binds `0.0.0.0:8080` inside its container, `docker-compos
 
 ## 3. Backups (Database **and** Master Key)
 
-Act-CI encrypts saved Git credentials, workflow secrets, and private overlays with Fernet using a master key. **A database backup without the master key cannot decrypt saved credentials or secrets.**
+Act-CI encrypts saved Git credentials, workflow secrets, and private overlays with Fernet using a master key. A full backup has two parts, kept apart:
 
-Back up **both**:
+1. **The database backup**, made by Act-CI (below). It's safe to make while runs are active.
+2. **The master key.** It's **never** in the database backup, so someone who steals a backup can't read your secrets. But without the key you can't either, so back it up separately (for example in a password manager), away from the database backups:
+   - `/data/master.key` (auto-generated on first boot if `ACT_CI_MASTER_KEY` is unset):
+     ```bash
+     docker compose -p act-ci -f docker-compose.vps.yml exec -T web cat /data/master.key
+     ```
+   - **or** the `ACT_CI_MASTER_KEY` value in your `.env` file if you set it explicitly.
 
-1. The SQLite database: `/data/act_ci.db`
-2. The master key:
-   - `/data/master.key` (auto-generated on first boot if `ACT_CI_MASTER_KEY` is unset), **or**
-   - the `ACT_CI_MASTER_KEY` value in your `.env` file if you set it explicitly.
+   The key doesn't change, so one copy is enough. The admin **Backup** page shows its Key ID; each backup records it, and a restore checks it.
 
-### Consistent online backup script
+### Make a backup
 
-Use SQLite's online backup API inside the running `web` container (safe with WAL mode) and archive `/data/master.key` alongside it:
+- **Admin pages:** open **Backup** and select **Download backup**. Only one backup is made at a time.
+- **Command line** (for example from cron):
+  ```bash
+  BACKUP_DIR="$HOME/act-ci-backups"
+  mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
+  FILE="$BACKUP_DIR/act-ci-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+  docker compose -p act-ci -f docker-compose.vps.yml exec -T web \
+    python -m act_ci backup --out - > "$FILE.partial" && mv "$FILE.partial" "$FILE"
+  chmod 600 "$BACKUP_DIR"/*.tar.gz
+  ```
+  `--out` also takes a file or folder path inside the container, such as `--out /data/backups/` (the folder must exist).
 
-```bash
-BACKUP_DIR="$HOME/act-ci-backups/$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$BACKUP_DIR"
-chmod 700 "$BACKUP_DIR"
+The backup is a `.tar.gz` file with:
 
-# Consistent SQLite snapshot
-docker compose -p act-ci -f docker-compose.vps.yml exec -T web \
-  python3 -c '
-import sqlite3
-src = sqlite3.connect("/data/act_ci.db")
-dst = sqlite3.connect("/tmp/act_ci.backup.db")
-src.backup(dst)
-dst.close()
-src.close()
-'
-docker cp "$(docker compose -p act-ci -f docker-compose.vps.yml ps -q web):/tmp/act_ci.backup.db" \
-  "$BACKUP_DIR/act_ci.db"
-docker compose -p act-ci -f docker-compose.vps.yml exec -T web rm -f /tmp/act_ci.backup.db
+- `act_ci.db`: a consistent copy of the database made with SQLite's `VACUUM INTO`, while runs keep writing. Secrets in it stay encrypted.
+- `manifest.json`: the Act-CI version, schema version, time, a checksum of the database and the Key ID.
 
-# Copy master.key if stored in /data (skip only if you manage ACT_CI_MASTER_KEY externally)
-docker cp "$(docker compose -p act-ci -f docker-compose.vps.yml ps -q web):/data/master.key" \
-  "$BACKUP_DIR/master.key" 2>/dev/null || echo "Note: /data/master.key not found (using ACT_CI_MASTER_KEY env?)"
+It does **not** include the master key, run artifacts or the dependency cache kept in the data folder, `/data/slots` (temporary workspaces), or `dind-storage` (Docker images can be pulled again). It does include repository URLs, run logs and hashed API tokens, so keep it private and store it off the VPS. Each backup is recorded in the **Activity log** (`backup.download` or `backup.create`).
 
-chmod 600 "$BACKUP_DIR"/*
-ls -la "$BACKUP_DIR"
-```
+### Restore a backup
 
-Store `BACKUP_DIR` off the VPS in encrypted storage. You do **not** need to back up `dind-storage` (cached Docker images can be re-pulled) or `/data/slots` (ephemeral workspaces).
+`python -m act_ci restore FILE` checks everything before it changes anything:
+
+- the file is an Act-CI backup and the database matches its checksum,
+- SQLite's `PRAGMA integrity_check` passes,
+- it was made by this version of Act-CI or an older one (older databases are upgraded; a backup from a **newer** Act-CI is refused, so update first),
+- the master key in place can decrypt the backup's secrets (it says so clearly if not).
+
+It refuses to run while Act-CI is running on the same data folder. Then it moves the current database aside as `/data/act_ci.db.before-restore-<time>` and puts the backup in its place.
+
+1. **Stop `web`:**
+   ```bash
+   docker compose -p act-ci -f docker-compose.vps.yml stop web
+   ```
+2. **Restore** (the backup's folder is mounted read-only at `/backup`):
+   ```bash
+   docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --no-deps \
+     -v "$HOME/act-ci-backups:/backup:ro" web \
+     python -m act_ci restore /backup/act-ci-backup-20261209T101500Z.tar.gz
+   ```
+   **On a new server**, put the master key in place first: set the same `ACT_CI_MASTER_KEY` in `.env`, or copy your saved `master.key` into the `app-data` volume in the same command:
+   ```bash
+   docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --no-deps \
+     -v "$HOME/act-ci-backups:/backup:ro" --entrypoint /bin/sh web -ec '
+       install -m 600 /backup/master.key /data/master.key
+       python -m act_ci restore /backup/act-ci-backup-20261209T101500Z.tar.gz
+     '
+   ```
+3. **Start `web`:**
+   ```bash
+   docker compose -p act-ci -f docker-compose.vps.yml up -d web
+   curl -fsS http://127.0.0.1:8755/healthz
+   ```
+
+Runs that were active when the backup was made show as failed (`Run interrupted by service restart`), and runs that were queued start again. Once everything works, delete `/data/act_ci.db.before-restore-<time>`. To undo the restore, stop `web` and move that file back to `/data/act_ci.db`.
 
 ---
 
@@ -144,7 +172,7 @@ Store `BACKUP_DIR` off the VPS in encrypted storage. You do **not** need to back
        "http://127.0.0.1:8755/api/v1/runs?status=running"
      ```
    - Wait until the list is empty (`[]`).
-2. **Take a backup** of `/data/act_ci.db` and `/data/master.key` (see Section 3) before upgrading — schema migrations run automatically on startup.
+2. **Take a backup** (see [Section 3](#3-backups-database-and-master-key)) before upgrading, and check you have a copy of the master key — schema migrations run automatically on startup.
    - **From 0.2.1 or older:** the first start moves all step logs into a new format. It needs free disk space about the size of all saved logs, and afterwards 0.2.1 shows empty logs for every run. To go back, restore this backup (Section 5) rather than starting 0.2.1 on the upgraded database.
 3. **Update `ACT_CI_IMAGE`** in `.env` (or pull an updated `docker-compose.vps.yml`) to the new release digest from [GitHub Releases](https://github.com/Oni-giri/act-ci/releases).
 4. **Pull and restart only `web`** (unless the DinD sidecar image changed):
@@ -164,17 +192,18 @@ If an update misbehaves:
    ```bash
    docker compose -p act-ci -f docker-compose.vps.yml stop web
    ```
-2. **If the upgrade ran a schema migration**, restore the pre-upgrade database backup (and `master.key` if changed) into the `app-data` volume:
+2. **Pin `ACT_CI_IMAGE` back to the previous digest** in `.env`.
+3. **If the upgrade ran a schema migration**, restore the pre-upgrade database backup with that previous image (the commands use the image set in `.env`). Don't restore with the new image: it would upgrade the database again. If the previous version has the `restore` command, follow step 2 of [Restore a backup](#restore-a-backup). Otherwise copy the database in by hand (from a `.tar.gz` backup, `act_ci.db` is extracted first):
    ```bash
-   docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --entrypoint /bin/sh \
-     -v "$BACKUP_DIR:/backup:ro" web -ec '
+   docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --no-deps --entrypoint /bin/sh \
+     -v "$HOME/act-ci-backups:/backup:ro" web -ec '
        rm -f /data/act_ci.db-wal /data/act_ci.db-shm
-       cp /backup/act_ci.db /data/act_ci.db
-       if [ -f /backup/master.key ]; then cp /backup/master.key /data/master.key; fi
-       chmod 600 /data/act_ci.db /data/master.key 2>/dev/null || true
+       if [ -f /backup/act_ci.db ]; then cp /backup/act_ci.db /data/act_ci.db
+       else tar -xzf /backup/act-ci-backup-20261209T101500Z.tar.gz -C /data act_ci.db; fi
+       chmod 600 /data/act_ci.db
      '
    ```
-3. **Pin `ACT_CI_IMAGE` back to the previous digest** in `.env` and start `web`:
+4. **Start `web`:**
    ```bash
    docker compose -p act-ci -f docker-compose.vps.yml up -d web
    curl -fsS http://127.0.0.1:8755/healthz

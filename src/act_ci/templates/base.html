@@ -264,6 +264,10 @@
             <span class="om-count om-count-danger">{{ nav_denied_count }}<span class="om-sr"> blocked requests</span></span>
           {% endif %}
         </a>
+        {% from "_macros.html" import icon_lock %}
+        <a class="om-nav {% if active_nav == 'backup' %}om-nav-on{% endif %}" href="/backup" {% if active_nav == 'backup' %}aria-current="page"{% endif %}>
+          {{ icon_lock() }}Backup
+        </a>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 8px 0;margin-top:4px;border-top:1px solid var(--glass-line)">
           <span id="om-theme-label" style="font-size:13px;color:var(--ink-2)">Dark mode</span>
           <button type="button" role="switch" aria-checked="false" aria-labelledby="om-theme-label" class="om-switch" data-om-theme-toggle></button>
@@ -293,6 +297,7 @@
     <a class="om-nav {% if active_nav == 'tokens' %}om-nav-on{% endif %}" href="/tokens">Tokens</a>
     <a class="om-nav {% if active_nav == 'github' %}om-nav-on{% endif %}" href="/github">GitHub</a>
     <a class="om-nav {% if active_nav == 'activity' %}om-nav-on{% endif %}" href="/activity">Activity</a>
+    <a class="om-nav {% if active_nav == 'backup' %}om-nav-on{% endif %}" href="/backup">Backup</a>
     <span style="display:inline-flex;align-items:center;gap:6px;padding:0 6px;font-size:12.5px;color:var(--ink-2)">
       <span>Dark</span>
       <button type="button" role="switch" aria-checked="false" aria-label="Dark mode" class="om-switch" data-om-theme-toggle></button>

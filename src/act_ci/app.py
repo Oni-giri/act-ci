@@ -16,6 +16,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from act_ci import __version__
 from act_ci.admin_access import AdminAccess
 from act_ci.api_routes import api_router
+from act_ci.backup import BackupGate, hold_data_dir_lock
+from act_ci.backup_routes import backup_router
 from act_ci.config import (
     Settings,
     load_settings,
@@ -85,6 +87,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     validate_published_host_auth(cfg)
     validate_scheduler_settings(cfg)
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    # Held while the app exists, so `act_ci restore` can tell Act-CI is running.
+    data_dir_lock = hold_data_dir_lock(cfg.data_dir)
 
     db = Database(cfg.db_path)
     secret_box = SecretBox.from_data_dir(cfg.data_dir, env_key=cfg.master_key_env)
@@ -157,6 +161,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.log_reads = LogReadPool()
     app.state.github = github
     app.state.schedules = schedules
+    app.state.data_dir_lock = data_dir_lock
+    app.state.backup_gate = BackupGate()
 
     @app.exception_handler(AdminLoginRedirect)
     async def handle_admin_login_redirect(
@@ -216,4 +222,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mcp_router)
     app.include_router(ui_router)
     app.include_router(github_admin_router)
+    app.include_router(backup_router)
     return app
