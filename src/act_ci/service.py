@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 _UNSET: Any = object()
 
+from act_ci.artifact_reports import iter_artifact_reports
 from act_ci.artifacts import ArtifactStore, KeptFile
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci import github_store, rerun_failed
@@ -2055,7 +2056,13 @@ class CiService:
             raise ForbiddenError("Viewer tokens cannot read logs of private runs")
 
         masker = self.build_masker_for_repo(self.db.get_repo_by_id(row["repo_id"]))
-        view = build_run_failures(row, self.db.list_run_steps(run_id), masker.mask)
+        view = build_run_failures(
+            row,
+            self.db.list_run_steps(run_id),
+            masker.mask,
+            # Test reports the run kept as artifacts (ACT-36), read only if a step failed.
+            reports=iter_artifact_reports(self.artifact_store(), row["id"]),
+        )
         self._audit(
             principal,
             "runs.failures",

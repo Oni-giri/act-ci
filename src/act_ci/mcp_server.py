@@ -271,7 +271,8 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                 "Get a CI run's failed tests in one small answer: job, step, test name, file "
                 "and line if known, and a short error. Read from the step logs: go test -json, "
                 "JUnit XML and Playwright JSON printed to the log, and go test, pytest, "
-                "Playwright, Jest, Vitest and cargo test output. Failed steps with no "
+                "Playwright, Jest, Vitest and cargo test output, and from test reports the "
+                "run kept as artifacts. Failed steps with no "
                 "recognised tests get the last lines of their log instead. Use this before "
                 "get_run_log. Viewers can read non-private runs only."
             ),

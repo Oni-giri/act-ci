@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Protocol
 from xml.parsers import expat
 
 from pydantic import BaseModel
@@ -762,6 +762,15 @@ class FailedTestView(BaseModel):
     line: int | None = None
     error: str = ""
     source: str = ""
+    artifact: str | None = None  # set when read from a kept report file, not a step log
+
+
+class ReportFile(Protocol):
+    """A report file from the run's kept artifacts (see ``artifact_reports``)."""
+
+    label: str
+    file_name: str
+    data: bytes
 
 
 class FailedStepView(BaseModel):
@@ -792,9 +801,17 @@ def _is_job_summary_step(step: dict[str, Any]) -> bool:
 
 
 def build_run_failures(
-    run: dict[str, Any], steps: list[dict[str, Any]], mask: Mask
+    run: dict[str, Any],
+    steps: list[dict[str, Any]],
+    mask: Mask,
+    *,
+    reports: Iterable[ReportFile] | None = None,
 ) -> RunFailuresResponse:
-    """Summarize a run's failed tests from its step logs (``Database.list_run_steps`` rows)."""
+    """Summarize a run's failed tests from its step logs (``Database.list_run_steps`` rows).
+
+    ``reports`` are test report files kept from the run's artifacts. They're read only when a
+    step failed, after the logs, and a report that can't be read is skipped.
+    """
     failed_steps = [s for s in steps if s.get("status") == "failed"]
     tests: list[FailedTestView] = []
     total = 0
@@ -851,6 +868,9 @@ def build_run_failures(
                 if fmt not in formats:
                     formats.append(fmt)
 
+        if reports is not None:
+            total += _add_report_tests(reports, mask, tests, formats)
+
     jobs_with_failed_steps = {
         s.get("job_id") for s in failed_steps if not _is_job_summary_step(s)
     }
@@ -892,6 +912,64 @@ def build_run_failures(
     )
 
 
+def _add_report_tests(
+    reports: Iterable[ReportFile],
+    mask: Mask,
+    tests: list[FailedTestView],
+    formats: list[str],
+) -> int:
+    """Add the failed tests of kept report files. Returns how many new failed tests they had.
+
+    A test already found in a log (same name and file) isn't counted again. Never raises
+    because of a report: a bad one is skipped.
+    """
+    known = {(t.name, t.file) for t in tests}
+    added = 0
+    iterator = iter(reports)
+    while True:
+        try:
+            report = next(iterator)
+        except StopIteration:
+            break
+        except Exception:  # noqa: BLE001 - reading artifacts must never break the summary
+            break
+        try:
+            summary = summarize_report(report.file_name, report.data, mask=mask, max_tests=MAX_TESTS)
+        except Exception:  # noqa: BLE001 - same: a report we can't read is skipped
+            continue
+        if summary is None:
+            continue
+        label = _clean(report.label, MAX_FILE_CHARS, mask, one_line=True)
+        new = 0
+        for test in summary.failed:
+            key = (test.name, test.file)
+            if key in known:
+                continue
+            known.add(key)
+            new += 1
+            if len(tests) < MAX_TESTS:
+                tests.append(
+                    FailedTestView(
+                        job_id="",
+                        job="",
+                        step="",
+                        name=test.name,
+                        file=test.file,
+                        line=test.line,
+                        error=test.error,
+                        source=test.source,
+                        artifact=label,
+                    )
+                )
+        new += max(0, summary.total_failed - len(summary.failed))
+        added += new
+        if new:
+            for fmt in summary.formats:
+                if fmt not in formats:
+                    formats.append(fmt)
+    return added
+
+
 def failures_text(view: RunFailuresResponse) -> str:
     """Plain-text form of the summary, for the run page."""
     out: list[str] = []
@@ -904,7 +982,8 @@ def failures_text(view: RunFailuresResponse) -> str:
             if test.file:
                 where = f" ({test.file}{f':{test.line}' if test.line else ''})"
             out.append("")
-            out.append(f"{test.job} / {test.step}: {test.name}{where}")
+            origin = f"artifact {test.artifact}" if test.artifact else f"{test.job} / {test.step}"
+            out.append(f"{origin}: {test.name}{where}")
             for line in test.error.splitlines():
                 out.append(f"    {line}")
     for step in view.failed_steps:

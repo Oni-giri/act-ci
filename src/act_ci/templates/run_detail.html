@@ -182,7 +182,7 @@
     </div>
     <div class="om-card-b">
       <pre id="run-failures-pre" class="om-log-pre">{% for piece in failures_text|text_pieces %}{{ piece }}{% endfor %}</pre>
-      <p class="om-hint" style="margin:8px 0 0">Read from the step logs. Agents get the same summary with the MCP tool <span class="om-mono">get_run_failures</span>.</p>
+      <p class="om-hint" style="margin:8px 0 0">Read from the step logs and kept test report artifacts. Agents get the same summary with the MCP tool <span class="om-mono">get_run_failures</span>.</p>
     </div>
   </section>
   {% endif %}
