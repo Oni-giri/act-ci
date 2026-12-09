@@ -35,7 +35,7 @@ ACT_CI_ADMIN_PASSWORD=replace-with-a-long-random-password
 ACT_CI_ALLOW_DIND_JOBS=0
 
 # Optional: pin a specific release digest (defaults to the version in docker-compose.vps.yml)
-# ACT_CI_IMAGE=ghcr.io/oni-giri/act-ci:0.2.1@sha256:dd94abe288c193c776bd80af19c06f4feb2a8085e47f298a52ce380b95cb1a37
+# ACT_CI_IMAGE=ghcr.io/oni-giri/act-ci:0.3.0@sha256:ca569032ce41e5988cb3dff6b8d0e237763413ab8bc6426c4089902a0a875703
 
 # Optional: the dependency cache (see the README). Needs an image newer than 0.2.1.
 # ACT_CI_CACHE_MAX_MB=5120
