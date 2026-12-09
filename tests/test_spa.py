@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import gzip
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -34,9 +35,18 @@ BUILD_ID = "0123456789abcdef0123"
 JS = b"console.log('app');\n" * 200
 CSS = b"body { color: red; }\n" * 100
 PAGES = ["/spa-test", "/spa-test/{item}"]
+# The same pages as the app's routes (React Router syntax), as the build manifest lists them.
+ROUTES = ["/spa-test", "/spa-test/:item"]
+ENTRY = "assets/index-AbCd1234.js"
 
 
-def write_build(dist: Path, *, build: str = BUILD_ID, theme: str = THEME_SCRIPT) -> Path:
+def write_build(
+    dist: Path,
+    *,
+    build: str = BUILD_ID,
+    theme: str = THEME_SCRIPT,
+    routes: list[str] | None = None,
+) -> Path:
     assets = dist / "assets"
     assets.mkdir(parents=True, exist_ok=True)
     (dist / "index.html").write_text(
@@ -54,10 +64,24 @@ def write_build(dist: Path, *, build: str = BUILD_ID, theme: str = THEME_SCRIPT)
     (assets / "logo-Qq12Ww34.svg").write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
     (assets / "unhashed.js").write_bytes(b"1;")
     (dist / "build-manifest.json").write_text(
-        json.dumps({"build_id": build, "theme_script_sha256": script_hash(theme)}),
+        json.dumps(manifest_for(build=build, theme=theme, routes=routes)),
         encoding="utf-8",
     )
     return dist
+
+
+def manifest_for(
+    *, build: str = BUILD_ID, theme: str = THEME_SCRIPT, routes: list[str] | None = None
+) -> dict:
+    return {
+        "build_id": build,
+        "theme_script_sha256": script_hash(theme),
+        "entry": ENTRY,
+        "first_load_js": [ENTRY],
+        "lazy_js": ["assets/unhashed.js"],
+        "css": ["assets/index-Zz_9-xYw.css"],
+        "routes": list(ROUTES if routes is None else routes),
+    }
 
 
 @pytest.fixture
@@ -193,9 +217,36 @@ def test_missing_build_returns_503_and_the_api_keeps_working(
         assert c.get("/runs").status_code == 200
 
 
+DAMAGED_MANIFESTS = {
+    "no-entry": lambda m: m.pop("entry"),
+    "entry-outside-assets": lambda m: m.update(entry="../spa.py"),
+    "first-load-missing-file": lambda m: m["first_load_js"].append("assets/gone-AbCd1234.js"),
+    "first-load-without-entry": lambda m: m.update(first_load_js=[]),
+    "first-load-not-a-list": lambda m: m.update(first_load_js="assets/index-AbCd1234.js"),
+    "listed-file-traversal": lambda m: m["lazy_js"].append("assets/../../spa.py"),
+    "no-routes": lambda m: m.pop("routes"),
+    "routes-differ": lambda m: m.update(routes=["/spa-test"]),
+    "extra-route": lambda m: m["routes"].append("/elsewhere"),
+    "optional-route": lambda m: m.update(routes=["/spa-test", "/spa-test/:item?"]),
+    "splat-route": lambda m: m.update(routes=["/spa-test", "/spa-test/*"]),
+}
+
+
 @pytest.mark.parametrize(
     "damage",
-    ["no-manifest", "bad-json", "bad-id", "wrong-hash", "two-scripts", "no-index"],
+    [
+        "no-manifest",
+        "bad-json",
+        "bad-id",
+        "wrong-hash",
+        "two-scripts",
+        "no-index",
+        "missing-entry",
+        "missing-lazy",
+        "missing-css",
+        "entry-not-in-index",
+        *DAMAGED_MANIFESTS,
+    ],
 )
 def test_damaged_build_returns_503(test_settings: Settings, tmp_path: Path, damage: str) -> None:
     dist = write_build(tmp_path / "dist")
@@ -206,13 +257,23 @@ def test_damaged_build_returns_503(test_settings: Settings, tmp_path: Path, dama
     elif damage == "bad-json":
         manifest.write_text("{", encoding="utf-8")
     elif damage == "bad-id":
-        manifest.write_text(
-            json.dumps({"build_id": '"><x', "theme_script_sha256": script_hash(THEME_SCRIPT)}),
-            encoding="utf-8",
-        )
+        manifest.write_text(json.dumps(manifest_for(build='"><x')), encoding="utf-8")
     elif damage == "wrong-hash":
-        manifest.write_text(
-            json.dumps({"build_id": BUILD_ID, "theme_script_sha256": script_hash("other")}),
+        data = {**manifest_for(), "theme_script_sha256": script_hash("other")}
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+    elif damage in DAMAGED_MANIFESTS:
+        data = manifest_for()
+        DAMAGED_MANIFESTS[damage](data)
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+    elif damage == "missing-entry":
+        (dist / ENTRY).unlink()
+    elif damage == "missing-lazy":
+        (dist / "assets" / "unhashed.js").unlink()
+    elif damage == "missing-css":
+        (dist / "assets" / "index-Zz_9-xYw.css").unlink()
+    elif damage == "entry-not-in-index":
+        index.write_text(
+            index.read_text(encoding="utf-8").replace("index-AbCd1234.js", "index-Other123.js"),
             encoding="utf-8",
         )
     elif damage == "two-scripts":
@@ -227,7 +288,15 @@ def test_damaged_build_returns_503(test_settings: Settings, tmp_path: Path, dama
         resp = c.get("/spa-test")
         assert resp.status_code == 503
         assert not is_index(resp)
+        # Its own page, not the "not built" one, and never cached.
+        assert "files are damaged" in resp.text and "isn't built" not in resp.text
+        assert "<script" not in resp.text
+        assert resp.headers["cache-control"] == "no-store"
+        assert resp.headers["x-frame-options"] == "DENY"
+        assert "x-act-ci-build" not in resp.headers
     assert build_id(app) is None
+    with pytest.raises(spa.BuildError):
+        spa.load_build(dist, PAGES)
 
 
 # ---- Built files ----
@@ -398,9 +467,9 @@ def test_real_page_patterns_are_allowed(pattern: str) -> None:
     assert validate_page_pattern(pattern) == pattern
 
 
-def test_page_url_does_not_swallow_downloads(test_settings: Settings, dist: Path) -> None:
+def test_page_url_does_not_swallow_downloads(test_settings: Settings, tmp_path: Path) -> None:
     app = create_app(test_settings)
-    app.state.spa.dist_dir = dist
+    app.state.spa.dist_dir = write_build(tmp_path / "dist", routes=["/runs/:runId"])
     app.state.spa.add_pages(["/runs/{run_id}"])
     with TestClient(app) as c:
         assert is_index(c.get("/runs/abc"))
@@ -410,8 +479,9 @@ def test_page_url_does_not_swallow_downloads(test_settings: Settings, dist: Path
         assert not is_index(live)
 
 
-def test_install_spa_with_injected_patterns(test_settings: Settings, dist: Path) -> None:
+def test_install_spa_with_injected_patterns(test_settings: Settings, tmp_path: Path) -> None:
     app = create_app(test_settings)
+    dist = write_build(tmp_path / "dist", routes=["/injected"])
     server = spa.install_spa(app, dist_dir=dist, page_patterns=["/injected"])
     assert app.state.spa is server
     with TestClient(app) as c:
@@ -609,3 +679,207 @@ def test_ui_assets_still_serves_normal_files_next_to_the_app_folder(
     assert status == 200 and body.startswith(b"/* not the app")
     # The app's own route still serves its hashed files.
     assert spa_client.get("/ui-assets/app/assets/index-AbCd1234.js").status_code == 200
+
+
+# ---- The build is checked at startup and in the image ----
+
+
+def test_a_damaged_build_is_logged_at_startup_without_stopping_act_ci(
+    test_settings: Settings, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    dist = write_build(tmp_path / "dist")
+    (dist / ENTRY).unlink()
+    app = make_app(test_settings, dist)
+    with caplog.at_level(logging.INFO, logger="act_ci.spa"):
+        with TestClient(app) as c:
+            # Logged during startup, before any page is visited.
+            errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+            assert len(errors) == 1
+            assert "damaged" in errors[0].getMessage()
+            assert ENTRY in errors[0].getMessage()
+            assert c.get("/healthz").json() == {"status": "ok"}
+            assert c.get("/spa-test").status_code == 503
+    # Logged once, not on every request.
+    assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1
+
+
+def test_a_good_build_is_logged_at_startup(
+    spa_app, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="act_ci.spa"):
+        with TestClient(spa_app):
+            pass
+    assert any(BUILD_ID in r.getMessage() for r in caplog.records if r.levelno == logging.INFO)
+
+
+def test_a_missing_build_is_a_warning_only_when_pages_need_it(
+    test_settings: Settings, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    quiet = create_app(test_settings)
+    quiet.state.spa.dist_dir = tmp_path / "none"
+    with caplog.at_level(logging.INFO, logger="act_ci.spa"):
+        with TestClient(quiet):
+            pass
+    assert [r.levelno for r in caplog.records if "No web interface build" in r.getMessage()] == [
+        logging.INFO
+    ]
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="act_ci.spa"):
+        with TestClient(make_app(test_settings, tmp_path / "none")):
+            pass
+    assert [r.levelno for r in caplog.records if "No web interface build" in r.getMessage()] == [
+        logging.WARNING
+    ]
+
+
+def test_startup_survives_an_unexpected_error_reading_the_build(
+    spa_app, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*args, **kwargs):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(spa, "load_build", broken)
+    with caplog.at_level(logging.INFO, logger="act_ci.spa"):
+        with TestClient(spa_app) as c:
+            assert c.get("/healthz").status_code == 200
+    assert any("Couldn't check" in r.getMessage() for r in caplog.records)
+
+
+def test_check_packaged_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dist = write_build(tmp_path / "dist", routes=["/"])
+    assert spa.check_packaged_build(dist) == BUILD_ID
+    # Without an argument it checks the package's own folder, as the Docker image does.
+    monkeypatch.setattr(spa, "APP_DIR", dist)
+    assert spa.check_packaged_build() == BUILD_ID
+    with pytest.raises(spa.BuildError, match="no web interface build"):
+        spa.check_packaged_build(tmp_path / "none")
+    (dist / ENTRY).unlink()
+    with pytest.raises(spa.BuildError, match="missing"):
+        spa.check_packaged_build(dist)
+
+
+IMAGE_CHECK = "from act_ci.spa import check_packaged_build; check_packaged_build()"
+
+
+def test_the_image_checks_its_build_when_built_and_in_the_level_3_smoke_test() -> None:
+    root = Path(__file__).resolve().parents[1]
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    # After `pip install .`, so it checks the installed package, on every architecture.
+    install = dockerfile.index("pip install --no-cache-dir .")
+    check = dockerfile.index(IMAGE_CHECK)
+    assert install < check
+    smoke = (root / "scripts" / "level3_smoke_test.py").read_text(encoding="utf-8")
+    assert IMAGE_CHECK in smoke
+
+
+# ---- Page patterns never shadow other routes (checked against the real router) ----
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "/runs/{run_id}/live",
+        "/runs/{run_id}/artifacts/{file_id}",
+        "/runs/{run_id}/{tab}",
+        "/runs/{run_id}/{tab}/{file_id}",
+        "/runs/{run_id}/cancel",
+        "/queue/drain",
+        "/repos/{repo_id}/edit",
+        "/repos/{repo_id}/limits/accept",
+        "/repos/{repo_id}/{section}/accept",
+        "/repos/{repo_id}/schedules/{schedule_id}/edit",
+        "/tokens/{token_id}/revoke",
+        "/impact/settings",
+        "/github/settings",
+        "/github/repos/{repo_id}",
+    ],
+)
+def test_page_patterns_that_would_shadow_other_routes_are_refused(
+    client: TestClient, pattern: str
+) -> None:
+    server = client.app.state.spa
+    with pytest.raises(ValueError, match="would take GET requests from"):
+        server.add_pages([pattern])
+    assert pattern not in server.page_patterns
+    assert validate_page_pattern(pattern) == pattern  # only the router check refuses it
+
+
+def test_the_refusal_names_the_route(client: TestClient) -> None:
+    with pytest.raises(ValueError) as info:
+        client.app.state.spa.add_pages(["/runs/{run_id}/{tab}"])
+    assert "/runs/{run_id}/live (GET)" in str(info.value)
+    assert "/runs/{run_id}/cancel (POST)" in str(info.value)
+
+
+def test_every_server_page_can_become_an_app_page(client: TestClient) -> None:
+    """ACT-50 replaces each Jinja page with the same URL, so none of them may be refused."""
+    pages = sorted(
+        {
+            r.path
+            for r in spa._flat_routes(client.app.router.routes)
+            if spa._is_page(r.original) and not r.path.startswith(("/login", "/ui-assets"))
+        }
+    )
+    assert {"/", "/runs", "/runs/{run_id}", "/repos/{repo_id}/limits", "/github", "/backup"} <= set(
+        pages
+    )
+    client.app.state.spa.add_pages([*pages, "/brand-new-page", "/brand-new-page/{item}"])
+    client.app.state.spa.check_pages()
+
+
+def test_routes_added_after_the_app_pages_are_checked_too(
+    test_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # /runs/{run_id}/live comes from ui_router, which is included after install_spa.
+    monkeypatch.setattr(spa, "SPA_PAGE_PATTERNS", ("/runs/{run_id}/live",))
+    with pytest.raises(ValueError, match="would take GET requests from"):
+        create_app(test_settings)
+    monkeypatch.setattr(spa, "SPA_PAGE_PATTERNS", ("/runs/{run_id}",))
+    assert create_app(test_settings).state.spa.page_patterns == ["/runs/{run_id}"]
+
+
+@pytest.mark.parametrize("pattern", ["/a{page}", "/runs/x{run_id}", "/runs/{run_id:int}", "/runs/", "/a b"])
+def test_page_pattern_parts_are_plain_text_or_one_parameter(pattern: str) -> None:
+    with pytest.raises(ValueError):
+        validate_page_pattern(pattern)
+
+
+# ---- The app's routes and the server's page URLs can't drift apart ----
+
+
+def test_check_routes() -> None:
+    # Before the switch the server serves no page, so the app may have any routes.
+    spa.check_routes([], ["/", "/runs/:runId"])
+    # After it, the lists match exactly; parameter names don't matter.
+    spa.check_routes(["/", "/runs/{run_id}"], ["/runs/:runId", "/"])
+    with pytest.raises(spa.BuildError) as info:
+        spa.check_routes(["/", "/runs/{run_id}", "/repos"], ["/", "/runs/:runId", "/tokens"])
+    message = str(info.value)
+    assert "served but not in the app: ['/repos']" in message
+    assert "in the app but not served: ['/tokens']" in message
+    with pytest.raises(spa.BuildError):
+        spa.check_routes(["/runs"], ["/"])
+    for bad in ("runs", "/runs/*", "/runs/:id?", "/runs//x", "*"):
+        with pytest.raises(spa.BuildError):
+            spa.check_routes([], [bad])
+
+
+def test_the_real_page_list_is_checked_against_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist = write_build(tmp_path / "dist", routes=["/", "/runs/:runId"])
+    assert spa.load_build(dist) is not None  # SPA_PAGE_PATTERNS is empty until ACT-50
+    monkeypatch.setattr(spa, "SPA_PAGE_PATTERNS", ("/", "/runs/{run_id}"))
+    assert spa.load_build(dist) is not None
+    monkeypatch.setattr(spa, "SPA_PAGE_PATTERNS", ("/", "/runs/{run_id}", "/repos"))
+    with pytest.raises(spa.BuildError, match="/repos"):
+        spa.load_build(dist)
+    with pytest.raises(spa.BuildError):
+        spa.check_packaged_build(dist)
+
+
+def test_adding_a_page_the_app_does_not_know_makes_the_build_damaged(spa_client: TestClient) -> None:
+    assert spa_client.get("/spa-test").status_code == 200
+    spa_client.app.state.spa.add_pages(["/not-in-the-app"])
+    resp = spa_client.get("/spa-test")
+    assert resp.status_code == 503 and "files are damaged" in resp.text

@@ -48,3 +48,11 @@ describe("pages and components (rule 6)", () => {
     }
   });
 });
+
+describe("the build manifest's routes", () => {
+  it("are the app's pages, in a form the server can check", async () => {
+    // @ts-expect-error: a plain JS build script without type declarations
+    const { pagePaths } = await import("../scripts/buildinfo.mjs");
+    expect(pagePaths(routes)).toEqual(["/"]);
+  });
+});

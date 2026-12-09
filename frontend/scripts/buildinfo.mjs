@@ -66,3 +66,34 @@ export function chunkGraph(viteManifest) {
     css: [...css].sort(),
   };
 }
+
+/**
+ * The URL paths of the app's pages, from its React Router route tree, for the build manifest.
+ * The server checks them against its own page list (SPA_PAGE_PATTERNS in src/act_ci/spa.py).
+ * Pages are leaf routes (and index routes); the catch-all "*" (not found) isn't a page. Paths
+ * use plain text and ":name" parts only, which the server can serve.
+ */
+export function pagePaths(routes, parent = "/") {
+  const paths = new Set();
+  for (const route of routes) {
+    if (route.path === "*") continue;
+    const path = route.path === undefined || route.index ? parent : joinPath(parent, route.path);
+    if (route.children?.length) {
+      for (const child of pagePaths(route.children, path)) paths.add(child);
+      continue;
+    }
+    for (const part of path.split("/").slice(1)) {
+      if (path !== "/" && !/^(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)$/.test(part)) {
+        throw new Error(`The server can't serve the route ${JSON.stringify(path)}: use plain text and :name parts`);
+      }
+    }
+    paths.add(path);
+  }
+  return [...paths].sort();
+}
+
+function joinPath(parent, path) {
+  if (path.startsWith("/")) return path === "/" ? "/" : path.replace(/\/+$/, "");
+  const joined = `${parent.replace(/\/+$/, "")}/${path}`.replace(/\/+$/, "");
+  return joined === "" ? "/" : joined;
+}

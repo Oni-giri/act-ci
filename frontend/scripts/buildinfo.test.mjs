@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addBuildMeta, chunkGraph, computeBuildId, inlineScripts, scriptHash } from "./buildinfo.mjs";
+import { addBuildMeta, chunkGraph, computeBuildId, inlineScripts, pagePaths, scriptHash } from "./buildinfo.mjs";
 import { checkSizes, CHUNK_LIMIT, FIRST_LOAD_LIMIT } from "./check-size.mjs";
 
 describe("inlineScripts", () => {
@@ -70,5 +70,29 @@ describe("checkSizes", () => {
 
   it("fails when a size is missing", () => {
     expect(() => checkSizes({ ...manifest(1, 1), files: {} })).toThrow();
+  });
+});
+
+describe("pagePaths", () => {
+  it("lists leaf and index routes with their full paths, without the catch-all", () => {
+    const routes = [
+      {
+        path: "/",
+        children: [
+          { index: true },
+          { path: "runs", children: [{ index: true }, { path: ":runId" }] },
+          { children: [{ path: "repos/:repoId/limits" }] },
+          { path: "/tokens/" },
+          { path: "*" },
+        ],
+      },
+    ];
+    expect(pagePaths(routes)).toEqual(["/", "/repos/:repoId/limits", "/runs", "/runs/:runId", "/tokens"]);
+  });
+
+  it("refuses routes the server can't serve", () => {
+    for (const path of ["runs/:id?", "files/*", "a b", "x-:id"]) {
+      expect(() => pagePaths([{ path: "/", children: [{ path }] }]), path).toThrow();
+    }
   });
 });

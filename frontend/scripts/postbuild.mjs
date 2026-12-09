@@ -1,10 +1,12 @@
 // After `vite build`: add the build ID to index.html, write .gz copies of JS and CSS, and write
-// build-manifest.json (build ID, theme-script hash for the CSP, chunk sizes). FastAPI reads the
-// manifest (src/act_ci/spa.py). Uses only Node's own modules.
+// build-manifest.json (build ID, theme-script hash for the CSP, the app's routes, chunk sizes).
+// FastAPI reads the manifest (src/act_ci/spa.py). The routes come from src/routes.tsx itself,
+// loaded with Vite, so they can't drift from the app.
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync, constants } from "node:zlib";
+import { runnerImport } from "vite";
 import {
   COMPRESSIBLE,
   MANIFEST_NAME,
@@ -12,6 +14,7 @@ import {
   chunkGraph,
   computeBuildId,
   inlineScripts,
+  pagePaths,
   scriptHash,
 } from "./buildinfo.mjs";
 
@@ -25,6 +28,11 @@ function listFiles(dir) {
 }
 
 const graph = chunkGraph(JSON.parse(readFileSync(viteManifestPath, "utf8")));
+const { module: routesModule } = await runnerImport(fileURLToPath(new URL("../src/routes.tsx", import.meta.url)), {
+  configFile: false,
+  logLevel: "error",
+});
+const routes = pagePaths(routesModule.routes);
 rmSync(join(dist, ".vite"), { recursive: true, force: true });
 
 const indexPath = join(dist, "index.html");
@@ -55,6 +63,7 @@ for (const name of served.filter((n) => n.startsWith("assets/")).sort()) {
 const manifest = {
   build_id: buildId,
   theme_script_sha256: scriptHash(inlineScripts(html)[0]),
+  routes,
   entry: graph.entry,
   first_load_js: graph.firstLoadJs,
   lazy_js: graph.lazyJs,

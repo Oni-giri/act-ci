@@ -7,7 +7,9 @@ They're skipped in the default run, and when the build or Playwright is missing;
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import socket
 import tempfile
 import threading
@@ -20,6 +22,25 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_DIRS = (REPO / "frontend" / "dist", REPO / "src" / "act_ci" / "static" / "app")
+
+# Page URLs the smoke tests serve, and the same pages as app routes. The app has no such pages,
+# so it shows them as "not found", which is what the tests exercise. The server only serves a
+# build whose routes match its page URLs, so the tests use a copy of the build whose manifest
+# lists exactly these.
+TEST_PAGES = {
+    "/spa-smoke": "/spa-smoke",
+    "/spa-smoke/{item}": "/spa-smoke/:item",
+    "/spa-theme": "/spa-theme",
+}
+
+
+def copy_build_with_test_routes(build_dir: Path, target: Path) -> Path:
+    shutil.copytree(build_dir, target)
+    manifest_path = target / "build-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["routes"] = sorted(TEST_PAGES.values())
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return target
 
 
 def find_build() -> Path | None:
@@ -80,10 +101,11 @@ def live_app() -> Iterator[LiveApp]:
     from act_ci.app import create_app
     from act_ci.config import Settings
 
-    build_dir = find_build()
-    assert build_dir is not None
+    found = find_build()
+    assert found is not None
     port = _free_port()
     with tempfile.TemporaryDirectory(prefix="actci-browser-") as td:
+        build_dir = copy_build_with_test_routes(found, Path(td) / "app")
         settings = Settings(
             data_dir=Path(td) / "data",
             host="127.0.0.1",
@@ -101,6 +123,7 @@ def live_app() -> Iterator[LiveApp]:
         )
         app = create_app(settings)
         app.state.spa.dist_dir = build_dir
+        app.state.spa.add_pages(TEST_PAGES)
         server = uvicorn.Server(
             uvicorn.Config(
                 app, host="127.0.0.1", port=port, log_level="warning", proxy_headers=False

@@ -66,8 +66,11 @@ COPY src ./src
 # Before `pip install .`, so the package includes the app (static/app/**).
 COPY --from=frontend /frontend/dist ./src/act_ci/static/app
 
+# The installed package must hold a complete web interface build (entry, first-load files, and
+# routes matching the server's page URLs); this fails the image build otherwise, on every platform.
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir . && \
+    python -c "from act_ci.spa import check_packaged_build; check_packaged_build()" && \
     mkdir -p /data /var/run/dind /var/run/actci-cache && \
     chown -R actci:actci /app /data /var/run/dind /var/run/actci-cache
 

@@ -50,8 +50,9 @@ npm run dev         # dev server, see below
 
 - `index.html`, with `<meta name="act-ci-build">` added.
 - `assets/<name>-<hash>.js|css` and a `.gz` copy of each (Node's zlib, level 9).
-- `build-manifest.json`: the build ID, the theme script's SHA-256, the first-load and lazy chunks,
-  and every file's size.
+- `build-manifest.json`: the build ID, the theme script's SHA-256, the app's page routes (read
+  from `src/routes.tsx` with Vite, so they can't drift), the entry, the first-load and lazy chunks,
+  each page's chunks, and every file's size.
 
 The Docker image builds this in a Node stage and copies `dist/` to `src/act_ci/static/app/` before
 `pip install .`. From source, do the same by hand:
@@ -66,12 +67,20 @@ rm -rf ../src/act_ci/static/app && cp -r dist ../src/act_ci/static/app
   admin access check, with `Cache-Control: no-cache`, an ETag and this CSP:
   `default-src 'self'; script-src 'self' 'sha256-<theme script>'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
   Patterns that could match `/api`, `/mcp`, `/admin/api`, `/ui-assets`, login, logout or the
-  backup download are refused.
+  backup download are refused, and so is any pattern that would take GET requests from another
+  route (a download, `/runs/<id>/live`, a POST-only action...), checked against the app's real
+  routes when the app starts. Server-rendered pages don't count: the app replaces them.
+- Once `SPA_PAGE_PATTERNS` isn't empty, it must list exactly the app's routes (the manifest's
+  `routes`; parameter names may differ), or the build counts as damaged. Add a page to both.
 - `/ui-assets/app/assets/*` with `public, max-age=31536000, immutable`, the `.gz` copy when the
   browser accepts gzip (`Content-Encoding: gzip`, `Vary: Accept-Encoding`), and `404` for anything
   else under `/ui-assets/app/`.
-- Without a build, or with a damaged one (the manifest's script hash must match `index.html`),
-  page URLs return `503`. The API, MCP, `/healthz` and the Jinja pages don't need the build.
+- Without a build, page URLs return `503` ("isn't built"). A damaged build gets its own `503`
+  ("files are damaged") and an error in the log at startup: the manifest's script hash must match
+  `index.html`, `index.html` must load the manifest's entry, every file the manifest lists must
+  exist, and its routes must match the server's page URLs. The API, MCP, `/healthz` and the Jinja
+  pages don't need the build. The Docker image checks its build when it's built
+  (`check_packaged_build`), and the Level 3 smoke test checks it again in the running container.
 - `act_ci.spa.build_id(app)` gives the build ID, for the `X-Act-CI-Build` header on `/admin/api`.
   The app compares it with its own and loads the whole page at the next click after an upgrade.
   A missing code file reloads the page once per build, then shows an error.
@@ -120,8 +129,8 @@ To try a build through Act-CI itself:
 
 ```bash
 npm run build
-python scripts/dev_server.py --ui-dist frontend/dist --page /next-test   # from the repository root
-# then open http://127.0.0.1:8755/next-test
+python scripts/dev_server.py --ui-dist frontend/dist   # from the repository root
+# then open http://127.0.0.1:8755/ (the app's pages replace those Jinja pages here)
 ```
 
 ## Browser tests
@@ -136,7 +145,8 @@ pip install -e ".[dev,browser]" && python -m playwright install chromium
 pytest -m browser -v
 ```
 
-The smoke test registers a test page URL and checks: no console errors, nothing blocked by the
+The smoke test serves test page URLs (from a copy of the build whose manifest lists them as
+routes; the app shows them as "not found") and checks: no console errors, nothing blocked by the
 CSP, the theme set before the body exists, a lazy page loaded on hover and click without a full
 reload, Back and refresh, and cache and gzip headers on hashed files.
 

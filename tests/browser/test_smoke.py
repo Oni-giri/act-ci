@@ -16,8 +16,6 @@ from act_ci.spa import HASHED_CACHE_CONTROL
 
 pytestmark = pytest.mark.browser
 
-PAGES = ["/spa-smoke", "/spa-smoke/{item}"]
-
 # omakase.css still @imports Google Fonts, which the CSP blocks. ACT-42 removes the @import
 # (self-hosted fonts); delete this allowance then.
 KNOWN_UNTIL_ACT_42 = "fonts.googleapis.com"
@@ -39,11 +37,6 @@ INIT_SCRIPT = """
 """
 
 
-def _serve_pages(live_app: Any, patterns: list[str]) -> None:
-    spa = live_app.app.state.spa
-    spa.add_pages([p for p in patterns if p not in spa.page_patterns])
-
-
 def _ours(messages: list[str]) -> list[str]:
     return [m for m in messages if KNOWN_UNTIL_ACT_42 not in m]
 
@@ -51,7 +44,6 @@ def _ours(messages: list[str]) -> list[str]:
 def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
     live_app: Any, browser: Any
 ) -> None:
-    _serve_pages(live_app, PAGES)
     context = browser.new_context()
     context.add_init_script(INIT_SCRIPT)
     page = context.new_page()
@@ -116,7 +108,6 @@ def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
 
 
 def test_theme_follows_the_saved_setting_and_defaults_to_auto(live_app: Any, browser: Any) -> None:
-    _serve_pages(live_app, ["/spa-theme"])
     context = browser.new_context(color_scheme="dark")
     page = context.new_page()
     page.goto(f"{live_app.url}/spa-theme")
