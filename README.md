@@ -52,6 +52,10 @@ Anyone who can use the admin pages controls Act-CI, including every repository's
 
 The API and MCP always need a bearer token.
 
+The admin pages' own JSON endpoints, under `/admin/api`, follow the same rules as the pages and refuse bearer tokens. They're for the admin pages only: agents and scripts should use `/api/v1` or MCP. The admin pages can't be shown inside another website (frame protection), so their buttons can't be clicked through a hidden frame.
+
+While a run is active, its page updates every 1.5 seconds and receives only new log output, not the whole log again. Each update still masks secrets across the step's whole log.
+
 Optional environment variables for standalone Linux / classic Docker deployments (unset on Umbrel, where Umbrel's own proxy handles authentication and isolates the app):
 
 | Variable | Default (Compose / Python) | Purpose |
