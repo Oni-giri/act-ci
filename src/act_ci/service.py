@@ -426,6 +426,7 @@ class CiService:
                 values.append(cred)
             sec_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
             values.extend(sec_dict.values())
+        values.extend(self._global_git_credential_values())
         values.extend(self._github_secret_values())
         return SecretMasker(values)
 
@@ -437,8 +438,16 @@ class CiService:
                 values.append(cred)
             sec_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
             values.extend(sec_dict.values())
+        values.extend(self._global_git_credential_values())
         values.extend(self._github_secret_values())
         return SecretMasker(values)
+
+    def _global_git_credential_values(self) -> list[str]:
+        """The account-wide Git credential, masked like a repository's own credential: runs of
+        repositories using it mask it while they run, so pages and API answers must too."""
+        row = self.db.get_global_git_credential() or {}
+        value = self.secret_box.decrypt_str(row.get("encrypted_git_credential") or "")
+        return [value] if value else []
 
     def _github_secret_values(self) -> list[str]:
         from act_ci.github_integration import github_secret_values
