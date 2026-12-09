@@ -19,7 +19,7 @@ from typing import Any, Awaitable, Callable, Iterator, Literal
 from pydantic import BaseModel, Field
 
 from act_ci.db import Database
-from act_ci.models import ValidationApiError
+from act_ci.models import RerunLinkView, ValidationApiError
 
 TERMINAL_STATUSES = frozenset({"passed", "failed", "cancelled", "timed_out"})
 
@@ -47,6 +47,11 @@ HINTS: dict[str, str] = {
     ),
     "shutting_down": "Act-CI is shutting down. Check again after it restarts.",
 }
+
+PARTIAL_HINT = (
+    "Only some jobs ran in this partial run, so a pass doesn't mean the whole workflow passed."
+)
+RERUNS_HINT = "Failed jobs of this run were rerun: wait for the runs in reruns for their results."
 
 
 class FailedStepView(BaseModel):
@@ -84,6 +89,19 @@ class RunWaitResult(BaseModel):
     timeout_seconds: float = Field(description="The time limit used, after clamping.")
     timeout_clamped: bool = False
     hint: str | None = None
+    partial: bool = Field(
+        default=False,
+        description="True when only some jobs ran, so a pass is not a pass of the whole workflow.",
+    )
+    job: str | None = Field(default=None, description="The job a partial run ran.")
+    rerun_of_run_id: str | None = Field(
+        default=None, description="Set when this run reruns a failed job of that run."
+    )
+    partial_reason: str | None = None
+    reruns: list[RerunLinkView] | None = Field(
+        default=None,
+        description="Runs that rerun this run's failed jobs: wait for those to see their result.",
+    )
 
 
 class RunWaiters:

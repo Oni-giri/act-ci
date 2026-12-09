@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
+
+logger = logging.getLogger("act_ci.db")
 
 VALID_ROLES = ("operator", "viewer")
 VALID_CREDENTIAL_TYPES = ("global", "none", "token", "deploy_key")
@@ -1648,7 +1651,10 @@ class Database:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             if in_transaction is not None:
                 in_transaction(conn, dict(row))
-            return dict(row), replaced_rows
+        # Wake callers waiting for a replaced run (ACT-38), whoever replaced it: a new run
+        # request, a newer pull request commit (ACT-2), or a rerun of failed jobs (ACT-37).
+        self._notify_run_changed(r["id"] for r in replaced_rows)
+        return dict(row), replaced_rows
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self.connection(write=False) as conn:
@@ -2285,7 +2291,8 @@ class Database:
                     (run_id,),
                 )
             updated = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-            return dict(updated), True
+        self._notify_run_changed([run_id])
+        return dict(updated), True
 
     def finish_run(
         self,
@@ -2325,9 +2332,19 @@ class Database:
                 (status, exit_code, error_message, now, status, run_id),
             )
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-        if self.on_run_finished is not None:
-            self.on_run_finished(run_id)
+        self._notify_run_changed([run_id])
         return dict(row) if row else None
+
+    def _notify_run_changed(self, run_ids: Iterable[str]) -> None:
+        """Tell ``on_run_finished`` (callers waiting for a run, ACT-38) after a commit."""
+        hook = self.on_run_finished
+        if hook is None:
+            return
+        for run_id in run_ids:
+            try:
+                hook(run_id)
+            except Exception:  # noqa: BLE001 - waking waiters must never undo a run change
+                logger.exception("Could not wake callers waiting for %s", run_id)
 
     def claim_callback_delivery(self, run_id: str) -> bool:
         """Atomically claim callback delivery so each run's callback is sent at most once."""

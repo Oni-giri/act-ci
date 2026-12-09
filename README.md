@@ -156,6 +156,9 @@ COMPOSE_PROFILES=artifacts
 - **Downloads:** the run page lists them, as do `GET /api/v1/runs/{run_id}/artifacts` and the MCP tool `list_run_artifacts`. Each file has a `download_url`; API and MCP clients download it with their bearer token. Access is the same as the run's logs: viewers can't see a private run's artifacts. Files are always sent as downloads (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`), never shown as a page.
 - **Secrets:** Act-CI hides secrets in logs, but it can't hide them inside artifact files. Don't upload files that contain secrets.
 - **Only safe files are kept:** symlinks, special files and names with `..` or control characters are skipped.
+- **Fork pull requests:** fork pull request runs, and reruns of their failed jobs, keep no artifacts, and their jobs get no route to the proxy.
+- **Partial runs** (one job, or a [rerun of failed jobs](#rerun-only-the-failed-jobs)) keep their own artifacts, under their own run.
+- **Backups** don't include kept artifacts. After a restore, artifacts whose files aren't in the data folder are dropped from the list.
 - **Network:** `act`'s artifact server runs inside the `web` container and listens only on its loopback address (port `34567` plus the slot number). Jobs never reach `web`: each slot's proxy is only on that slot's jobs network, and passes connections through `ACT_CI_CACHE_DIR` to a relay in `web` that only connects to that port. `act` checks every request itself: each run gets its own token, and v4 upload and download links are signed. The [job firewall](#what-jobs-can-reach-on-the-network) lets jobs reach only the proxy's address and port, and only while keeping artifacts is on.
 - **Without Compose** (no `ACT_CI_CACHE_DIR`), `act` chooses the artifact server's address itself, so it only works where jobs can reach the server running Act-CI. `ACT_CI_ARTIFACT_SERVER=1` starts the artifact server without keeping artifacts, as before.
 - **Umbrel:** the Umbrel app doesn't include the artifact proxy yet, so leave this off there.
@@ -345,7 +348,8 @@ curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
 - **Same commit and inputs.** Each new run uses the original's exact commit SHA (never the branch's newer commits), workflow, event, private flag, overlay files, replacement workflow and group. A rerun of a pull request run gets the same pull request event, and the same trust: Act-CI treats it like the run it reruns.
 - **Same checks as a new run.** Secrets marked default branch only, Docker inside jobs, RAM and CPU limits, drain mode and the fair queue all apply as they do now, not as they did for the original run. A recent passing result is never reused.
 - **Fork pull request runs can't be rerun**: each run needs an admin to approve its commit on the GitHub page.
-- **Links both ways.** Each new run is partial, with `"rerun_of_run_id"` and `"partial_reason": "partial — reruns failed jobs of run run_…"`. Reading the original run (`GET /api/v1/runs/<id>`, MCP `get_run_status`, the run page) lists its `reruns`.
+- **Links both ways.** Each new run is partial, with `"rerun_of_run_id"` and `"partial_reason": "partial — reruns failed jobs of run run_…"`. Reading the original run (`GET /api/v1/runs/<id>`, MCP `get_run_status`, [`wait_for_run`](#wait-for-a-run-to-finish), the run page) lists its `reruns`.
+- **With other features:** a rerun of a scheduled run isn't counted as the schedule's run (it has no `schedule_id`), it builds the [runner image](#build-the-runner-image-from-the-repository) like the original would, and it keeps its own [artifacts](#run-artifacts).
 - **Errors:** a run that is still queued or running, a run where no job failed (for example it failed before `act` started), more than 20 failed jobs, or failed jobs of this run that are still being rerun are refused with a message saying why.
 
 ### Reuse a recent passing result (opt-in)
@@ -435,6 +439,8 @@ The answer is short: `status`, `finished`, `conclusion` (the final status, once 
 
 - `timed_out: true`: the time limit passed first. Call again to keep waiting.
 - `wait_ended`: `finished`, `timeout`, or one of these, which return the current status without waiting: `too_many_waiters` (more than `ACT_CI_RUN_WAIT_MAX_WAITERS` calls, or 10 for one token, are waiting), `draining` (the run is queued and [drain mode](#drain-before-a-restart) is on, so it won't start yet), or `shutting_down`.
+
+For a [partial run](#run-only-one-job), such as a [rerun of failed jobs](#rerun-only-the-failed-jobs), the answer also has `partial: true`, the `job`, and `rerun_of_run_id`, and its `hint` says a pass covers only that job. For a run whose failed jobs were rerun, `reruns` lists the new runs to wait for. A run that is replaced or cancelled, also by a newer pull request commit, ends the wait at once.
 
 Many MCP clients and HTTP proxies stop a request after 60 to 120 seconds, so keep `timeout_seconds` below your client's limit and call again if needed. Waiting callers use no thread and don't load the database; Act-CI wakes them when a run ends, and checks each run again every 5 seconds in case it ended some other way. Turning on drain mode releases callers waiting for queued runs, and stopping Act-CI releases all of them, at once.
 

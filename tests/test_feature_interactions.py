@@ -7,10 +7,12 @@ removing a repository.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import io
 import json
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -18,11 +20,16 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from act_ci import artifact_reports
+from act_ci import artifact_reports, run_wait
+from act_ci import runner as runner_module
 from act_ci.app import create_app
 from act_ci.config import Settings, load_settings
 from act_ci.models import TriggerRunRequest
+from act_ci.schedules import ScheduleRunner, create_schedule_admin
 from act_ci.ui_routes import ADMIN_PRINCIPAL
+from tests.test_dep_cache import MAIN
+from tests.test_rerun_failed import _app as _gh_app
+from tests.test_rerun_failed import _fail, _finished_run, _pr_run, _token
 
 MASTER_KEY = "interactions-test-master-key-minimum-32-bytes"
 
@@ -283,3 +290,251 @@ def test_viewers_still_cannot_read_private_run_failures_from_artifacts(tmp_path:
         resp = client.get(f"/api/v1/runs/{run_id}/failures", headers=_bearer(app, "viewer"))
     assert resp.status_code == 403
     assert "test_add" not in resp.text
+
+
+# ---------------------------------------------------------------------------
+# ACT-37 + ACT-38: waiting for reruns and replaced runs
+# ---------------------------------------------------------------------------
+
+def _replace_group(app: FastAPI, group: str) -> dict[str, Any]:
+    """Queue a run that replaces the group's older runs straight through the database, the
+    way the GitHub integration replaces a pull request's older runs (ACT-2)."""
+    repo = app.state.db.get_repo_by_name("app")
+    row, replaced = app.state.db.create_run_and_cancel_outdated(
+        repo_id=repo["id"], repo_name="app", requested_ref=MAIN, workflow_path=None,
+        event_name=None, is_private=False, has_overlay=False, has_replacement_workflow=False,
+        encrypted_payload="", callback_url=None, triggered_by="test", run_group=group,
+        cancel_outdated=True,
+    )
+    return {"row": row, "replaced": [r["id"] for r in replaced]}
+
+
+async def test_a_waiter_on_a_rerun_wakes_when_a_newer_run_replaces_it(tmp_path: Path) -> None:
+    app = _gh_app(tmp_path)
+    svc = app.state.service
+    svc.run_waiters.recheck_seconds = 60.0  # only a wake-up can end the wait in time
+    original = _finished_run(app, jobs={"test": "failed"}, group="team-a")
+    rerun = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, original).runs[0]
+    assert rerun.group == "team-a"
+
+    waiter = asyncio.create_task(svc.wait_for_run(ADMIN_PRINCIPAL, rerun.id, 30))
+    await asyncio.sleep(0.05)
+    assert svc.run_waiters.waiting == 1
+    replaced = _replace_group(app, "team-a")
+    assert replaced["replaced"] == [rerun.id]
+    result = await asyncio.wait_for(waiter, 3)
+
+    assert result.wait_ended == "finished" and result.status == "cancelled"
+    assert result.waited_seconds < 3
+    assert result.partial and result.job == "test" and result.rerun_of_run_id == original
+
+
+async def test_a_waiter_wakes_on_a_cancel_made_in_the_database(tmp_path: Path) -> None:
+    app = _gh_app(tmp_path)
+    svc = app.state.service
+    svc.run_waiters.recheck_seconds = 60.0
+    run = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main"))
+    waiter = asyncio.create_task(svc.wait_for_run(ADMIN_PRINCIPAL, run.id, 30))
+    await asyncio.sleep(0.05)
+    app.state.db.request_cancel_run(run.id)
+    result = await asyncio.wait_for(waiter, 3)
+    assert result.wait_ended == "finished" and result.status == "cancelled"
+
+
+async def test_wait_results_explain_partial_runs_and_point_to_reruns(tmp_path: Path) -> None:
+    app = _gh_app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    original = _finished_run(app, jobs={"build": "passed", "test": "failed", "lint": "failed"})
+    reruns = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, original).runs
+    assert [r.job for r in reruns] == ["test", "lint"]
+
+    first = await svc.wait_for_run(ADMIN_PRINCIPAL, original, 0)
+    assert first.finished and not first.partial
+    assert [j.job_id for j in first.failed_jobs or []] == ["test", "lint"]
+    assert [(r.run_id, r.job) for r in first.reruns or []] == [(r.id, r.job) for r in reruns]
+    assert first.hint == run_wait.RERUNS_HINT
+
+    db.upsert_step_log(
+        reruns[0].id, job_id="test", job_name="Job test", step_id="1", step_name="Step 1",
+        status="passed", exit_code=0, append_text="ok\n",
+    )
+    db.finish_run(reruns[0].id, status="passed", exit_code=0)
+    again = await svc.wait_for_run(ADMIN_PRINCIPAL, reruns[0].id, 0)
+    assert again.conclusion == "passed" and again.partial and again.job == "test"
+    assert again.rerun_of_run_id == original
+    assert again.partial_reason and original in again.partial_reason
+    assert again.hint == run_wait.PARTIAL_HINT
+    assert again.failed_jobs == []
+
+    # Over MCP, the same fields come back.
+    _, raw = _token(app, "waiter")
+    with TestClient(app) as client:
+        resp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "wait_for_run", "arguments": {"run_id": original, "timeout_seconds": 0}},
+            },
+            headers={"Authorization": f"Bearer {raw}"},
+        )
+    body = json.dumps(resp.json())
+    assert reruns[1].id in body and "reruns" in body
+
+
+async def test_viewers_get_no_rerun_links_for_private_runs(tmp_path: Path) -> None:
+    app = _gh_app(tmp_path)
+    svc = app.state.service
+    original = _finished_run(app, jobs={"secret-job": "failed"}, private=True)
+    svc.rerun_failed_jobs(ADMIN_PRINCIPAL, original)
+    viewer, _ = _token(app, "viewer", role="viewer")
+    result = await svc.wait_for_run(viewer, original, 0)
+    assert result.failed_jobs is None and result.reruns is None
+    assert "secret-job" not in result.model_dump_json()
+
+
+# ---------------------------------------------------------------------------
+# ACT-37 + ACT-39 + ACT-41 + ACT-36: reruns of scheduled runs, runner builds, artifacts, trust
+# ---------------------------------------------------------------------------
+
+
+def test_a_rerun_of_a_scheduled_run_is_not_the_schedules_run(tmp_path: Path) -> None:
+    app = _gh_app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    repo = db.get_repo_by_name("app")
+    t0 = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+    sched = create_schedule_admin(svc, repo["id"], cron="0 3 * * *", ref="main", now=t0)
+    runner = ScheduleRunner(svc)
+    fired = runner.tick(datetime(2026, 3, 3, 3, 0, 5, tzinfo=timezone.utc))
+    assert [f["result"] for f in fired] == ["started"]
+    scheduled = fired[0]["run_id"]
+    _fail(app, scheduled)
+
+    rerun = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, scheduled).runs[0]
+    assert rerun.schedule_id is None and rerun.rerun_of_run_id == scheduled
+    assert svc.get_run_status(ADMIN_PRINCIPAL, scheduled).schedule_id == sched["id"]
+    # The rerun doesn't make the schedule skip its next time.
+    nxt = runner.tick(datetime(2026, 3, 4, 3, 0, 5, tzinfo=timezone.utc))
+    assert [f["result"] for f in nxt] == ["started"]
+
+
+async def _run_through_runner(
+    app: FastAPI,
+    run_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    workspace_files: dict[str, str] | None = None,
+    artifact_files: dict[str, bytes] | None = None,
+) -> dict[str, Any]:
+    """Run ``run_id`` through the real runner with Git, the sidecar and act faked. act
+    'uploads' ``artifact_files`` into its artifact folder, as act's artifact server would."""
+    worker = app.state.worker
+    seen: dict[str, Any] = {}
+
+    async def fake_apply(docker_host: str, networks: list[str], **kwargs: Any) -> bool:
+        return True
+
+    async def fake_clone(**kwargs: Any) -> str:
+        kwargs["slot_state"].remote_refs = f"{MAIN}\tHEAD\n{MAIN}\trefs/heads/main\n"
+        ws = kwargs["workspace_dir"]
+        ws.joinpath(".git/info").mkdir(parents=True, exist_ok=True)
+        for rel, text in (workspace_files or {}).items():
+            _write(ws / rel, text.encode())
+        return MAIN
+
+    async def fake_act(**kwargs: Any) -> int:
+        seen["image"] = kwargs["repo_row"]["default_image"]
+        for rel, data in (artifact_files or {}).items():
+            _write(kwargs["run_tmp_dir"] / "artifacts" / "1" / rel, data)
+        return 0
+
+    monkeypatch.setattr(runner_module, "apply_allowed_networks", fake_apply)
+    monkeypatch.setattr(worker, "_clone_and_checkout", fake_clone)
+    monkeypatch.setattr(worker, "_invoke_act", fake_act)
+    claimed = worker.db.claim_next_run(
+        healthy_slots=["slot-0"], ram_budget_mb=None, cpu_budget=None,
+        default_run_ram_mb=1024, default_run_cpus=1.0, max_skip_wait_seconds=900,
+    )
+    assert claimed is not None and claimed["id"] == run_id
+    try:
+        await worker.execute_claimed_run(claimed)
+    finally:
+        await asyncio.to_thread(worker._close_cache_servers)
+    seen["row"] = worker.db.get_run(run_id)
+    seen["steps"] = {s["step_id"]: s for s in worker.db.list_run_steps(run_id)}
+    return seen
+
+
+def _fork_rerun(app: FastAPI) -> tuple[str, str]:
+    """A failed fork pull request run, and a rerun of it made straight in the database
+    (the API refuses to rerun fork runs; the runner must still treat one as untrusted)."""
+    db = app.state.db
+    fork_run = _pr_run(app, fork=True)
+    _fail(app, fork_run["id"])
+    rerun, _ = db.create_run_and_cancel_outdated(
+        repo_id=fork_run["repo_id"], repo_name="app", requested_ref=MAIN, workflow_path=None,
+        event_name="pull_request", is_private=False, has_overlay=False,
+        has_replacement_workflow=False, encrypted_payload="", callback_url=None,
+        triggered_by="t", job_filter="test",
+        in_transaction=lambda conn, row: conn.execute(
+            "UPDATE runs SET rerun_of_run_id = ? WHERE id = ?", (fork_run["id"], row["id"])
+        ),
+    )
+    return fork_run["id"], rerun["id"]
+
+
+DOCKERFILE = {".act-ci/runner.Dockerfile": "FROM example.invalid/base:1\n"}
+
+
+async def test_a_fork_rerun_never_builds_the_runner_image_or_keeps_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _gh_app(tmp_path, artifacts_max_mb=10)
+    db = app.state.db
+    repo = db.get_repo_by_name("app")
+    app.state.service.set_runner_build_admin(repo["id"], "fail")
+    fork_run, rerun = _fork_rerun(app)
+    with pytest.raises(Exception, match="Fork pull request runs can't be rerun"):
+        app.state.service.rerun_failed_jobs(ADMIN_PRINCIPAL, fork_run)
+
+    seen = await _run_through_runner(
+        app, rerun, monkeypatch, workspace_files=DOCKERFILE,
+        artifact_files={"report/junit.xml": JUNIT_XML},
+    )
+
+    assert seen["row"]["status"] == "passed"
+    assert seen["image"] == repo["default_image"]
+    build = seen["steps"]["runner-image"]
+    assert build["status"] == "skipped" and "Fork pull request runs don't build" in build["log_text"]
+    assert app.state.service.artifact_store().list_files(rerun) == []
+    kept = seen["steps"]["artifacts"]
+    assert kept["status"] == "skipped" and "don't keep artifacts" in kept["log_text"]
+    assert not (app.state.settings.artifacts_dir / rerun).exists()
+
+
+async def test_a_trusted_rerun_builds_like_the_original_and_keeps_its_own_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _gh_app(tmp_path, artifacts_max_mb=10)
+    svc, db = app.state.service, app.state.db
+    repo = db.get_repo_by_name("app")
+    svc.set_runner_build_admin(repo["id"], "fallback")
+    pr_run = _pr_run(app, fork=False)
+    _fail(app, pr_run["id"])
+    rerun = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, pr_run["id"]).runs[0]
+
+    seen = await _run_through_runner(
+        app, rerun.id, monkeypatch, workspace_files=DOCKERFILE,
+        artifact_files={"report/junit.xml": JUNIT_XML},
+    )
+
+    # Trusted: the build is tried (no Docker here, so it falls back to the default image).
+    build = seen["steps"]["runner-image"]
+    assert "Building the runner image" in build["log_text"]
+    assert "Fork pull request" not in build["log_text"]
+    assert seen["image"] == repo["default_image"]
+    # The partial run keeps its own artifacts; the original has none.
+    files = svc.artifact_store().list_files(rerun.id)
+    assert [(f.artifact, f.path) for f in files] == [("report", "junit.xml")]
+    assert svc.artifact_store().list_files(pr_run["id"]) == []
+    listing = svc.list_run_artifacts(ADMIN_PRINCIPAL, rerun.id)
+    assert listing.files[0].download_url.endswith(f"/runs/{rerun.id}/artifacts/{files[0].id}")

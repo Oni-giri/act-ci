@@ -2012,12 +2012,22 @@ class CiService:
             row, principal, masker, self.db.get_run_resources(row["id"]), wait_reason=wait_reason
         )
         failed_jobs = None
+        reruns = None
         # Step names come from the workflow, so viewers can't see them for private runs (like logs).
         if not (view.private and principal.role == "viewer"):
             failed_jobs = run_wait.group_failed_steps(
                 run_wait.failed_steps(self.db, row["id"]), masker.mask
             )
+            # Reruns of failed jobs (ACT-37), so a caller knows which runs to wait for next.
+            reruns = rerun_failed.rerun_links(self, row["id"]) or None
+            for link in reruns or ():
+                link.job = masker.mask(link.job) if link.job else None
         finished = view.status in run_wait.TERMINAL_STATUSES
+        if wait_fields.get("hint") is None and finished:
+            if view.partial:
+                wait_fields["hint"] = run_wait.PARTIAL_HINT
+            elif reruns:
+                wait_fields["hint"] = run_wait.RERUNS_HINT
         return RunWaitResult(
             run_id=view.id,
             repo=view.repo,
@@ -2030,6 +2040,11 @@ class CiService:
             queue_seconds=view.queue_seconds,
             duration_seconds=view.duration_seconds,
             failed_jobs=failed_jobs,
+            partial=view.partial,
+            job=view.job,
+            rerun_of_run_id=view.rerun_of_run_id,
+            partial_reason=view.partial_reason,
+            reruns=reruns,
             **wait_fields,
         )
 
