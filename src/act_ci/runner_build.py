@@ -11,8 +11,11 @@ repository's default runner image.
   and any change builds a new one.
 - The build gets no secrets, credentials, build arguments, registry logins or host folders. Its
   ``RUN`` steps use the sidecar's default bridge network, behind the same job firewall as jobs.
-- Fork pull request runs never build (ACT-3): they use the repository's default runner image, so
-  fork code can never put an image under a tag that trusted runs reuse.
+- Fork pull request runs never build (ACT-3): they use the repository's default runner image.
+- The build always pulls its ``FROM`` image again (``--pull``), so an image that a job with Docker
+  access put under that name on the slot isn't baked in.
+- Each slot keeps at most ``MAX_IMAGES_PER_REPO`` built images per repository, and a built image
+  larger than ``ACT_CI_RUNNER_BUILD_MAX_MB`` is deleted and not used.
 """
 
 from __future__ import annotations
@@ -46,6 +49,9 @@ BUILD_TIMEOUT_SECONDS = 30 * 60
 MAX_LOG_CHARS = 512 * 1024
 # Most built images remembered per slot.
 MAX_RECORDED_IMAGES = 200
+# Built images kept per repository on each slot: the one just built and the one before it.
+# Older ones are deleted after each build, so a few pushes can't fill the slot's disk.
+MAX_IMAGES_PER_REPO = 2
 
 _HASH_VERSION = b"act-ci-runner-build-v1\0"
 _COPY_CHUNK = 1024 * 1024
@@ -215,6 +221,7 @@ def build_command(
         "--file", str(context.dockerfile),
         "--tag", tag,
         "--network", "bridge",
+        "--pull",  # never bake in a local image that someone re-tagged under the FROM name
         "--force-rm",
         "--label", f"act-ci.runner-build={tag}",
     ]
@@ -288,6 +295,32 @@ def forget_repo_images(path: Path, repo_id: int) -> int:
             tmp.write_text(json.dumps(kept, sort_keys=True), encoding="utf-8")
             os.replace(tmp, path)
     return removed
+
+
+def forget_images(path: Path, tags: set[str]) -> int:
+    """Forget images Act-CI deleted from a slot. Returns how many were recorded."""
+    with _RECORDS_LOCK:
+        records = load_recorded_images(path)
+        kept = {tag: entry for tag, entry in records.items() if tag not in tags}
+        removed = len(records) - len(kept)
+        if removed:
+            tmp = path.with_name(f"{path.name}.tmp")
+            tmp.write_text(json.dumps(kept, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, path)
+    return removed
+
+
+def old_repo_images(
+    tags: set[str], records: dict[str, dict[str, object]], repo_id: int, keep_tag: str
+) -> list[str]:
+    """The repository's built image tags to delete so at most MAX_IMAGES_PER_REPO stay,
+    counting ``keep_tag``. Newest builds are kept; tags Act-CI has no record of go first."""
+    prefix = f"{IMAGE_REPOSITORY_PREFIX}/{int(repo_id)}:"
+    others = {t for t in tags if t.startswith(prefix) and t != keep_tag}
+    ordered = sorted(
+        others, key=lambda t: (float((records.get(t) or {}).get("at") or 0), t), reverse=True
+    )
+    return ordered[max(0, MAX_IMAGES_PER_REPO - 1) :]
 
 
 def recorded_image_id(path: Path, tag: str) -> str | None:

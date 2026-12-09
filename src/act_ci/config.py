@@ -131,6 +131,8 @@ def validate_artifact_settings(settings: "Settings") -> None:
         raise RuntimeError(
             "ACT_CI_ARTIFACTS_DAYS cannot be negative (0 keeps them until newer runs need room)."
         )
+    if settings.runner_build_max_mb < 0:
+        raise RuntimeError("ACT_CI_RUNNER_BUILD_MAX_MB cannot be negative (0 means no limit).")
 
 
 def _load_job_allowed_networks() -> tuple[str, ...]:
@@ -183,6 +185,10 @@ class Settings:
     artifacts_max_mb: int = 0
     artifacts_run_max_mb: int = 100
     artifacts_days: int = 7
+    # Kept run artifacts: viewer tokens may download them, not only list them (review 4 A5).
+    artifacts_viewer_download: bool = False
+    # Runner images built from a repository (ACT-41): larger built images aren't used. 0: no limit.
+    runner_build_max_mb: int = 8192
 
     def effective_docker_hosts(self) -> tuple[str, ...]:
         if self.docker_hosts:
@@ -335,6 +341,10 @@ def load_settings() -> Settings:
     artifacts_max_mb = int(os.environ.get("ACT_CI_ARTIFACTS_MAX_MB", "").strip() or 0)
     artifacts_run_max_mb = int(os.environ.get("ACT_CI_ARTIFACTS_RUN_MAX_MB", "").strip() or 100)
     artifacts_days = int(os.environ.get("ACT_CI_ARTIFACTS_DAYS", "").strip() or 7)
+    artifacts_viewer_download = os.environ.get(
+        "ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD", ""
+    ).strip().lower() in ("1", "true", "yes")
+    runner_build_max_mb = int(os.environ.get("ACT_CI_RUNNER_BUILD_MAX_MB", "").strip() or 8192)
 
     return Settings(
         data_dir=data_dir,
@@ -377,4 +387,6 @@ def load_settings() -> Settings:
         artifacts_max_mb=artifacts_max_mb,
         artifacts_run_max_mb=artifacts_run_max_mb,
         artifacts_days=artifacts_days,
+        artifacts_viewer_download=artifacts_viewer_download,
+        runner_build_max_mb=runner_build_max_mb,
     )

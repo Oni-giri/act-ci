@@ -3000,6 +3000,8 @@ class RunnerWorker:
         recorded = await asyncio.to_thread(runner_build.recorded_image_id, records, tag)
         current = await self._image_id(slot, tag)
         if current and current == recorded:
+            # The limit may be lower than when it was built.
+            await self._check_runner_image_size(slot, tag)
             await self._record_image_use(slot, {tag})
             step(
                 "passed",
@@ -3063,6 +3065,7 @@ class RunnerWorker:
         image_id = await self._image_id(slot, tag)
         if not image_id:
             raise RunnerBuildError(f"The build finished, but {tag} isn't on the slot")
+        await self._check_runner_image_size(slot, tag)
         try:
             await asyncio.to_thread(
                 runner_build.record_image, records, tag, image_id, now=time.time()
@@ -3071,8 +3074,64 @@ class RunnerWorker:
             # The next run builds it again; this one can still use it.
             logger.warning("Could not save %s: %s", records, exc)
         await self._record_image_use(slot, {tag})
-        step("passed", f"Built {tag}.\n", exit_code=0)
+        removed = await self._remove_old_runner_images(slot, repo_id, tag)
+        note = f" Deleted {len(removed)} older image(s) of this repository." if removed else ""
+        step("passed", f"Built {tag}.{note}\n", exit_code=0)
         return tag
+
+    async def _check_runner_image_size(self, slot: Slot, tag: str) -> None:
+        """Delete the image and raise RunnerBuildError if it's over ACT_CI_RUNNER_BUILD_MAX_MB."""
+        limit_mb = self.settings.runner_build_max_mb
+        if limit_mb <= 0:
+            return
+        docker = self.settings.docker_binary
+        rc, out = await self._run_short_cmd(
+            [docker, "-H", slot.docker_host, "image", "inspect", "--format", "{{.Size}}", tag]
+        )
+        try:
+            size = int(out.strip().splitlines()[0]) if rc == 0 else None
+        except (ValueError, IndexError):
+            size = None
+        if size is None:
+            raise RunnerBuildError(f"Couldn't read the size of {tag}, so it isn't used")
+        if size <= limit_mb * 1024 * 1024:
+            return
+        await self._run_short_cmd([docker, "-H", slot.docker_host, "image", "rm", "--force", tag])
+        with contextlib.suppress(OSError):
+            await asyncio.to_thread(runner_build.forget_images, slot.runner_images_path, {tag})
+        raise RunnerBuildError(
+            f"The image is {size / (1024 * 1024):.0f} MB, more than the limit of {limit_mb} MB "
+            "(ACT_CI_RUNNER_BUILD_MAX_MB), so it was deleted"
+        )
+
+    async def _remove_old_runner_images(self, slot: Slot, repo_id: int, keep_tag: str) -> list[str]:
+        """Keep at most MAX_IMAGES_PER_REPO built images of the repository on the slot."""
+        docker = self.settings.docker_binary
+        repository = f"{runner_build.IMAGE_REPOSITORY_PREFIX}/{int(repo_id)}"
+        rc, out = await self._run_short_cmd(
+            [docker, "-H", slot.docker_host, "image", "ls", "--format",
+             "{{.Repository}}:{{.Tag}}", repository]
+        )
+        tags = {line.strip() for line in out.splitlines()} if rc == 0 else set()
+        records = await asyncio.to_thread(
+            runner_build.load_recorded_images, slot.runner_images_path
+        )
+        tags |= set(records)
+        removed = []
+        for old in runner_build.old_repo_images(tags, records, repo_id, keep_tag):
+            rm_rc, rm_out = await self._run_short_cmd(
+                [docker, "-H", slot.docker_host, "image", "rm", old]
+            )
+            if rm_rc == 0 or "No such image" in rm_out:
+                removed.append(old)
+            else:
+                logger.warning("Could not delete the old runner image %s: %s", old, rm_out.strip())
+        if removed:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(
+                    runner_build.forget_images, slot.runner_images_path, set(removed)
+                )
+        return removed
 
     async def _run_build_process(
         self,

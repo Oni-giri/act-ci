@@ -311,6 +311,8 @@ class FakeSlotDocker:
 
     def __init__(self, worker: RunnerWorker, monkeypatch: pytest.MonkeyPatch) -> None:
         self.images: dict[str, str] = {}  # tag -> image ID
+        self.sizes: dict[str, int] = {}  # tag -> size in bytes (default 100 MB)
+        self.removed: list[str] = []
         self.builds: list[dict[str, Any]] = []
         self.build_output = "Step 1/2 : FROM example.invalid/base:1\nSuccessfully built\n"
         self.build_rc = 0
@@ -337,6 +339,20 @@ class FakeSlotDocker:
             found = [self.images[r] for r in refs if r in self.images]
             missing = "Error: No such image\n" if len(found) < len(refs) else ""
             return (1 if missing else 0), "".join(f"{i}\n" for i in found) + missing
+        if args[:4] == ["image", "inspect", "--format", "{{.Size}}"]:
+            tag = args[4]
+            if tag not in self.images:
+                return 1, "Error: No such image\n"
+            return 0, f"{self.sizes.get(tag, 100 * 1024 * 1024)}\n"
+        if args[:2] == ["image", "ls"]:
+            repository = args[-1]
+            return 0, "".join(f"{t}\n" for t in self.images if t.startswith(repository + ":"))
+        if args[:2] == ["image", "rm"]:
+            tag = args[-1]
+            if self.images.pop(tag, None) is None:
+                return 1, f"Error: No such image: {tag}\n"
+            self.removed.append(tag)
+            return 0, f"Untagged: {tag}\n"
         return 0, ""
 
     async def build(
@@ -374,6 +390,7 @@ class _Env:
         *,
         mode: str = "fallback",
         files: dict[str, str] | None = None,
+        **settings: Any,
     ) -> None:
         self.repo_dir = tmp_path / "fixture-repo"
         self.sha = init_local_git_fixture(
@@ -394,7 +411,9 @@ class _Env:
             encoding="utf-8",
         )
         stub.chmod(os.stat(stub).st_mode | stat.S_IEXEC)
-        self.app = create_app(_settings(tmp_path, act_binary=str(stub), enable_worker=True))
+        self.app = create_app(
+            _settings(tmp_path, act_binary=str(stub), enable_worker=True, **settings)
+        )
         self.svc = self.app.state.service
         self.worker: RunnerWorker = self.app.state.worker
         self.docker = FakeSlotDocker(self.worker, monkeypatch)
@@ -778,3 +797,85 @@ async def test_cleanup_keeps_the_image_in_use_and_deletes_old_hashes(
     assert docker.deleted == [[old_tag]]
     assert deleted_after == [7]
     assert new_id in docker.images
+
+
+# ---- Review 4: disk use and base images ----
+
+
+def test_build_always_pulls_its_base_image(tmp_path: Path) -> None:
+    """B5: without --pull, a FROM image re-tagged on the slot by a job with Docker access is
+    baked into the build."""
+    ws = _workspace(tmp_path, {".act-ci/runner.Dockerfile": DOCKERFILE})
+    context = prepare_context(ws, tmp_path / "ctx")
+    cmd = runner_build.build_command(
+        "docker", "unix:///s", tag=runner_build.image_tag(1, context.digest), context=context
+    )
+    assert "--pull" in cmd
+
+
+@pytest.mark.asyncio
+async def test_only_the_newest_two_images_of_a_repository_stay_on_the_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B2: every change used to leave one more image on the slot for 7 days."""
+    env = _Env(
+        tmp_path,
+        monkeypatch,
+        files={".act-ci/runner.Dockerfile": DOCKERFILE, ".act-ci/n.txt": "0\n"},
+    )
+    docker = env.docker
+    other_repo = "act-ci-runner/999:" + "a" * 32
+    docker.images[other_repo] = docker.new_id()
+    unrecorded = f"act-ci-runner/{env.repo['id']}:" + "b" * 32  # left by something else
+    docker.images[unrecorded] = docker.new_id()
+    tags = []
+    await env.worker.start()
+    try:
+        for n in range(1, 4):
+            env.sha = env.commit(".act-ci/n.txt", f"{n}\n")
+            run = await env.run()
+            assert run.status == "passed"
+            tags.append(env.act_images()[-1])
+    finally:
+        await env.worker.stop()
+    assert len(docker.builds) == 3
+    prefix = f"act-ci-runner/{env.repo['id']}:"
+    assert sorted(t for t in docker.images if t.startswith(prefix)) == sorted(tags[1:])
+    assert other_repo in docker.images  # other repositories' images aren't touched
+    assert unrecorded in docker.removed and tags[0] in docker.removed
+    records = runner_build.load_recorded_images(env.worker.slot.runner_images_path)
+    assert tags[0] not in records and set(tags[1:]) <= set(records)
+    assert "Deleted 1 older image(s)" in env.build_step(run.id).log
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fallback", "fail"])
+async def test_an_image_over_the_size_limit_is_deleted_and_not_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    env = _Env(tmp_path, monkeypatch, mode=mode, runner_build_max_mb=50)  # images are 100 MB
+    await env.worker.start()
+    try:
+        run = await env.run()
+    finally:
+        await env.worker.stop()
+    tag = env.docker.builds[0]["cmd"][env.docker.builds[0]["cmd"].index("--tag") + 1]
+    assert tag not in env.docker.images and tag in env.docker.removed
+    assert runner_build.recorded_image_id(env.worker.slot.runner_images_path, tag) is None
+    step = env.build_step(run.id)
+    assert step.status == "failed"
+    assert "more than the limit of 50 MB (ACT_CI_RUNNER_BUILD_MAX_MB)" in step.log
+    if mode == "fallback":
+        assert run.status == "passed" and env.act_images() == [DEFAULT_IMAGE]
+    else:
+        assert run.status == "failed" and env.act_images() == []
+
+
+def test_runner_build_size_limit_setting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from act_ci.config import load_settings
+
+    monkeypatch.setenv("ACT_CI_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ACT_CI_RUNNER_BUILD_MAX_MB", raising=False)
+    assert load_settings().runner_build_max_mb == 8192
+    monkeypatch.setenv("ACT_CI_RUNNER_BUILD_MAX_MB", "2048")
+    assert load_settings().runner_build_max_mb == 2048
