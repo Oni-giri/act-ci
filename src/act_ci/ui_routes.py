@@ -24,6 +24,7 @@ from act_ci.admin_access import (
 )
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci.db import VALID_RUN_STATUSES
+from act_ci.failed_tests import failures_text
 from act_ci.log_reads import encode_pieces, json_response, text_pieces
 from act_ci.models import (
     ApiError,
@@ -764,6 +765,8 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
     svc: CiService = request.app.state.service
     run = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
     logs = svc.get_run_logs(ADMIN_PRINCIPAL, run_id)
+    has_failed_step = any(st.status == "failed" for job in logs.jobs for st in job.steps)
+    failures = svc.get_run_failures(ADMIN_PRINCIPAL, run_id) if has_failed_step else None
     overlay_info = svc.get_run_private_overlay_admin_or_operator(ADMIN_PRINCIPAL, run_id)
     pr_commit = github_store.pr_commit_for_run(svc.db, run_id)
     return _render_template(
@@ -772,6 +775,8 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
         "runs",
         run=run,
         logs=logs,
+        failures=failures,
+        failures_text=failures_text(failures) if failures else "",
         overlay_info=overlay_info,
         # Fork pull request code only runs through approval (ACT-3): no "Re-run commit".
         fork_pr_run=bool(pr_commit and pr_commit["is_fork"]),

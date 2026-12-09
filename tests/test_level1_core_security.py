@@ -273,6 +273,32 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "GET /api/v1/runs/{run_id}/failures (public)",
+        "method": "GET",
+        "route_template": "/api/v1/runs/{run_id}/failures",
+        "path": lambda w: f"/api/v1/runs/{w['pub_run_id']}/failures",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 200,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "GET /api/v1/runs/{run_id}/failures (private)",
+        "method": "GET",
+        "route_template": "/api/v1/runs/{run_id}/failures",
+        "path": lambda w: f"/api/v1/runs/{w['priv_run_id']}/failures",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 403,  # Same rules as the run's logs
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
         "id": "POST /api/v1/runs/{run_id}/cancel",
         "method": "POST",
         "route_template": "/api/v1/runs/{run_id}/cancel",
@@ -427,6 +453,28 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
     {
         "id": "mcp:get_run_log (private)",
         "tool": "get_run_log",
+        "args": lambda w: {"run_id": w["priv_run_id"]},
+        "expected": {
+            "operator": "ok",
+            "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:get_run_failures (public)",
+        "tool": "get_run_failures",
+        "args": lambda w: {"run_id": w["pub_run_id"]},
+        "expected": {
+            "operator": "ok",
+            "viewer": "ok",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:get_run_failures (private)",
+        "tool": "get_run_failures",
         "args": lambda w: {"run_id": w["priv_run_id"]},
         "expected": {
             "operator": "ok",
@@ -641,6 +689,7 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
         "list_recent_runs",
         "get_run_status",
         "get_run_log",
+        "get_run_failures",
         "trigger_run",
         "cancel_run",
         "get_queue_status",
@@ -661,6 +710,7 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
         "list_recent_runs",
         "get_run_status",
         "get_run_log",
+        "get_run_failures",
         "get_queue_status",
     }
 

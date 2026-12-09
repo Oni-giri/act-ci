@@ -351,6 +351,10 @@ curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" \
 curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" \
   "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/logs"
 
+# Failed tests only: a small summary instead of the full logs
+curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" \
+  "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/failures"
+
 # Cancel a queued or running job
 curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
   "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/cancel"
@@ -364,6 +368,17 @@ Each step keeps up to 2 MiB of log text. Act-CI stores it in small pieces, so sa
 - **Back up the database first** (see [backups](docs/vps.md#3-backups-database-and-master-key)). After the move, 0.2.1 can't read the logs: if you go back to 0.2.1 with the upgraded database, every run shows an empty log. Restore the backup instead (see [rollback](docs/vps.md#5-rollback)); runs made after the upgrade are then lost.
 
 **Where time and RAM go.** Each step in the logs has `duration_seconds` (empty while it runs; `act` reports whole seconds). In a run's `resources`, `sampled_peak_ram_bytes` is the most RAM the run's containers used at once, as `docker stats` shows it (without page cache the kernel can free). It's sampled every `ACT_CI_METRICS_SAMPLE_INTERVAL_SECONDS` (default 2), so very short spikes can be missed. When `measurement_source` is `cgroup_v2`, `peak_ram_bytes` is the cgroup's peak, which also counts page cache, so it's usually higher than the RAM the run needs. Single-run details also list `containers`, each with its sampled peak RAM and CPU. The run page shows the same figures.
+
+### Failed tests summary
+
+`GET /api/v1/runs/{run_id}/failures`, the MCP tool `get_run_failures` and the run page list a failed run's failing tests: job, step, test name, file and line when known, and a short error. Act-CI reads them from the step logs, so the test output has to be in the log:
+
+- `go test -json` lines (for example `go test -json ./...`), and plain `go test` output.
+- JUnit XML printed to the log (for example `cat junit.xml` in a step with `if: always()`).
+- Playwright's JSON report printed to the log (`npx playwright test --reporter=json`), and the failures Playwright's `list` and `line` reporters print.
+- pytest's short summary (`FAILED tests/test_a.py::test_x - ...`), Jest, Vitest and `cargo test` failure output.
+
+A failed step with no recognised tests gets the last 30 lines of its log instead. The summary lists at most 50 tests, with errors cut to 600 characters, and is worked out when you ask for it, so it doesn't slow runs down. It follows the same rules as the logs: viewers can't read it for private runs, and secrets are masked. XML with a DTD is ignored.
 
 ### Drain before a restart
 
@@ -479,6 +494,7 @@ Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer toke
 - `list_recent_runs` *(viewer, operator)*
 - `get_run_status` *(viewer, operator)*
 - `get_run_log` *(viewer: non-private runs only; operator: all runs)*
+- `get_run_failures` *(viewer: non-private runs only; operator: all runs)*: a failed run's failing tests in one small answer; see [Failed tests summary](#failed-tests-summary)
 - `trigger_run` *(operator)*
 - `cancel_run` *(operator)*
 - `get_queue_status` *(viewer, operator)*

@@ -226,6 +226,32 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "get_run_failures",
+        "min_roles": ("operator", "viewer"),
+        "definition": {
+            "name": "get_run_failures",
+            "description": (
+                "Get a CI run's failed tests in one small answer: job, step, test name, file "
+                "and line if known, and a short error. Read from the step logs: go test -json, "
+                "JUnit XML and Playwright JSON printed to the log, and go test, pytest, "
+                "Playwright, Jest, Vitest and cargo test output. Failed steps with no "
+                "recognised tests get the last lines of their log instead. Use this before "
+                "get_run_log. Viewers can read non-private runs only."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {
+                        "type": "string",
+                        "description": "The run identifier (e.g. run_...).",
+                    }
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
         "name": "trigger_run",
         "min_roles": ("operator",),
         "definition": {
@@ -459,6 +485,13 @@ def _dispatch_tool_call(
         logs = svc.get_run_logs(principal, run_id)
         return logs.model_dump()
 
+    if tool_name == "get_run_failures":
+        run_id = str(arguments.get("run_id") or "").strip()
+        if not run_id:
+            svc.record_protocol_call(principal, "runs.failures", "invalid_request:missing_run_id")
+            raise ApiError(422, "run_id is required", "invalid_request")
+        return svc.get_run_failures(principal, run_id).model_dump()
+
     if tool_name == "trigger_run":
         try:
             req = TriggerRunRequest(**arguments)
@@ -592,7 +625,7 @@ def _reads_logs(msg: Any) -> bool:
     if not isinstance(msg, dict) or msg.get("method") != "tools/call":
         return False
     params = msg.get("params")
-    return isinstance(params, dict) and params.get("name") == "get_run_log"
+    return isinstance(params, dict) and params.get("name") in ("get_run_log", "get_run_failures")
 
 
 def _encoded_rpc_response(
