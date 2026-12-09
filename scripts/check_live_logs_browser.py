@@ -7,7 +7,11 @@ output the way the runner does, and checks that the page:
 - shows exactly a full masked read of every step, in steps and in Plain output;
 - keeps steps the user closed, and text the user selected, while appending (a step that starts
   again, because its masked text changed, is replaced, as before);
-- after the run ends, loads late output once more, hides the Stop bar and stops polling.
+- starts from exactly the masked text (a leading newline, CR and CRLF survive the HTML parser);
+- loads finished steps again when a secret is added mid-run (the masker tag changes);
+- after the run ends, loads late output once more, hides the Stop bar and stops polling;
+- stops polling with a short message when signed out again within a minute, when the run is
+  gone (404) or access is refused (403), and backs off on other errors.
 
 Needs Python Playwright with Chromium: python scripts/check_live_logs_browser.py
 """
@@ -29,6 +33,8 @@ from act_ci.config import Settings
 from act_ci.ui_routes import ADMIN_PRINCIPAL
 
 SECRET = "supersecretvalue"
+LATER = "added-after-start"
+CR_LOG = "\nfirst line\r\nsecond\rthird\n"
 
 
 def _free_port() -> int:
@@ -44,6 +50,57 @@ def _wait(predicate: Any, what: str, timeout: float = 15.0) -> None:
             return
         time.sleep(0.1)
     raise AssertionError(f"Timed out waiting for {what}")
+
+
+# (what, the answer /admin/api gives, the start of the note the page shows)
+STOPS = [
+    ("signed out again within a minute", {"status": 401, "json": {"code": "login_required"}},
+     "Live updates stopped: you're signed out"),
+    ("the run was deleted", {"status": 404, "json": {"code": "not_found"}},
+     "Live updates stopped: this run no longer exists"),
+    ("access refused", {"status": 403, "json": {"detail": "Not from here.", "code": "access_refused"}},
+     "Live updates stopped: access refused. Not from here."),
+]
+
+
+def _api_calls(page: Any, answer: dict[str, Any] | None) -> list[str]:
+    """Answer every /admin/api request with ``answer`` (or a 500), and list them."""
+    calls: list[str] = []
+
+    def handle(route: Any) -> None:
+        calls.append(route.request.url)
+        reply = answer or {"status": 500, "json": {"code": "internal_error"}}
+        route.fulfill(status=reply["status"], json=reply["json"])
+
+    page.route("**/admin/api/**", handle)
+    return calls
+
+
+def check_stop(browser: Any, url: str, name: str, answer: dict[str, Any], note: str) -> None:
+    page = browser.new_page()
+    # A reload for the login happened just now: a 401 mustn't reload again.
+    page.add_init_script("sessionStorage.setItem('act-ci-login-reload', String(Date.now()))")
+    calls = _api_calls(page, answer)
+    page.goto(url)
+    _wait(lambda: page.locator("#live-note").is_visible(), f"the note ({name})")
+    text = page.locator("#live-note").inner_text()
+    assert text.startswith(note), (name, text)
+    count = len(calls)
+    # Not time.sleep(): Playwright only handles requests and events while it waits itself.
+    page.wait_for_timeout(4000)
+    assert len(calls) == count == 1, (name, calls)
+    page.close()
+
+
+def check_backoff(browser: Any, url: str) -> None:
+    """Other errors: keep trying, waiting longer each time (1.5 s, then 3 s, then 6 s)."""
+    page = browser.new_page()
+    calls = _api_calls(page, None)
+    page.goto(url)
+    page.wait_for_timeout(8000)
+    assert 2 <= len(calls) <= 3, calls
+    assert not page.locator("#live-note").is_visible()
+    page.close()
 
 
 def main() -> None:
@@ -72,13 +129,19 @@ def main() -> None:
             secrets_dict={"ONE": SECRET},
         )
         repo = db.get_repo_by_name("app")
-        run_id = db.create_run(
-            repo_id=repo["id"], repo_name="app", requested_ref="main", workflow_path=None,
-            event_name=None, is_private=False, has_overlay=False, has_replacement_workflow=False,
-            encrypted_payload="", callback_url=None, triggered_by="admin-ui",
-        )["id"]
-        with db.connection(write=True) as conn:
-            conn.execute("UPDATE runs SET status = 'running' WHERE id = ?", (run_id,))
+        def new_run() -> str:
+            new_id = db.create_run(
+                repo_id=repo["id"], repo_name="app", requested_ref="main", workflow_path=None,
+                event_name=None, is_private=False, has_overlay=False,
+                has_replacement_workflow=False, encrypted_payload="", callback_url=None,
+                triggered_by="admin-ui",
+            )["id"]
+            with db.connection(write=True) as conn:
+                conn.execute("UPDATE runs SET status = 'running' WHERE id = ?", (new_id,))
+            return str(new_id)
+
+        run_id = new_run()
+        other_run_id = new_run()
 
         def write(text: str, step: str = "s1", job: str = "build", status: str | None = None) -> None:
             db.upsert_step_log(
@@ -88,6 +151,9 @@ def main() -> None:
 
         big = "".join(f"line {i:05d} {'z' * 60}\n" for i in range(20_000))  # about 1.4 MB
         write("setup done\n", step="s0", status="passed")
+        write(f"a={LATER}\n", step="later", status="passed")
+        write(CR_LOG, step="cr")
+        write("a\0b\n", step="nul", status="passed")
         write(big)
         write("second step starts\n", step="s2")
 
@@ -127,6 +193,9 @@ def main() -> None:
                                 return s.log or "(no output)"
                     raise AssertionError("no such step")
 
+                # The page starts from exactly the masked text, before any update.
+                assert pre_text("cr") == full("cr") == CR_LOG, repr(pre_text("cr"))
+
                 # The user closes s0 and selects text at the start of s1.
                 page.evaluate(
                     """() => {
@@ -161,6 +230,20 @@ def main() -> None:
                 write("compiling\n", step="t1", job="test")
                 _wait(lambda: pre_text("t1", "test") == full("t1", "test"), "a new job's step")
 
+                # A secret added mid-run: the finished step that shows it is loaded again.
+                assert pre_text("later") == f"a={LATER}\n"
+                svc.update_repo_admin(
+                    repo["id"], name="app", git_url=repo["git_url"], credential_type="none",
+                    secrets_updates={"LATER": LATER},
+                )
+                _wait(lambda: pre_text("later") == full("later") == "a=***\n", "the new secret")
+                assert LATER not in page.content()
+
+                # Output after a CR, and a step HTML can't hold (NUL) loaded by the page.
+                write("more\r\n", step="cr")
+                _wait(lambda: pre_text("cr") == full("cr"), "output after a CR")
+                _wait(lambda: pre_text("nul") == full("nul"), "a step with NUL")
+
                 # Plain output matches the combined log.
                 page.click("#seg-raw-btn")
                 raw = svc.get_run_logs(ADMIN_PRINCIPAL, run_id).raw_log
@@ -187,14 +270,23 @@ def main() -> None:
                     ) == "none",
                     "the finished state",
                 )
-                for job, step in (("build", "s0"), ("build", "s1"), ("build", "s2"), ("test", "t1")):
+                for job, step in (
+                    ("build", "s0"), ("build", "s1"), ("build", "s2"), ("test", "t1"),
+                    ("build", "later"), ("build", "cr"), ("build", "nul"),
+                ):
                     assert pre_text(step, job) == full(step, job), (job, step)
                 assert pre_text("s2").endswith("late output\n")
                 assert SECRET not in page.content()
 
                 count = len(requests)
-                time.sleep(4)
+                # Not time.sleep(): Playwright only records requests while it waits itself.
+                page.wait_for_timeout(4000)
                 assert len(requests) == count, "still polling after the run ended"
+
+                for name, answer, note in STOPS:
+                    check_stop(browser, f"http://127.0.0.1:{port}/runs/{other_run_id}",
+                               name, answer, note)
+                check_backoff(browser, f"http://127.0.0.1:{port}/runs/{other_run_id}")
                 browser.close()
         finally:
             server.should_exit = True

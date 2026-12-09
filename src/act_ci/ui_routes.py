@@ -544,6 +544,7 @@ def _format_duration(seconds: float | None) -> str:
 templates.env.filters["filesize"] = _format_bytes
 templates.env.filters["duration"] = _format_duration
 templates.env.filters["text_pieces"] = text_pieces
+templates.env.filters["page_log_pieces"] = live_logs.page_log_pieces
 
 
 @ui_router.post("/runs/clear-logs")
@@ -616,6 +617,7 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
         logs=logs,
         # Live updates continue from exactly the text shown here (ACT-43).
         log_cursors=live_logs.page_cursors(request.app.state.log_cursors, read),
+        log_masker_tag=live_logs.masker_tag(request.app.state.log_cursors, read.masker),
         max_log_steps=live_logs.MAX_LOG_STEPS_PER_REQUEST,
         failures=failures,
         failures_text=failures_text(failures) if failures else "",

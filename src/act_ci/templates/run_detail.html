@@ -104,6 +104,8 @@
     </div>
   </div>
 
+  <div id="live-note" class="om-alert" role="status" style="display:none"></div>
+
   <div id="run-error-wrap" {% if not run.error_message %}style="display:none"{% endif %}>
     <div class="om-alert" role="alert">
       <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--text-danger)" stroke-width="1.6" aria-hidden="true" style="flex:none;margin-top:1px"><circle cx="8" cy="8" r="6"/><path d="M8 4.5v4M8 10.8v.4"/></svg>
@@ -276,7 +278,9 @@
               <span class="om-step-t js-step-dur" style="margin-left:0;min-width:4.5em;text-align:right" title="Step duration">{{ step.duration_seconds|duration }}</span>
             </summary>
             <div style="padding:6px 0 8px 24px">
-              <pre data-step-log class="om-log-pre">{% for piece in (step.log or '(no output)')|text_pieces %}{{ piece }}{% endfor %}</pre>
+              {#- The newline after <pre> is dropped by the HTML parser, so a log's own first newline stays. #}
+              <pre data-step-log class="om-log-pre">
+{% for piece in (step.log or '(no output)')|page_log_pieces %}{{ piece }}{% endfor %}</pre>
             </div>
           </details>
           {% endfor %}
@@ -566,6 +570,9 @@
     let shownJobs = [];
     let rawDirty = false;
     const MAX_LOG_STEPS = {{ (max_log_steps or 20) | tojson }};
+    // The keyed masker fingerprint (also inside every cursor). When a secret is added or
+    // removed it changes, and every step is loaded again, finished ones too.
+    let maskerTag = {{ (log_masker_tag or "") | tojson }};
 
     function stepKey(jobId, stepId) {
       return JSON.stringify([String(jobId), String(stepId)]);
@@ -693,7 +700,7 @@
     function newLogState(jobId, stepId, status) {
       return {
         jobId: String(jobId), stepId: String(stepId), text: "", cursor: null, complete: false,
-        logChars: null, status: status, fetchedStatus: null, finalDone: false
+        logChars: null, status: status, fetchedStatus: null, finalDone: false, maskerTag: null
       };
     }
 
@@ -709,6 +716,7 @@
         st.complete = true;
         st.logChars = Number(details.dataset.logChars);
         st.fetchedStatus = details.dataset.status;
+        st.maskerTag = maskerTag;
       }
       logState.set(key, st);
     }
@@ -854,17 +862,19 @@
       setLogText(rawLogPre, chunks.join("\n") || "(no output)");
     }
 
-    // Steps whose log may have changed: new or not fully loaded, running, just finished, or
-    // with a different stored length. When the run ends, every step once more (late output).
+    // Steps whose log may have changed: new or not fully loaded, running, just finished, with a
+    // different stored length, or masked with other secrets. When the run ends, every step once
+    // more (late output), even one still marked running, and then no more.
     function stepsToLoad(runEnded) {
       const out = [];
       for (const st of logState.values()) {
         if (st.serverLogChars === undefined) continue;  // not in the latest run details
         if (
           !st.complete ||
-          st.status === "running" ||
+          (!runEnded && st.status === "running") ||
           st.status !== st.fetchedStatus ||
           st.serverLogChars !== st.logChars ||
+          st.maskerTag !== maskerTag ||
           (runEnded && !st.finalDone)
         ) {
           out.push(st);
@@ -881,7 +891,9 @@
         const batch = pending.slice(0, MAX_LOG_STEPS);
         const sent = new Map();
         const query = batch.map(function (st) {
-          sent.set(stepKey(st.jobId, st.stepId), { cursor: st.cursor, status: st.status });
+          sent.set(stepKey(st.jobId, st.stepId), {
+            cursor: st.cursor, status: st.status, maskerTag: maskerTag
+          });
           return { job_id: st.jobId, step_id: st.stepId, cursor: st.cursor };
         });
         const data = await getJson(
@@ -898,6 +910,7 @@
           applyLog(st, update);
           if (!update.deferred) {
             st.fetchedStatus = asked.status;
+            st.maskerTag = asked.maskerTag;
             if (runEnded) st.finalDone = true;
           }
           if (!st.complete) again.push(st);
@@ -1093,13 +1106,26 @@
     let stopped = false;
     let failedPolls = 0;
 
+    // Stop polling for good, and say why.
+    function stopLive(message) {
+      stopped = true;
+      const note = document.getElementById("live-note");
+      if (note) {
+        note.textContent = message;
+        note.style.display = "";
+      }
+    }
+
     // The login ran out (Act-CI's, or a proxy's such as Umbrel's): load the page again so it
     // can show the login. At most once a minute, so a page that can't load never loops.
     function reloadForLogin() {
       stopped = true;
       let last = 0;
       try { last = Number(sessionStorage.getItem("act-ci-login-reload") || 0); } catch (e) { /* no storage */ }
-      if (Date.now() - last < 60000) return;
+      if (Date.now() - last < 60000) {
+        stopLive("Live updates stopped: you're signed out. Reload the page to sign in again.");
+        return;
+      }
       try { sessionStorage.setItem("act-ci-login-reload", String(Date.now())); } catch (e) { /* no storage */ }
       window.location.reload();
     }
@@ -1114,6 +1140,16 @@
         reloadForLogin();
         throw new Error("Signed out");
       }
+      if (resp.status === 404) {
+        stopLive("Live updates stopped: this run no longer exists.");
+        throw new Error("Run not found");
+      }
+      if (resp.status === 403) {
+        let detail = "";
+        try { detail = String((await resp.json()).detail || ""); } catch (e) { /* not JSON */ }
+        stopLive("Live updates stopped: access refused." + (detail ? " " + detail : ""));
+        throw new Error("Access refused");
+      }
       if (!resp.ok) throw new Error("HTTP " + resp.status);
       return resp.json();
     }
@@ -1124,6 +1160,7 @@
       let delay = 1500;
       try {
         const data = await getJson("/admin/api/runs/" + encodeURIComponent(runId));
+        if (data.masker_tag) maskerTag = data.masker_tag;
         const state = renderLive(data);
         if (state === "reload") return;
         const ended = state === "ended";
@@ -1142,7 +1179,8 @@
         }
       } catch (e) {
         if (stopped) return;
-        // Retry, waiting longer after each failure (up to 30 s).
+        // Other errors (the server restarting, the network): retry, waiting longer after each
+        // failure (3 s, 6 s, ... up to 30 s), so a broken server is never asked in a fast loop.
         failedPolls += 1;
         delay = Math.min(30000, 1500 * Math.pow(2, failedPolls));
       }

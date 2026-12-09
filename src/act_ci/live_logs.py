@@ -12,12 +12,16 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Iterator
+
+from markupsafe import Markup, escape
 
 from act_ci.db import LOG_CLEARED_PREFIX
 from act_ci.failed_tests import failures_text
 from act_ci.log_cursors import LogCursorSigner, can_skip, full_cursor, step_update
+from act_ci.log_reads import text_pieces
 from act_ci.models import NotFoundError, Principal
+from act_ci.security import SecretMasker
 from act_ci.service import CiService, RunLogsRead, compute_duration_seconds, job_status
 
 ADMIN_PRINCIPAL = Principal(role="admin", token_id=None, token_name="admin-ui", source="admin")
@@ -56,7 +60,13 @@ def _is_cleared(run_status: str, log_text: str) -> bool:
     return _may_be_cleared(run_status) and log_text.startswith(LOG_CLEARED_PREFIX)
 
 
-def run_details(svc: CiService, run_id: str) -> dict[str, Any]:
+def masker_tag(signer: LogCursorSigner, masker: SecretMasker) -> str:
+    """The keyed masker fingerprint every cursor holds, as hex. It changes when a secret is added
+    or removed, so the page loads every step again: finished steps too."""
+    return signer.masker_tag(masker.fingerprint()).hex()
+
+
+def run_details(svc: CiService, signer: LogCursorSigner, run_id: str) -> dict[str, Any]:
     """The run, its jobs and steps (status, times, ``log_chars``), without reading any log."""
     run = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
     row = _run_row(svc, run_id)
@@ -99,6 +109,7 @@ def run_details(svc: CiService, run_id: str) -> dict[str, Any]:
         "jobs": list(jobs.values()),
         # Overlay file names are in run.overlay_files; their contents are never sent.
         "replacement_workflow": replacement_workflow,
+        "masker_tag": masker_tag(signer, masker),
     }
 
 
@@ -131,6 +142,10 @@ def page_cursors(
     cursors: dict[tuple[str, str], dict[str, Any]] = {}
     for stored in read.stored_steps:
         key = (stored["job_id"], stored["step_id"])
+        if "\0" in masked[key]:
+            # HTML can't hold a NUL character (the parser drops it), so the page's text would
+            # differ from what the cursor covers: no cursor, and the page loads the step.
+            continue
         cursor = full_cursor(
             signer,
             run_id=row["id"],
@@ -143,6 +158,16 @@ def page_cursors(
         )
         cursors[key] = {"cursor": cursor, "log_chars": len(stored["log_text"])}
     return cursors
+
+
+def page_log_pieces(text: str) -> Iterator[Markup]:
+    """A step's log for the page's ``<pre>``, escaped, with each carriage return as ``&#13;``.
+
+    The HTML parser turns a literal CR (and CRLF) into LF, but keeps a CR written as a character
+    reference, so the page starts from exactly the text its cursor covers. (The template also
+    puts a newline right after ``<pre>``, which the parser drops instead of the log's own.)"""
+    for piece in text_pieces(text):
+        yield Markup(str(escape(piece)).replace("\r", "&#13;"))
 
 
 def _not_found(want: StepRequest) -> dict[str, Any]:

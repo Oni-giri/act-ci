@@ -135,9 +135,12 @@ def test_log_responses_keep_their_exact_format(
     # Not resp.text or splitlines(): the log contains characters they could treat as newlines.
     html = page.content.decode("utf-8")
     shown = re.findall(r'<pre[^>]*class="om-log-pre">(.*?)</pre>', html, re.DOTALL)
-    # The page's script also contains a matching <pre>, after these two.
+    # The page's script also contains a matching <pre>, after these two. A step's <pre> starts
+    # with a newline the HTML parser drops, and has CR as "&#13;", which the parser keeps (a
+    # literal CR becomes LF), so the browser gets exactly the log (ACT-43).
     assert shown[:2] == [
-        str(escape(logs.jobs[0].steps[0].log)), str(escape(logs.raw_log))
+        "\n" + str(escape(logs.jobs[0].steps[0].log)).replace("\r", "&#13;"),
+        str(escape(logs.raw_log)),
     ]
 
 

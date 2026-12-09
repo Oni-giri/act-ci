@@ -190,7 +190,9 @@ admin_api_router = APIRouter(
 @admin_api_router.get("/runs/{run_id}")
 def admin_run_details(run_id: str, request: Request) -> Response:
     """Polled: the run, its jobs and steps, without reading any log (sync: a worker thread)."""
-    return json_response(live_logs.run_details(request.app.state.service, run_id))
+    return json_response(
+        live_logs.run_details(request.app.state.service, request.app.state.log_cursors, run_id)
+    )
 
 
 @admin_api_router.get("/runs/{run_id}/report")

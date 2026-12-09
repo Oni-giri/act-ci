@@ -8,6 +8,7 @@ update its text must equal a full masked read of the same stored log (``get_run_
 from __future__ import annotations
 
 import base64
+import html
 import json
 import random
 import re
@@ -125,6 +126,117 @@ class Browser:
         return self.text.get((job, step), "")
 
 
+_STEP_TAG = re.compile(r"<details class=\"om-step-detail\"([^>]*)>")
+_STEP_PRE = re.compile(r'<pre data-step-log class="om-log-pre">(.*?)</pre>', re.DOTALL)
+
+
+def _attr(tag: str, name: str) -> str | None:
+    found = re.search(rf'\s{name}(?:="([^"]*)")?(?=[\s>]|$)', tag)
+    if found is None:
+        return None
+    return html.unescape(found.group(1) or "")
+
+
+class Page:
+    """The run page's script, with its real rule for which steps to load (``stepsToLoad`` in
+    run_detail.html): it starts from the page's own text and cursors, polls run details, then
+    loads only steps that are new or incomplete, running, changed status or length, or were
+    masked with other secrets, in requests of at most 20 steps."""
+
+    def __init__(self, client: TestClient, run_id: str) -> None:
+        self.client = client
+        self.run_id = run_id
+        page = client.get(f"/runs/{run_id}").text
+        self.masker_tag = json.loads(re.search(r"let maskerTag = (.*?);\n", page).group(1))
+        self.steps: dict[tuple[str, str], dict[str, Any]] = {}
+        self.requests: list[list[tuple[str, str]]] = []
+        tags = _STEP_TAG.findall(page)
+        pres = _STEP_PRE.findall(page)
+        assert len(tags) == len(pres)
+        for tag, pre in zip(tags, pres):
+            key = (_attr(tag, "data-job-id"), _attr(tag, "data-step-id"))
+            st = self._new(_attr(tag, "data-status"))
+            # What the browser's parser makes of it: one newline after <pre> is dropped.
+            text = html.unescape(pre[1:] if pre.startswith("\n") else pre)
+            st["text"] = "" if _attr(tag, "data-log-empty") is not None else text
+            if _attr(tag, "data-cursor"):
+                st.update(
+                    cursor=_attr(tag, "data-cursor"), complete=True,
+                    log_chars=int(_attr(tag, "data-log-chars")),
+                    fetched_status=st["status"], masker_tag=self.masker_tag,
+                )
+            self.steps[key] = st
+
+    @staticmethod
+    def _new(status: str | None) -> dict[str, Any]:
+        return {
+            "text": "", "cursor": None, "complete": False, "log_chars": None, "status": status,
+            "fetched_status": None, "final_done": False, "masker_tag": None,
+            "server_log_chars": None,
+        }
+
+    def _to_load(self, ended: bool) -> list[tuple[str, str]]:
+        return [
+            key for key, st in self.steps.items()
+            if st["server_log_chars"] is not None and (
+                not st["complete"] or (not ended and st["status"] == "running")
+                or st["status"] != st["fetched_status"]
+                or st["server_log_chars"] != st["log_chars"]
+                or st["masker_tag"] != self.masker_tag
+                or (ended and not st["final_done"])
+            )
+        ]
+
+    def tick(self) -> list[tuple[str, str]]:
+        """One poll. Returns the steps it asked for."""
+        data = self.client.get(f"/admin/api/runs/{self.run_id}").json()
+        self.masker_tag = data["masker_tag"]
+        ended = data["run"]["status"] not in ("queued", "running")
+        for job in data["jobs"]:
+            for step in job["steps"]:
+                st = self.steps.setdefault((job["job_id"], step["step_id"]), self._new(None))
+                st["status"] = step["status"]
+                st["server_log_chars"] = step["log_chars"]
+        asked_for: list[tuple[str, str]] = []
+        pending = self._to_load(ended)
+        for _ in range(20):
+            if not pending:
+                break
+            batch, pending = pending[:20], pending[20:]
+            sent = {key: (self.steps[key]["cursor"], self.steps[key]["status"]) for key in batch}
+            self.requests.append(batch)
+            asked_for += batch
+            resp = _logs(self.client, self.run_id, [
+                {"job_id": j, "step_id": s, "cursor": sent[(j, s)][0]} for j, s in batch
+            ])
+            assert resp.status_code == 200, resp.text
+            again = []
+            for update in resp.json()["steps"]:
+                key = (update["job_id"], update["step_id"])
+                st = self.steps[key]
+                if update["found"]:
+                    st["text"] = update["text"] if update["reset"] else st["text"] + update["text"]
+                    st["cursor"] = update["cursor"]
+                    st["complete"] = update["complete"]
+                    if update["log_chars"] is not None:
+                        st["log_chars"] = update["log_chars"]
+                else:
+                    st["complete"] = True
+                    st["log_chars"] = st["server_log_chars"]
+                if not update["deferred"]:
+                    st["fetched_status"] = sent[key][1]
+                    st["masker_tag"] = self.masker_tag
+                    if ended:
+                        st["final_done"] = True
+                if not st["complete"]:
+                    again.append(key)
+            pending = again + pending
+        return asked_for
+
+    def shows(self, step: str = "s1", job: str = "build") -> str:
+        return self.steps[(job, step)]["text"]
+
+
 def _check_split(client: TestClient, secrets: dict[str, str], output: str, hidden: list[str]) -> None:
     """Write ``output`` in two updates split at every position, polling after each."""
     for cut in range(len(output) + 1):
@@ -210,6 +322,86 @@ def test_a_secret_added_mid_run_changes_the_masker(client: TestClient) -> None:
     assert later not in browser.bodies[-1]
     # And then it's unchanged again.
     assert browser.poll()[0]["text"] == ""
+
+
+def test_the_page_loads_finished_steps_again_when_a_secret_is_added(client: TestClient) -> None:
+    later = "added-after-start"
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, f"a={later}\n", step="s0", status="passed")
+    _write(client.app, run_id, "working\n")
+    for i in range(45):
+        _write(client.app, run_id, f"done {i} {later}\n", step=f"p{i:02d}", status="passed")
+    page = Page(client, run_id)
+    assert page.shows("s0") == f"a={later}\n"
+    # Only the running step is loaded while nothing changes.
+    assert page.tick() == [("build", "s1")]
+    assert page.tick() == [("build", "s1")]
+
+    svc = client.app.state.service
+    repo = svc.db.get_repo_by_name("app")
+    svc.update_repo_admin(
+        repo["id"], name="app", git_url=repo["git_url"], credential_type="none",
+        secrets_updates={"LATER": later},
+    )
+    # The run details' masker tag changed: every step is loaded again, 20 at a time.
+    asked = page.tick()
+    assert sorted(asked) == sorted(page.steps)
+    assert [len(batch) for batch in page.requests[-3:]] == [20, 20, 7]
+    for job, step in page.steps:
+        assert page.shows(step, job) == _full_read(client.app, run_id, step, job), step
+        assert later not in page.shows(step, job)
+    assert page.shows("s0") == "a=***\n"
+    # Then only the running step again.
+    assert page.tick() == [("build", "s1")]
+
+
+def test_the_page_stops_loading_after_the_run_ends(client: TestClient) -> None:
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, "working\n")
+    _write(client.app, run_id, "done\n", step="s0", status="passed")
+    page = Page(client, run_id)
+    assert page.tick() == [("build", "s1")]
+    # The run ends with a step still marked running (cancelled, or the runner stopped).
+    _write(client.app, run_id, "late\n")
+    _set_status(client.app, run_id, "cancelled")
+    assert sorted(page.tick()) == [("build", "s0"), ("build", "s1")]
+    assert page.shows() == _full_read(client.app, run_id) == "working\nlate\n"
+    # Every step once more, then nothing: the page stops polling.
+    assert page.tick() == []
+
+
+def test_the_masker_tag_is_the_one_inside_every_cursor(client: TestClient) -> None:
+    run_id = _add_run(client.app)
+    _write(client.app, run_id, "hello\n")
+    tag = client.get(f"/admin/api/runs/{run_id}").json()["masker_tag"]
+    page = client.get(f"/runs/{run_id}").text
+    assert f"let maskerTag = {json.dumps(tag)};" in page
+    signer: LogCursorSigner = client.app.state.log_cursors
+    cursor = re.search(r'data-cursor="([^"]+)"', page).group(1)
+    parsed = signer.verify(cursor, run_id=run_id, job_id="build", step_id="s1")
+    assert parsed is not None and parsed.masker_tag.hex() == tag
+    masker = client.app.state.service.build_masker_for_repo(
+        client.app.state.service.db.get_repo_by_name("app")
+    )
+    assert tag != masker.fingerprint() and masker.fingerprint() not in page
+
+
+def test_the_page_starts_from_exactly_the_masked_text(client: TestClient) -> None:
+    run_id = _add_run(client.app)
+    exact = "\nfirst\r\nsecond\rthird <&> \u0085\n"
+    _write(client.app, run_id, exact)
+    _write(client.app, run_id, "a\0b\n", step="nul")
+    page_html = client.get(f"/runs/{run_id}").text
+    # A literal CR would become LF, and the parser drops one newline after <pre>.
+    pre = _STEP_PRE.findall(page_html)[0]
+    assert "\r" not in pre and pre.startswith("\n\n") and "&#13;" in pre
+    page = Page(client, run_id)
+    assert page.shows() == _full_read(client.app, run_id) == exact
+    # HTML can't hold NUL: that step has no cursor, so the page loads it.
+    assert page.steps[("build", "nul")]["cursor"] is None
+    page.tick()
+    assert page.shows("nul") == "a\0b\n"
+    assert page.steps[("build", "s1")]["text"] == exact
 
 
 def test_random_writes_always_match_a_full_masked_read(
