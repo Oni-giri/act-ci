@@ -163,6 +163,8 @@ class Settings:
     cache_max_mb: int = 0
     cache_address: str | None = None
     cache_dir: Path | None = None
+    run_wait_max_seconds: int = 300
+    run_wait_max_waiters: int = 100
 
     def effective_docker_hosts(self) -> tuple[str, ...]:
         if self.docker_hosts:
@@ -300,6 +302,13 @@ def load_settings() -> Settings:
     cache_address = os.environ.get("ACT_CI_CACHE_ADDRESS", "").strip() or None
     raw_cache_dir = os.environ.get("ACT_CI_CACHE_DIR", "").strip()
     cache_dir = Path(raw_cache_dir) if raw_cache_dir else None
+    # wait_for_run (ACT-38): the longest one call may wait, and how many callers may wait at once.
+    run_wait_max_seconds = max(
+        0, int(os.environ.get("ACT_CI_RUN_WAIT_MAX_SECONDS", "").strip() or 300)
+    )
+    run_wait_max_waiters = max(
+        0, int(os.environ.get("ACT_CI_RUN_WAIT_MAX_WAITERS", "").strip() or 100)
+    )
 
     return Settings(
         data_dir=data_dir,
@@ -337,4 +346,6 @@ def load_settings() -> Settings:
         cache_max_mb=cache_max_mb,
         cache_address=cache_address,
         cache_dir=cache_dir,
+        run_wait_max_seconds=run_wait_max_seconds,
+        run_wait_max_waiters=run_wait_max_waiters,
     )

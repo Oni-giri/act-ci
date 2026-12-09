@@ -17,6 +17,7 @@ from act_ci.models import (
     SetDrainRequest,
     TriggerRunRequest,
 )
+from act_ci.run_wait import RunWaitResult, wait_for_disconnect
 from act_ci.service import CiService
 
 api_router = APIRouter(prefix="/api/v1", tags=["api"])
@@ -122,6 +123,28 @@ async def api_get_run(run_id: str, request: Request) -> RunPublicView:
         run_id=run_id,
     )
     return svc.get_run_status(principal, run_id)
+
+
+@api_router.get("/runs/{run_id}/wait", response_model=RunWaitResult)
+async def api_wait_for_run(
+    run_id: str,
+    request: Request,
+    timeout_seconds: float | None = Query(default=None, ge=0),
+) -> RunWaitResult:
+    """Wait until the run finishes or the time limit passes (ACT-38). See README."""
+    svc = _svc(request)
+    principal = svc.authenticate_bearer(
+        request.headers.get("authorization"),
+        source="api",
+        attempted_action="runs.wait",
+        run_id=run_id,
+    )
+    return await svc.wait_for_run(
+        principal,
+        run_id,
+        timeout_seconds,
+        disconnected=lambda: wait_for_disconnect(request.receive),
+    )
 
 
 @api_router.get("/runs/{run_id}/logs", response_model=RunLogsResponse)

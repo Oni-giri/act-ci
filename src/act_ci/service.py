@@ -48,6 +48,8 @@ from act_ci.models import (
     WorkflowLimitView,
 )
 from act_ci.reuse import validate_reuse_hours
+from act_ci import run_wait
+from act_ci.run_wait import RunWaiters, RunWaitResult
 from act_ci.queue_policy import (
     DRAIN_WAIT_REASON,
     MAX_ACTIVE_RUNS_LIMIT,
@@ -258,6 +260,11 @@ class CiService:
         self.get_live_available_ram_mb = get_live_available_ram_mb
         self.queue_control = queue_control or QueueControl()
         self.get_busy_slot_count = get_busy_slot_count
+        self.run_waiters = RunWaiters(
+            max_seconds=settings.run_wait_max_seconds,
+            max_waiters=settings.run_wait_max_waiters,
+        )
+        db.on_run_finished = self.run_waiters.notify
 
     # ---- Authentication & Audit ----
 
@@ -1251,6 +1258,8 @@ class CiService:
         changed = self.queue_control.set_draining(draining, by=principal.token_name)
         if changed and not draining and self.on_run_enqueued:
             self.on_run_enqueued()
+        if changed and draining:
+            self.run_waiters.wake_all()  # callers waiting for queued runs stop waiting
         self._audit(principal, action, "ok" if changed else "noop:unchanged")
         return self.current_queue_status()
 
@@ -1450,6 +1459,7 @@ class CiService:
                 repo_name=repo_row["name"],
                 run_id=old_run["id"],
             )
+            self.run_waiters.notify(old_run["id"])
             if old_run["status"] == "running" and self.on_run_cancel_requested:
                 self.on_run_cancel_requested(old_run["id"])
             elif (
@@ -1876,6 +1886,98 @@ class CiService:
             partial=bool(row.get("job_filter")),
         )
 
+    async def wait_for_run(
+        self,
+        principal: Principal,
+        run_id: str,
+        timeout_seconds: Any = None,
+        *,
+        disconnected: Callable[[], Any] | None = None,
+    ) -> RunWaitResult:
+        """Wait until a run finishes or the time limit passes, then return a short result.
+
+        Needs the same role as reading the run. Holds no thread while waiting.
+        """
+        self._require_role(
+            principal,
+            ("admin", "operator", "viewer"),
+            action="runs.wait",
+            run_id=run_id,
+        )
+        try:
+            seconds, clamped = self.run_waiters.clamp(timeout_seconds)
+        except ApiError:
+            self._audit(principal, "runs.wait", "invalid_request:timeout", run_id=run_id)
+            raise
+        row = self.db.get_run(run_id)
+        ended: run_wait.WaitEnded = "finished"
+        waited = 0.0
+        if row is not None:
+            row, ended, waited = await self.run_waiters.wait(
+                row,
+                key=run_wait.waiter_key(principal.token_id, principal.source),
+                seconds=seconds,
+                read_run=self.db.get_run,
+                draining=lambda: self.queue_control.draining,
+                disconnected=disconnected,
+            )
+        if row is None:
+            self._audit(principal, "runs.wait", "not_found", run_id=run_id)
+            raise NotFoundError(f"Run '{run_id}' not found")
+
+        result = self._run_wait_result(
+            principal,
+            row,
+            wait_ended=ended,
+            timed_out=ended == "timeout",
+            waited_seconds=waited,
+            timeout_seconds=seconds,
+            timeout_clamped=clamped,
+            hint=run_wait.HINTS.get(ended),
+        )
+        self._audit(
+            principal,
+            "runs.wait",
+            "ok" if ended == "finished" else f"ok:{ended}",
+            repo_name=row["repo_name"],
+            run_id=row["id"],
+        )
+        return result
+
+    def _run_wait_result(
+        self, principal: Principal, row: dict[str, Any], **wait_fields: Any
+    ) -> RunWaitResult:
+        masker = self.build_masker_for_repo(self.db.get_repo_by_id(row["repo_id"]))
+        wait_reason = (
+            self._queued_wait_reasons(principal).get(row["id"])
+            if row["status"] == "queued"
+            else None
+        )
+        view = self._serialize_run(
+            row, principal, masker, self.db.get_run_resources(row["id"]), wait_reason=wait_reason
+        )
+        failed_jobs = None
+        # Step names come from the workflow, so viewers can't see them for private runs (like logs).
+        if not (view.private and principal.role == "viewer"):
+            failed_jobs = run_wait.group_failed_steps(
+                run_wait.failed_steps(self.db, row["id"]), masker.mask
+            )
+        finished = view.status in run_wait.TERMINAL_STATUSES
+        return RunWaitResult(
+            run_id=view.id,
+            repo=view.repo,
+            status=view.status,
+            finished=finished,
+            conclusion=view.status if finished else None,
+            exit_code=view.exit_code,
+            error_message=view.error_message,
+            wait_reason=view.wait_reason,
+            queue_seconds=view.queue_seconds,
+            duration_seconds=view.duration_seconds,
+            failed_jobs=failed_jobs,
+            **wait_fields,
+        )
+
     def cancel_run(self, principal: Principal, run_id: str) -> RunPublicView:
         self._require_role(
             principal,
@@ -1891,6 +1993,7 @@ class CiService:
         updated, changed = self.db.request_cancel_run(run_id)
         assert updated is not None
         if changed:
+            self.run_waiters.notify(run_id)
             if (
                 updated["status"] == "cancelled"
                 and updated.get("callback_url")

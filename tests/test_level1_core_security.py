@@ -247,6 +247,19 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "GET /api/v1/runs/{run_id}/wait (private)",
+        "method": "GET",
+        "route_template": "/api/v1/runs/{run_id}/wait",
+        "path": lambda w: f"/api/v1/runs/{w['priv_run_id']}/wait?timeout_seconds=0",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 200,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
         "id": "GET /api/v1/runs/{run_id}/logs (public)",
         "method": "GET",
         "route_template": "/api/v1/runs/{run_id}/logs",
@@ -431,6 +444,28 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
         "expected": {
             "operator": "ok",
             "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:wait_for_run (public)",
+        "tool": "wait_for_run",
+        "args": lambda w: {"run_id": w["pub_run_id"], "timeout_seconds": 0},
+        "expected": {
+            "operator": "ok",
+            "viewer": "ok",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:wait_for_run (private)",
+        "tool": "wait_for_run",
+        "args": lambda w: {"run_id": w["priv_run_id"]},
+        "expected": {
+            "operator": "ok",
+            "viewer": "ok",
             "no_token": 401,
             "revoked_token": 401,
         },
@@ -641,6 +676,7 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
         "list_recent_runs",
         "get_run_status",
         "get_run_log",
+        "wait_for_run",
         "trigger_run",
         "cancel_run",
         "get_queue_status",
@@ -661,6 +697,7 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
         "list_recent_runs",
         "get_run_status",
         "get_run_log",
+        "wait_for_run",
         "get_queue_status",
     }
 

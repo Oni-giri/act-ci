@@ -71,6 +71,8 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_GITHUB_POLL_SECONDS` | `60` | How often Act-CI checks GitHub for new pull request commits, in seconds (at least 15). Only used for repositories with **Run new PR commits** turned on. |
 | `ACT_CI_CACHE_MAX_MB` | `0` (off) | Maximum total size of saved dependency caches, in MiB, for example `5120`. In Compose, also set `COMPOSE_PROFILES=cache`. See [Dependency cache](#dependency-cache). |
 | `ACT_CI_CACHE_DIR` | `/var/run/actci-cache` in Compose / unset | Folder shared only between `web` and the cache proxies. `web`'s cache server listens there, and each proxy writes the address jobs use to reach it. |
+| `ACT_CI_RUN_WAIT_MAX_SECONDS` | `300` | The longest one [wait for a run](#wait-for-a-run-to-finish) call may wait, in seconds. Longer requests are lowered to this. |
+| `ACT_CI_RUN_WAIT_MAX_WAITERS` | `100` | How many wait calls may wait at the same time (each token at most 10). Calls over the limit return the current status at once. `0` turns waiting off. |
 | `ACT_CI_CACHE_ADDRESS` | unset | Only for setups without a cache proxy. An IPv4 address on the server running Act-CI that jobs can reach, but that isn't public. Act-CI's cache server listens there, on a random port, instead of in `ACT_CI_CACHE_DIR`. |
 
 ### What jobs can reach on the network
@@ -365,6 +367,22 @@ Each step keeps up to 2 MiB of log text. Act-CI stores it in small pieces, so sa
 
 **Where time and RAM go.** Each step in the logs has `duration_seconds` (empty while it runs; `act` reports whole seconds). In a run's `resources`, `sampled_peak_ram_bytes` is the most RAM the run's containers used at once, as `docker stats` shows it (without page cache the kernel can free). It's sampled every `ACT_CI_METRICS_SAMPLE_INTERVAL_SECONDS` (default 2), so very short spikes can be missed. When `measurement_source` is `cgroup_v2`, `peak_ram_bytes` is the cgroup's peak, which also counts page cache, so it's usually higher than the RAM the run needs. Single-run details also list `containers`, each with its sampled peak RAM and CPU. The run page shows the same figures.
 
+### Wait for a run to finish
+
+Instead of asking for a run's status again and again, wait for it in one call. It returns when the run finishes or after `timeout_seconds` (default 45, at most `ACT_CI_RUN_WAIT_MAX_SECONDS`, 300 unless changed; larger values are lowered). Any token that can read the run can wait for it. Over MCP, use the `wait_for_run` tool with `run_id` and `timeout_seconds`.
+
+```bash
+curl -sS -H "Authorization: Bearer $ACT_CI_TOKEN" \
+  "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/wait?timeout_seconds=45"
+```
+
+The answer is short: `status`, `finished`, `conclusion` (the final status, once finished), `exit_code`, `error_message`, `duration_seconds`, `failed_jobs` (each with its first failed steps, up to 20 steps; hidden from viewer tokens on private runs, like the logs), and how the wait ended:
+
+- `timed_out: true`: the time limit passed first. Call again to keep waiting.
+- `wait_ended`: `finished`, `timeout`, or one of these, which return the current status without waiting: `too_many_waiters` (more than `ACT_CI_RUN_WAIT_MAX_WAITERS` calls, or 10 for one token, are waiting), `draining` (the run is queued and [drain mode](#drain-before-a-restart) is on, so it won't start yet), or `shutting_down`.
+
+Many MCP clients and HTTP proxies stop a request after 60 to 120 seconds, so keep `timeout_seconds` below your client's limit and call again if needed. Waiting callers use no thread and don't load the database; Act-CI wakes them when a run ends, and checks each run again every 5 seconds in case it ended some other way. Turning on drain mode releases callers waiting for queued runs, and stopping Act-CI releases all of them, at once.
+
 ### Drain before a restart
 
 Restarting Act-CI fails every active run. To update without failing any, turn on **drain mode** first: no new runs start, active runs finish, and queued runs stay queued.
@@ -479,6 +497,7 @@ Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer toke
 - `list_recent_runs` *(viewer, operator)*
 - `get_run_status` *(viewer, operator)*
 - `get_run_log` *(viewer: non-private runs only; operator: all runs)*
+- `wait_for_run` *(viewer, operator: waits until a run finishes, see [Wait for a run to finish](#wait-for-a-run-to-finish))*
 - `trigger_run` *(operator)*
 - `cancel_run` *(operator)*
 - `get_queue_status` *(viewer, operator)*
