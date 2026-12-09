@@ -1,6 +1,27 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, apiRequest, type ApiDeps } from "./api";
+import {
+  ApiError,
+  apiRequest,
+  LOGIN_RELOAD_INTERVAL_MS,
+  LOGIN_RELOAD_KEY,
+  reloadForLoginRedirect,
+  type ApiDeps,
+} from "./api";
+import { browser } from "./browser";
 import { buildChanged, resetBuildState } from "./build";
+import { isLoginRedirect } from "./data";
+import { createQueryClient } from "./queryClient";
+
+function memoryStorage() {
+  const values = new Map<string, string>();
+  return {
+    values,
+    getItem: (k: string) => values.get(k) ?? null,
+    setItem: (k: string, v: string) => void values.set(k, v),
+  };
+}
+
+const opaqueRedirect = () => ({ type: "opaqueredirect", headers: new Headers(), ok: false, status: 0 }) as Response;
 
 function deps(response: Response | (() => Response)): ApiDeps & { fetch: ReturnType<typeof vi.fn> } {
   return {
@@ -12,7 +33,12 @@ function deps(response: Response | (() => Response)): ApiDeps & { fetch: ReturnT
 const json = (body: unknown, init: ResponseInit = {}) =>
   new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json", ...init.headers }, status: init.status ?? 200 });
 
-afterEach(() => resetBuildState(null));
+afterEach(() => {
+  resetBuildState(null);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe("apiRequest", () => {
   it("sends same-origin requests that never follow redirects", async () => {
@@ -44,9 +70,8 @@ describe("apiRequest", () => {
   });
 
   it("reloads the page when a login proxy redirects", async () => {
-    const redirect = { type: "opaqueredirect", headers: new Headers(), ok: false, status: 0 } as Response;
-    const d = deps(redirect);
-    await expect(apiRequest("/shell", {}, d)).rejects.toMatchObject({ code: "login_redirect" });
+    const d = deps(opaqueRedirect());
+    await expect(apiRequest("/shell", {}, d)).rejects.toMatchObject({ status: 0, code: "login_redirect" });
     expect(d.onLoginRedirect).toHaveBeenCalledOnce();
   });
 
@@ -61,6 +86,88 @@ describe("apiRequest", () => {
   it("refuses paths that could leave /admin/api", async () => {
     for (const path of ["runs", "//evil.example/x"]) {
       await expect(apiRequest(path, {}, deps(json({})))).rejects.toThrow();
+    }
+  });
+});
+
+describe("login redirects never loop", () => {
+  it("reloads at most once every 30 seconds per tab", () => {
+    const storage = memoryStorage();
+    const reload = vi.fn();
+    const t0 = 1_800_000_000_000;
+    expect(reloadForLoginRedirect(storage, reload, t0)).toBe(true);
+    expect(storage.values.get(LOGIN_RELOAD_KEY)).toBe(String(t0));
+    expect(reloadForLoginRedirect(storage, reload, t0 + 1)).toBe(false);
+    expect(reloadForLoginRedirect(storage, reload, t0 + LOGIN_RELOAD_INTERVAL_MS - 1)).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(reloadForLoginRedirect(storage, reload, t0 + LOGIN_RELOAD_INTERVAL_MS)).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("isn't fooled by a clock set back, and can't loop then either", () => {
+    const storage = memoryStorage();
+    const reload = vi.fn();
+    const t0 = 1_800_000_000_000;
+    expect(reloadForLoginRedirect(storage, reload, t0)).toBe(true);
+    expect(reloadForLoginRedirect(storage, reload, t0 - 1000)).toBe(false);
+    expect(reloadForLoginRedirect(storage, reload, t0 - 3_600_000)).toBe(true);
+    expect(reloadForLoginRedirect(storage, reload, t0 - 3_600_000 + 5)).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("never reloads without storage, because it couldn't stop a loop", () => {
+    const reload = vi.fn();
+    expect(reloadForLoginRedirect(null, reload)).toBe(false);
+    const denied = { getItem: () => { throw new Error("denied"); }, setItem: () => undefined };
+    expect(reloadForLoginRedirect(denied, reload)).toBe(false);
+    const full = { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } };
+    expect(reloadForLoginRedirect(full, reload)).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("in the browser: a redirect on every request reloads once, then only reports the error", async () => {
+    const storage = memoryStorage();
+    vi.spyOn(browser, "sessionStorage").mockReturnValue(storage as unknown as Storage);
+    const reload = vi.spyOn(browser, "reload").mockImplementation(() => undefined);
+    vi.stubGlobal("fetch", vi.fn(async () => opaqueRedirect()));
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+
+    const errors: unknown[] = [];
+    for (let i = 0; i < 5; i++) errors.push(await apiRequest("/shell").catch((e: unknown) => e));
+    expect(reload).toHaveBeenCalledTimes(1);
+    for (const error of errors) {
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({ status: 0, code: "login_redirect" });
+      expect(isLoginRedirect(error)).toBe(true);
+    }
+    expect((errors[0] as Error).message).toMatch(/Reloading/);
+    expect((errors[1] as Error).message).toMatch(/Reload the page to sign in again/);
+
+    vi.advanceTimersByTime(LOGIN_RELOAD_INTERVAL_MS);
+    await apiRequest("/shell").catch(() => undefined);
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("in the browser: without sessionStorage it never reloads", async () => {
+    vi.spyOn(browser, "sessionStorage").mockReturnValue(null);
+    const reload = vi.spyOn(browser, "reload").mockImplementation(() => undefined);
+    vi.stubGlobal("fetch", vi.fn(async () => opaqueRedirect()));
+    for (let i = 0; i < 3; i++) {
+      await expect(apiRequest("/shell")).rejects.toMatchObject({ code: "login_redirect" });
+    }
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("queries and actions throw it to the full-page error, and nothing else", () => {
+    const options = createQueryClient().getDefaultOptions();
+    const redirect = new ApiError(0, "x", "login_redirect");
+    for (const throwOnError of [options.queries?.throwOnError, options.mutations?.throwOnError]) {
+      expect(typeof throwOnError).toBe("function");
+      const decide = throwOnError as (error: unknown, query?: unknown) => boolean;
+      expect(decide(redirect, undefined)).toBe(true);
+      expect(decide(new ApiError(401, "x", "login_required"), undefined)).toBe(false);
+      expect(decide(new ApiError(0, "Network error"), undefined)).toBe(false);
+      expect(decide(new Error("boom"), undefined)).toBe(false);
     }
   });
 });

@@ -8,7 +8,7 @@
 // fetch or the API client themselves, so they can also run with other data sources.
 
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { ApiError, apiRequest } from "./api";
+import { ApiError, apiRequest, LOGIN_REDIRECT } from "./api";
 
 export function apiQuery<T>(path: string) {
   return queryOptions({
@@ -26,4 +26,12 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
   if (failureCount >= 2) return false;
   if (error instanceof ApiError) return error.status === 0 ? false : error.status >= 500;
   return true;
+}
+
+/**
+ * True when a login proxy redirected a request. The app can't continue then: queries throw it to
+ * the route's error page (see queryClient.ts), which asks the user to reload and sign in.
+ */
+export function isLoginRedirect(error: unknown): boolean {
+  return error instanceof ApiError && error.code === LOGIN_REDIRECT;
 }

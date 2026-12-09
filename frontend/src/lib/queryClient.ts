@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { shouldRetry } from "./data";
+import { isLoginRedirect, shouldRetry } from "./data";
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -10,8 +10,10 @@ export function createQueryClient(): QueryClient {
         gcTime: 5 * 60_000,
         retry: shouldRetry,
         refetchOnWindowFocus: true,
+        // A login redirect stops the app: show the full-page error rather than a stale page.
+        throwOnError: (error) => isLoginRedirect(error),
       },
-      mutations: { retry: false },
+      mutations: { retry: false, throwOnError: (error) => isLoginRedirect(error) },
     },
   });
 }

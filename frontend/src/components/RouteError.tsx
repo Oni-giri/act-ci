@@ -1,24 +1,51 @@
+import { useEffect, useRef, useState } from "react";
 import { isRouteErrorResponse, useRouteError } from "react-router";
+import { browser } from "../lib/browser";
 import { isChunkLoadError, reloadOnceForMissingChunk } from "../lib/build";
+import { isLoginRedirect } from "../lib/data";
 import { AppLink } from "../lib/links";
-
-function sessionStore(): Storage | null {
-  try {
-    return window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
 
 export function RouteError() {
   const error = useRouteError();
-  // A missing code file usually means Act-CI was upgraded while this tab was open.
-  if (isChunkLoadError(error) && reloadOnceForMissingChunk(sessionStore(), () => window.location.reload())) {
-    return null;
+  const chunkError = isChunkLoadError(error);
+  const [decision, setDecision] = useState<{ error: unknown; reloading: boolean } | null>(null);
+  const tried = useRef<unknown>(undefined);
+
+  // A missing code file usually means Act-CI was upgraded while this tab was open: reload once
+  // per build per tab, and never without sessionStorage. Writing storage and reloading are side
+  // effects, so they happen after rendering, never during it.
+  useEffect(() => {
+    if (!chunkError || tried.current === error) return; // StrictMode runs effects twice
+    tried.current = error;
+    setDecision({ error, reloading: reloadOnceForMissingChunk(browser.sessionStorage(), () => browser.reload()) });
+  }, [error, chunkError]);
+
+  const gaveUp = decision !== null && decision.error === error && !decision.reloading;
+  if (chunkError && !gaveUp) {
+    return (
+      <p className="om-page-col" role="status">
+        Loading the latest version of Act-CI…
+      </p>
+    );
   }
+
+  if (isLoginRedirect(error)) {
+    return (
+      <div className="om-page-col" role="alert">
+        <h1>Sign in again</h1>
+        <p>{(error as Error).message}</p>
+        <p>
+          <button type="button" className="om-btn om-btn-p" onClick={() => browser.reload()}>
+            Reload the page
+          </button>
+        </p>
+      </div>
+    );
+  }
+
   const message = isRouteErrorResponse(error)
     ? `${error.status} ${error.statusText}`
-    : isChunkLoadError(error)
+    : chunkError
       ? "Part of the app couldn't be loaded. Act-CI may have been updated: reload the page."
       : "Something went wrong while showing this page.";
   return (

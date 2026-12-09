@@ -1,6 +1,7 @@
 // The only code that talks to /admin/api. Pages never call it directly; they use the data hooks
 // in data.ts (rule 6 of the frontend plan).
 
+import { browser } from "./browser";
 import { BUILD_HEADER, noteServerBuild } from "./build";
 
 export const API_BASE = "/admin/api";
@@ -27,13 +28,43 @@ export interface ApiRequestInit {
 
 export interface ApiDeps {
   fetch: typeof fetch;
-  /** Called when a login proxy (such as Umbrel's) redirects: a full load shows its login page. */
-  onLoginRedirect: () => void;
+  /**
+   * Called when a login proxy (such as Umbrel's) redirects: a full load shows its login page.
+   * Returns true when it started a reload.
+   */
+  onLoginRedirect: () => boolean;
+}
+
+export const LOGIN_REDIRECT = "login_redirect";
+export const LOGIN_RELOAD_KEY = "act-ci:login-redirect-reload";
+export const LOGIN_RELOAD_INTERVAL_MS = 30_000;
+
+/**
+ * Reload the page for a login redirect at most once every 30 seconds per tab, so a redirect that
+ * a reload doesn't fix (a proxy that redirects every fetch, a slash redirect) never loops.
+ * Without sessionStorage there's no way to tell, so it never reloads. Returns true when it did.
+ */
+export function reloadForLoginRedirect(
+  storage: Pick<Storage, "getItem" | "setItem"> | null,
+  reload: () => void,
+  now: number = Date.now(),
+): boolean {
+  try {
+    if (!storage) return false;
+    const last = Number(storage.getItem(LOGIN_RELOAD_KEY));
+    // abs(): a clock set back doesn't block reloads for long, nor allow a loop.
+    if (Number.isFinite(last) && last > 0 && Math.abs(now - last) < LOGIN_RELOAD_INTERVAL_MS) return false;
+    storage.setItem(LOGIN_RELOAD_KEY, String(now));
+  } catch {
+    return false;
+  }
+  reload();
+  return true;
 }
 
 const browserDeps = (): ApiDeps => ({
   fetch: (...args) => globalThis.fetch(...args),
-  onLoginRedirect: () => window.location.reload(),
+  onLoginRedirect: () => reloadForLoginRedirect(browser.sessionStorage(), () => browser.reload()),
 });
 
 export async function apiRequest<T>(
@@ -61,8 +92,14 @@ export async function apiRequest<T>(
     signal: init.signal,
   });
   if (response.type === "opaqueredirect") {
-    deps.onLoginRedirect();
-    throw new ApiError(0, "Your login has expired.", "login_redirect");
+    const reloading = deps.onLoginRedirect();
+    throw new ApiError(
+      0,
+      reloading
+        ? "Your login has expired. Reloading the page so you can sign in again."
+        : "Act-CI's address answered with a redirect, usually to a login page. Reload the page to sign in again.",
+      LOGIN_REDIRECT,
+    );
   }
   noteServerBuild(response.headers.get(BUILD_HEADER));
   if (!response.ok) throw await toApiError(response);
