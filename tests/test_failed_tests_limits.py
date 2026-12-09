@@ -259,3 +259,25 @@ def test_finished_runs_summary_is_cached_until_its_logs_change(
     svc.get_run_failures(ADMIN_PRINCIPAL, active)
     svc.get_run_failures(ADMIN_PRINCIPAL, active)
     assert calls.count(active) == 2
+
+
+def test_an_incomplete_summary_is_not_cached(app_instance: FastAPI, monkeypatch: Any) -> None:
+    """A summary cut short by the work limit (e.g. on a busy server) is built again next time."""
+    calls: list[str] = []
+    real = service_module.build_run_failures
+
+    def spent_budget(row: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+        calls.append(row["id"])
+        clock = iter([0.0] + [10.0] * 1000)
+        kwargs["budget"] = SummaryBudget(1.0, clock=lambda: next(clock))
+        return real(row, *args, **kwargs)
+
+    monkeypatch.setattr(service_module, "build_run_failures", spent_budget)
+    svc = app_instance.state.service
+    run_id = _add_run(
+        app_instance,
+        [_step("test", "1", "Run tests", "failed", "--- FAIL: TestA (0.00s)\nFAIL\tp\t0.1s\n")],
+    )
+    assert svc.get_run_failures(ADMIN_PRINCIPAL, run_id).incomplete
+    assert svc.get_run_failures(ADMIN_PRINCIPAL, run_id).incomplete
+    assert calls == [run_id, run_id]
