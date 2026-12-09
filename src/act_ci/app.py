@@ -29,6 +29,7 @@ from act_ci.log_reads import LogReadPool
 from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError, Principal
 from act_ci.queue_policy import QueueControl
+from act_ci.run_wait import install_release_signal_handlers, remove_release_signal_handlers
 from act_ci.runner import RunnerWorker
 from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
@@ -120,9 +121,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await worker.start()
             await github.start()
         drain_signals = install_drain_signal_handlers(service) if cfg.enable_worker else []
+        service.run_waiters.open()
+        wait_signals = install_release_signal_handlers(service.run_waiters)
         try:
             yield
         finally:
+            service.run_waiters.close()
+            remove_release_signal_handlers(wait_signals)
             remove_drain_signal_handlers(drain_signals)
             if cfg.enable_worker:
                 await github.stop()

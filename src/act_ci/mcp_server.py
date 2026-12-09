@@ -18,6 +18,7 @@ from act_ci.models import (
     SetDrainRequest,
     TriggerRunRequest,
 )
+from act_ci.run_wait import DEFAULT_WAIT_SECONDS, wait_for_disconnect
 from act_ci.service import CiService
 
 mcp_router = APIRouter(tags=["mcp"])
@@ -219,6 +220,41 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                         "type": "string",
                         "description": "The run identifier (e.g. run_...).",
                     }
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "name": "wait_for_run",
+        "min_roles": ("operator", "viewer"),
+        "definition": {
+            "name": "wait_for_run",
+            "description": (
+                "Wait until a CI run finishes or timeout_seconds pass, then return its status, "
+                "conclusion, duration and failed jobs and steps. Use this instead of calling "
+                "get_run_status again and again. If timed_out is true, call it again. If "
+                "wait_ended is 'too_many_waiters', 'draining' or 'shutting_down', it returned "
+                "without waiting: check again later."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {
+                        "type": "string",
+                        "description": "The run identifier (e.g. run_...).",
+                    },
+                    "timeout_seconds": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": DEFAULT_WAIT_SECONDS,
+                        "description": (
+                            f"How long to wait (default {DEFAULT_WAIT_SECONDS}). Larger values "
+                            "are lowered to the server's maximum (300 unless changed). Many MCP "
+                            "clients stop a tool call after 60-120 seconds, so stay below yours."
+                        ),
+                    },
                 },
                 "required": ["run_id"],
                 "additionalProperties": False,
@@ -602,14 +638,74 @@ def _encoded_rpc_response(
     return None if resp is None else encode_json(resp)
 
 
+def _waits_for_run(msg: Any) -> bool:
+    if not isinstance(msg, dict) or msg.get("method") != "tools/call":
+        return False
+    params = msg.get("params")
+    return isinstance(params, dict) and params.get("name") == "wait_for_run"
+
+
+async def _wait_for_run_rpc(
+    svc: CiService, principal: Principal, msg: dict[str, Any], request: Request | None
+) -> dict[str, Any]:
+    """wait_for_run waits on the event loop, so it can't go through _dispatch_tool_call."""
+    req_id = msg.get("id")
+    arguments = msg["params"].get("arguments")
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        svc.record_protocol_call(
+            principal, "mcp.tools.call:wait_for_run", "invalid_request:arguments"
+        )
+        return _jsonrpc_error(req_id, -32602, "Tool arguments must be an object")
+    try:
+        unknown = set(arguments) - {"run_id", "timeout_seconds"}
+        if unknown:
+            svc.record_protocol_call(principal, "runs.wait", "invalid_request:schema")
+            raise ApiError(
+                422, f"Invalid wait_for_run arguments: {sorted(unknown)}", "invalid_request"
+            )
+        run_id = str(arguments.get("run_id") or "").strip()
+        if not run_id:
+            svc.record_protocol_call(principal, "runs.wait", "invalid_request:missing_run_id")
+            raise ApiError(422, "run_id is required", "invalid_request")
+        result = await svc.wait_for_run(
+            principal,
+            run_id,
+            arguments.get("timeout_seconds"),
+            disconnected=(lambda: wait_for_disconnect(request.receive)) if request else None,
+        )
+    except ApiError as exc:
+        rpc_code = {401: -32001, 403: -32003, 404: -32004, 422: -32602}.get(
+            exc.status_code, -32000
+        )
+        return _jsonrpc_error(req_id, rpc_code, exc.detail, {"http_status": exc.status_code})
+    payload = result.model_dump()
+    return _jsonrpc_result(
+        req_id,
+        {
+            "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+            "structuredContent": payload,
+            "isError": False,
+        },
+    )
+
+
 async def _handle_rpc(
-    svc: CiService, principal: Principal, log_reads: LogReadPool, msg: Any
+    svc: CiService,
+    principal: Principal,
+    log_reads: LogReadPool,
+    msg: Any,
+    request: Request | None = None,
 ) -> bytes | None:
     """Handle one message and return its encoded response.
 
     Only log reads use a worker thread. Other tools stay on the event loop, because starting
     and cancelling runs sets the scheduler's asyncio events, which aren't thread-safe.
+    wait_for_run waits on the event loop without a thread.
     """
+    if _waits_for_run(msg) and msg.get("jsonrpc") == "2.0":
+        return encode_json(await _wait_for_run_rpc(svc, principal, msg, request))
     if _reads_logs(msg):
         return await log_reads.run(_encoded_rpc_response, svc, principal, msg)
     return _encoded_rpc_response(svc, principal, msg)
@@ -659,7 +755,7 @@ async def mcp_post_endpoint(request: Request) -> Response:
             )
         responses = []
         for item in parsed_body:  # one at a time, so results and side effects stay in order
-            resp = await _handle_rpc(svc, principal, log_reads, item)
+            resp = await _handle_rpc(svc, principal, log_reads, item, request)
             if resp is not None:
                 responses.append(resp)
         if not responses:
@@ -668,7 +764,7 @@ async def mcp_post_endpoint(request: Request) -> Response:
             content=b"[" + b",".join(responses) + b"]", media_type="application/json"
         )
 
-    resp = await _handle_rpc(svc, principal, log_reads, parsed_body)
+    resp = await _handle_rpc(svc, principal, log_reads, parsed_body, request)
     if resp is None:
         return Response(status_code=202)
     return Response(content=resp, media_type="application/json")

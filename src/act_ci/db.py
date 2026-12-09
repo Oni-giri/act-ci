@@ -341,6 +341,8 @@ class Database:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
+        # Called with a run's ID after finish_run commits, to wake callers waiting for it.
+        self.on_run_finished: Callable[[str], None] | None = None
         self._migrate()
 
     def _connect(self) -> sqlite3.Connection:
@@ -2153,7 +2155,9 @@ class Database:
                 (status, exit_code, error_message, now, status, run_id),
             )
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-            return dict(row) if row else None
+        if self.on_run_finished is not None:
+            self.on_run_finished(run_id)
+        return dict(row) if row else None
 
     def claim_callback_delivery(self, run_id: str) -> bool:
         """Atomically claim callback delivery so each run's callback is sent at most once."""
