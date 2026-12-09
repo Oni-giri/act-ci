@@ -93,6 +93,14 @@ class SecretBox:
         """Key for the hashes that decide whether a passing result can be reused."""
         return hmac.new(self._raw, b"act-ci-run-reuse-v1", hashlib.sha256).digest()
 
+    def derive_backup_mac_key(self) -> bytes:
+        """The key that signs backups (ACT-40), separate from every other use of the master key."""
+        return hmac.new(self._raw, b"act-ci-backup-mac-v1", hashlib.sha256).digest()
+
+    def key_fingerprint(self) -> str:
+        """A one-way ID of the master key, so a restore can check it has the right key."""
+        return hmac.new(self._raw, b"act-ci-key-fingerprint-v1", hashlib.sha256).hexdigest()
+
 
 def generate_api_token() -> tuple[str, str, str]:
     """Return (raw_token, token_hash, token_prefix). Raw token is shown only once."""
@@ -314,6 +322,13 @@ class SecretMasker:
             b64 = base64.b64encode(stripped.encode("utf-8")).decode("ascii")
             out.append(b64)
         return out
+
+    def fingerprint(self) -> str:
+        """Changes when the masked values change, without revealing them (for cache keys)."""
+        digest = hashlib.sha256()
+        for needle in self._needles:
+            digest.update(len(needle).to_bytes(8, "big") + needle.encode("utf-8", "replace"))
+        return digest.hexdigest()
 
     def mask(self, text: str | None) -> str:
         if not text:

@@ -99,6 +99,7 @@ def _seed_world(app_instance, tmp_path: Path) -> dict[str, Any]:
         exit_code=1,
         append_text=f"Executing private check with {canary}\n",
     )
+    db.set_run_commit_sha(priv_run.id, "c" * 40)  # so its failed job can be rerun (ACT-37)
     db.finish_run(
         priv_run.id,
         status="failed",
@@ -247,6 +248,19 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "GET /api/v1/runs/{run_id}/wait (private)",
+        "method": "GET",
+        "route_template": "/api/v1/runs/{run_id}/wait",
+        "path": lambda w: f"/api/v1/runs/{w['priv_run_id']}/wait?timeout_seconds=0",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 200,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
         "id": "GET /api/v1/runs/{run_id}/logs (public)",
         "method": "GET",
         "route_template": "/api/v1/runs/{run_id}/logs",
@@ -273,10 +287,82 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "GET /api/v1/runs/{run_id}/failures (public)",
+        "method": "GET",
+        "route_template": "/api/v1/runs/{run_id}/failures",
+        "path": lambda w: f"/api/v1/runs/{w['pub_run_id']}/failures",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 200,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "GET /api/v1/runs/{run_id}/failures (private)",
+        "method": "GET",
+        "route_template": "/api/v1/runs/{run_id}/failures",
+        "path": lambda w: f"/api/v1/runs/{w['priv_run_id']}/failures",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 403,  # Same rules as the run's logs
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "GET /api/v1/runs/{run_id}/artifacts (public)",
+        "method": "GET",
+        "route_template": "/api/v1/runs/{run_id}/artifacts",
+        "path": lambda w: f"/api/v1/runs/{w['pub_run_id']}/artifacts",
+        "json": None,
+        "expected": {"operator": 200, "viewer": 200, "no_token": 401, "revoked_token": 401},
+    },
+    {
+        "id": "GET /api/v1/runs/{run_id}/artifacts (private)",
+        "method": "GET",
+        "route_template": "/api/v1/runs/{run_id}/artifacts",
+        "path": lambda w: f"/api/v1/runs/{w['priv_run_id']}/artifacts",
+        "json": None,
+        "expected": {"operator": 200, "viewer": 403, "no_token": 401, "revoked_token": 401},
+    },
+    {
+        "id": "GET /api/v1/runs/{run_id}/artifacts/{file_id} (public, missing file)",
+        "method": "GET",
+        "route_template": "/api/v1/runs/{run_id}/artifacts/{file_id}",
+        "path": lambda w: f"/api/v1/runs/{w['pub_run_id']}/artifacts/1",
+        "json": None,
+        # Viewers list artifacts but don't download them (ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD).
+        "expected": {"operator": 404, "viewer": 403, "no_token": 401, "revoked_token": 401},
+    },
+    {
+        "id": "GET /api/v1/runs/{run_id}/artifacts/{file_id} (private)",
+        "method": "GET",
+        "route_template": "/api/v1/runs/{run_id}/artifacts/{file_id}",
+        "path": lambda w: f"/api/v1/runs/{w['priv_run_id']}/artifacts/1",
+        "json": None,
+        "expected": {"operator": 404, "viewer": 403, "no_token": 401, "revoked_token": 401},
+    },
+    {
         "id": "POST /api/v1/runs/{run_id}/cancel",
         "method": "POST",
         "route_template": "/api/v1/runs/{run_id}/cancel",
         "path": lambda w: f"/api/v1/runs/{w['cancel_run_id']}/cancel",
+        "json": None,
+        "expected": {
+            "operator": 200,
+            "viewer": 403,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "POST /api/v1/runs/{run_id}/rerun-failed",
+        "method": "POST",
+        "route_template": "/api/v1/runs/{run_id}/rerun-failed",
+        "path": lambda w: f"/api/v1/runs/{w['priv_run_id']}/rerun-failed",
         "json": None,
         "expected": {
             "operator": 200,
@@ -304,6 +390,19 @@ API_PERMISSION_MATRIX: list[dict[str, Any]] = [
         "route_template": "/api/v1/queue/drain",
         "path": lambda w: "/api/v1/queue/drain",
         "json": {"draining": True},
+        "expected": {
+            "operator": 200,
+            "viewer": 403,
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "GET /api/v1/schedules",
+        "method": "GET",
+        "route_template": "/api/v1/schedules",
+        "path": lambda w: "/api/v1/schedules",
+        "json": None,
         "expected": {
             "operator": 200,
             "viewer": 403,
@@ -436,6 +535,62 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "mcp:wait_for_run (public)",
+        "tool": "wait_for_run",
+        "args": lambda w: {"run_id": w["pub_run_id"], "timeout_seconds": 0},
+        "expected": {
+            "operator": "ok",
+            "viewer": "ok",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:wait_for_run (private)",
+        "tool": "wait_for_run",
+        "args": lambda w: {"run_id": w["priv_run_id"]},
+        "expected": {
+            "operator": "ok",
+            "viewer": "ok",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:get_run_failures (public)",
+        "tool": "get_run_failures",
+        "args": lambda w: {"run_id": w["pub_run_id"]},
+        "expected": {
+            "operator": "ok",
+            "viewer": "ok",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:get_run_failures (private)",
+        "tool": "get_run_failures",
+        "args": lambda w: {"run_id": w["priv_run_id"]},
+        "expected": {
+            "operator": "ok",
+            "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:list_run_artifacts (public)",
+        "tool": "list_run_artifacts",
+        "args": lambda w: {"run_id": w["pub_run_id"]},
+        "expected": {"operator": "ok", "viewer": "ok", "no_token": 401, "revoked_token": 401},
+    },
+    {
+        "id": "mcp:list_run_artifacts (private)",
+        "tool": "list_run_artifacts",
+        "args": lambda w: {"run_id": w["priv_run_id"]},
+        "expected": {"operator": "ok", "viewer": "denied", "no_token": 401, "revoked_token": 401},
+    },
+    {
         "id": "mcp:trigger_run",
         "tool": "trigger_run",
         "args": lambda w: {"repo": "demo-repo", "ref": "main"},
@@ -458,6 +613,17 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "mcp:rerun_failed_jobs",
+        "tool": "rerun_failed_jobs",
+        "args": lambda w: {"run_id": w["priv_run_id"]},
+        "expected": {
+            "operator": "ok",
+            "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
         "id": "mcp:get_queue_status",
         "tool": "get_queue_status",
         "args": lambda w: {},
@@ -472,6 +638,17 @@ MCP_PERMISSION_MATRIX: list[dict[str, Any]] = [
         "id": "mcp:set_drain_mode",
         "tool": "set_drain_mode",
         "args": lambda w: {"draining": True},
+        "expected": {
+            "operator": "ok",
+            "viewer": "denied",
+            "no_token": 401,
+            "revoked_token": 401,
+        },
+    },
+    {
+        "id": "mcp:list_schedules",
+        "tool": "list_schedules",
+        "args": lambda w: {},
         "expected": {
             "operator": "ok",
             "viewer": "denied",
@@ -641,10 +818,15 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
         "list_recent_runs",
         "get_run_status",
         "get_run_log",
+        "wait_for_run",
+        "get_run_failures",
+        "list_run_artifacts",
         "trigger_run",
         "cancel_run",
+        "rerun_failed_jobs",
         "get_queue_status",
         "set_drain_mode",
+        "list_schedules",
     }
 
     # Viewer sees only the read tools (trigger_run, cancel_run and set_drain_mode filtered out)
@@ -661,6 +843,9 @@ def test_mcp_tool_list_filtered_by_role_and_get_probe_audited(
         "list_recent_runs",
         "get_run_status",
         "get_run_log",
+        "wait_for_run",
+        "get_run_failures",
+        "list_run_artifacts",
         "get_queue_status",
     }
 

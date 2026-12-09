@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from act_ci import github_store, insights
+from act_ci import github_store, insights, rerun_failed, schedules
 from act_ci.admin_access import (
     REFUSED_MESSAGE,
     AdminAccess,
@@ -22,8 +22,10 @@ from act_ci.admin_access import (
     parse_ip,
     peer_address,
 )
+from act_ci.artifacts import download_response
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci.db import VALID_RUN_STATUSES
+from act_ci.failed_tests import failures_text
 from act_ci.log_reads import encode_pieces, json_response, text_pieces
 from act_ci.models import (
     ApiError,
@@ -44,6 +46,7 @@ from act_ci.security import (
 )
 from act_ci.branch_secrets import default_branch_only_keys
 from act_ci.service import CiService, validate_job_allowed_networks, validate_relative_workspace_path
+from act_ci.service import clean_runner_build_mode
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -764,18 +767,41 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
     svc: CiService = request.app.state.service
     run = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
     logs = svc.get_run_logs(ADMIN_PRINCIPAL, run_id)
+    has_failed_step = any(st.status == "failed" for job in logs.jobs for st in job.steps)
+    failures = svc.get_run_failures(ADMIN_PRINCIPAL, run_id) if has_failed_step else None
     overlay_info = svc.get_run_private_overlay_admin_or_operator(ADMIN_PRINCIPAL, run_id)
-    pr_commit = github_store.pr_commit_for_run(svc.db, run_id)
+    pr_commit = github_store.pr_commit_for_run_or_original(svc.db, run_id)
+    fork_pr_run = bool(pr_commit and pr_commit["is_fork"])
+    row = svc.db.get_run(run_id)
+    artifacts = svc.list_run_artifacts(ADMIN_PRINCIPAL, run_id)
     return _render_template(
         request,
         "run_detail.html",
         "runs",
         run=run,
         logs=logs,
+        failures=failures,
+        failures_text=failures_text(failures) if failures else "",
+        artifacts=artifacts,
         overlay_info=overlay_info,
         # Fork pull request code only runs through approval (ACT-3): no "Re-run commit".
-        fork_pr_run=bool(pr_commit and pr_commit["is_fork"]),
+        fork_pr_run=fork_pr_run,
+        # Failed jobs the "Rerun failed jobs" button would rerun (ACT-37).
+        rerun_jobs=[] if fork_pr_run or not row else rerun_failed.rerunnable_jobs(svc, row),
+        flash=request.query_params.get("flash"),
+        error=request.query_params.get("error"),
     )
+
+
+@ui_router.get("/runs/{run_id}/artifacts/{file_id}")
+async def ui_download_run_artifact(run_id: str, file_id: int, request: Request) -> Response:
+    """Download one kept artifact file (ACT-36), always as an attachment."""
+    _require_admin_ui(request)
+    svc: CiService = request.app.state.service
+    kept, handle = await run_in_threadpool(
+        svc.open_run_artifact, ADMIN_PRINCIPAL, run_id, file_id
+    )
+    return download_response(kept, handle)
 
 
 @ui_router.get("/runs/{run_id}/live")
@@ -824,6 +850,27 @@ async def ui_run_again(
     return RedirectResponse(url=f"/runs/{run.id}", status_code=303)
 
 
+@ui_router.post("/runs/{run_id}/rerun-failed")
+async def ui_rerun_failed_jobs(
+    run_id: str,
+    request: Request,
+    csrf_token: str = Form(default=""),
+) -> Response:
+    """Queue one partial run per failed job of a finished run, at the same commit (ACT-37)."""
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    page = f"/runs/{quote_plus(run_id)}"
+    try:
+        result = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, run_id)
+    except ValidationApiError as exc:
+        return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
+    if len(result.runs) == 1:
+        return RedirectResponse(url=f"/runs/{quote_plus(result.runs[0].id)}", status_code=303)
+    msg = f"Queued {len(result.runs)} partial runs, one per failed job"
+    return RedirectResponse(url=f"{page}?flash={quote_plus(msg)}", status_code=303)
+
+
 # ---- Repos Page ----
 
 
@@ -863,6 +910,7 @@ async def ui_repos_page(
             ),
             "updated_at": r["updated_at"],
             "job_allowed_networks": str(r.get("job_allowed_networks") or "").split(),
+            "runner_build": str(r.get("runner_build") or "off"),
         }
         repo_items.append(item)
         if edit is not None and r["id"] == edit:
@@ -954,12 +1002,14 @@ async def ui_create_repo(
     default_branch: str = Form(default=""),
     default_branch_secrets_text: str = Form(default=""),
     job_allowed_networks: str = Form(default=""),
+    runner_build: str = Form(default="off"),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
     svc: CiService = request.app.state.service
     try:
         allowed_networks = validate_job_allowed_networks(job_allowed_networks)
+        clean_runner_build = clean_runner_build_mode(runner_build)
         secrets_dict = _parse_dotenv_secrets(secrets_text)
         svc.clean_queue_limits(max_active_runs, queue_priority)
         svc.clean_branch_rules(default_branch)
@@ -988,6 +1038,8 @@ async def ui_create_repo(
         )
         if allowed_networks:
             svc.set_job_allowed_networks_admin(created["id"], job_allowed_networks)
+        if clean_runner_build != "off":
+            svc.set_runner_build_admin(created["id"], clean_runner_build)
         return RedirectResponse(url="/repos?flash=Repository+saved", status_code=303)
     except ApiError as exc:
         from urllib.parse import quote_plus
@@ -1021,6 +1073,7 @@ async def ui_update_repo(
     default_branch_marks_shown: str | None = Form(default=None),
     job_allowed_networks: str = Form(default=""),
     job_networks_shown: str | None = Form(default=None),
+    runner_build: str | None = Form(default=None),
 ) -> Response:
     _require_admin_ui(request)
     _require_csrf(request, csrf_token)
@@ -1028,6 +1081,10 @@ async def ui_update_repo(
     try:
         if job_networks_shown:
             validate_job_allowed_networks(job_allowed_networks)
+        # Left out of the form: keep the repository's setting.
+        clean_runner_build = (
+            None if runner_build is None else clean_runner_build_mode(runner_build)
+        )
         secrets_updates = _parse_dotenv_secrets(secrets_text)
         svc.clean_queue_limits(max_active_runs, queue_priority)
         svc.clean_branch_rules(default_branch)
@@ -1067,6 +1124,8 @@ async def ui_update_repo(
         )
         if job_networks_shown:
             svc.set_job_allowed_networks_admin(repo_id, job_allowed_networks)
+        if clean_runner_build is not None:
+            svc.set_runner_build_admin(repo_id, clean_runner_build)
         return RedirectResponse(url="/repos?flash=Repository+updated", status_code=303)
     except ApiError as exc:
         from urllib.parse import quote_plus
@@ -1216,6 +1275,117 @@ async def ui_accept_ram_suggestion(
         return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
     msg = f"Saved {parsed_ram} MB RAM for {wf or 'the repository'}"
     return RedirectResponse(url=f"{page}?flash={quote_plus(msg)}", status_code=303)
+
+
+# ---- Scheduled runs (ACT-39) ----
+
+
+def _schedule_form_args(
+    cron: str, ref: str, workflow: str, event: str, enabled: str
+) -> dict[str, Any]:
+    return {
+        "cron": cron,
+        "ref": ref,
+        "workflow": workflow.strip() or None,
+        "event": event.strip() or None,
+        "enabled": bool(enabled.strip()),
+    }
+
+
+@ui_router.get("/repos/{repo_id}/schedules", response_class=HTMLResponse)
+def ui_repo_schedules_page(  # sync on purpose: FastAPI runs it in a worker thread
+    repo_id: int,
+    request: Request,
+    flash: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+) -> HTMLResponse:
+    _require_admin_ui(request)
+    svc: CiService = request.app.state.service
+    repo_row = _repo_or_404(svc, repo_id)
+    return _render_template(
+        request,
+        "repo_schedules.html",
+        "repos",
+        repo_id=repo_id,
+        repo_name=repo_row["name"],
+        default_ref=repo_row.get("default_branch") or "main",
+        schedules=[schedules.to_view(r) for r in schedules.list_schedule_rows(svc, repo_id)],
+        min_interval_minutes=schedules.MIN_INTERVAL_MINUTES,
+        max_schedules=schedules.MAX_SCHEDULES_PER_REPO,
+        draining=svc.queue_control.draining,
+        flash=flash,
+        error=error,
+    )
+
+
+@ui_router.post("/repos/{repo_id}/schedules")
+async def ui_create_schedule(
+    repo_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    cron: str = Form(default=""),
+    ref: str = Form(default=""),
+    workflow: str = Form(default=""),
+    event: str = Form(default=""),
+    enabled: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    _repo_or_404(svc, repo_id)
+    page = f"/repos/{repo_id}/schedules"
+    try:
+        schedules.create_schedule_admin(
+            svc, repo_id, **_schedule_form_args(cron, ref, workflow, event, enabled)
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
+    return RedirectResponse(url=f"{page}?flash=Schedule+added", status_code=303)
+
+
+@ui_router.post("/repos/{repo_id}/schedules/{schedule_id}/edit")
+async def ui_update_schedule(
+    repo_id: int,
+    schedule_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+    cron: str = Form(default=""),
+    ref: str = Form(default=""),
+    workflow: str = Form(default=""),
+    event: str = Form(default=""),
+    enabled: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    _repo_or_404(svc, repo_id)
+    page = f"/repos/{repo_id}/schedules"
+    try:
+        schedules.update_schedule_admin(
+            svc, repo_id, schedule_id, **_schedule_form_args(cron, ref, workflow, event, enabled)
+        )
+    except ApiError as exc:
+        return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
+    return RedirectResponse(url=f"{page}?flash=Schedule+saved", status_code=303)
+
+
+@ui_router.post("/repos/{repo_id}/schedules/{schedule_id}/delete")
+async def ui_delete_schedule(
+    repo_id: int,
+    schedule_id: int,
+    request: Request,
+    csrf_token: str = Form(default=""),
+) -> Response:
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    _repo_or_404(svc, repo_id)
+    page = f"/repos/{repo_id}/schedules"
+    if not schedules.delete_schedule_admin(svc, repo_id, schedule_id):
+        return RedirectResponse(
+            url=f"{page}?error={quote_plus('Schedule not found')}", status_code=303
+        )
+    return RedirectResponse(url=f"{page}?flash=Schedule+removed", status_code=303)
 
 
 # ---- Impact page ----

@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
+
+logger = logging.getLogger("act_ci.db")
 
 VALID_ROLES = ("operator", "viewer")
 VALID_CREDENTIAL_TYPES = ("global", "none", "token", "deploy_key")
@@ -64,7 +67,8 @@ CREATE TABLE IF NOT EXISTS repos (
     max_active_runs INTEGER,
     queue_priority INTEGER NOT NULL DEFAULT 0,
     cancel_outdated_branches INTEGER NOT NULL DEFAULT 0 CHECK (cancel_outdated_branches IN (0, 1)),
-    default_branch TEXT NOT NULL DEFAULT ''
+    default_branch TEXT NOT NULL DEFAULT '',
+    runner_build TEXT NOT NULL DEFAULT 'off' CHECK (runner_build IN ('off', 'fallback', 'fail'))
 );
 
 CREATE TABLE IF NOT EXISTS global_settings (
@@ -116,7 +120,9 @@ CREATE TABLE IF NOT EXISTS runs (
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
-    token_id INTEGER
+    token_id INTEGER,
+    rerun_of_run_id TEXT,
+    schedule_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
@@ -307,6 +313,50 @@ CREATE TABLE IF NOT EXISTS github_webhook_deliveries (
     delivery_id TEXT PRIMARY KEY,
     received_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS run_schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    cron TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    workflow_path TEXT,
+    event_name TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    next_run_at TEXT,
+    last_run_at TEXT,
+    last_run_id TEXT,
+    last_result TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_schedules_repo ON run_schedules(repo_id);
+CREATE INDEX IF NOT EXISTS idx_run_schedules_next ON run_schedules(enabled, next_run_at);
+
+-- Files kept from a run's actions/upload-artifact uploads (ACT-36). The files are in
+-- <data dir>/artifacts/<run id>/<stored_name>; see artifacts.py.
+CREATE TABLE IF NOT EXISTS run_artifacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    artifact_name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    stored_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (run_id, artifact_name, path)
+);
+
+-- One row per run whose artifacts were kept: totals, and whether a limit cut them.
+CREATE TABLE IF NOT EXISTS run_artifact_sets (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    total_bytes INTEGER NOT NULL,
+    file_count INTEGER NOT NULL,
+    truncated INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0, 1)),
+    note TEXT NOT NULL DEFAULT '',
+    kept_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_artifact_sets_kept ON run_artifact_sets(kept_at);
 """
 
 
@@ -341,6 +391,8 @@ class Database:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
+        # Called with a run's ID after finish_run commits, to wake callers waiting for it.
+        self.on_run_finished: Callable[[str], None] | None = None
         self._migrate()
 
     def _connect(self) -> sqlite3.Connection:
@@ -854,8 +906,106 @@ class Database:
                     except Exception:
                         conn.execute("ROLLBACK;")
                         raise
+
+                # Migration 17: kept run artifacts (ACT-36). SCHEMA_SQL creates the tables.
+                cur17 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 17"
+                ).fetchone()
+                if not cur17:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        tables = {
+                            r["name"]
+                            for r in conn.execute(
+                                "SELECT name FROM sqlite_master WHERE type='table'"
+                            ).fetchall()
+                        }
+                        missing = {"run_artifacts", "run_artifact_sets"} - tables
+                        if missing:
+                            raise RuntimeError(f"Migration 17: tables missing: {sorted(missing)}")
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (17, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
+                self._migrate_rerun_link(conn, now)
+
+                # Migration 20: scheduled runs (ACT-39). SCHEMA_SQL creates run_schedules;
+                # runs remember which schedule started them.
+                cur20 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 20"
+                ).fetchone()
+                if not cur20:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        run_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(runs)").fetchall()
+                        }
+                        if "schedule_id" not in run_cols:
+                            conn.execute("ALTER TABLE runs ADD COLUMN schedule_id INTEGER")
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (20, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
+                # Migration 22: build a repository's runner image from its Dockerfile (ACT-41)
+                cur22 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 22"
+                ).fetchone()
+                if not cur22:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        repo_cols = {
+                            r["name"]
+                            for r in conn.execute("PRAGMA table_info(repos)").fetchall()
+                        }
+                        if "runner_build" not in repo_cols:
+                            conn.execute(
+                                "ALTER TABLE repos ADD COLUMN runner_build TEXT NOT NULL "
+                                "DEFAULT 'off' CHECK (runner_build IN ('off', 'fallback', 'fail'))"
+                            )
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (22, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
             finally:
                 conn.close()
+
+    @staticmethod
+    def _migrate_rerun_link(conn: sqlite3.Connection, now: str) -> None:
+        """Migration 18: link a rerun of failed jobs to the run it reruns (ACT-37)."""
+        index_sql = (
+            "CREATE INDEX IF NOT EXISTS idx_runs_rerun_of ON runs(rerun_of_run_id)"
+        )
+        if conn.execute("SELECT 1 FROM schema_migrations WHERE version = 18").fetchone():
+            conn.execute(index_sql)
+            return
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            run_cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
+            if "rerun_of_run_id" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN rerun_of_run_id TEXT")
+            conn.execute(index_sql)
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (18, ?)", (now,)
+            )
+            conn.execute("COMMIT;")
+        except Exception:
+            conn.execute("ROLLBACK;")
+            raise
 
     @staticmethod
     def _migrate_run_options(conn: sqlite3.Connection, now: str) -> None:
@@ -1501,12 +1651,45 @@ class Database:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             if in_transaction is not None:
                 in_transaction(conn, dict(row))
-            return dict(row), replaced_rows
+        # Wake callers waiting for a replaced run (ACT-38), whoever replaced it: a new run
+        # request, a newer pull request commit (ACT-2), or a rerun of failed jobs (ACT-37).
+        self._notify_run_changed(r["id"] for r in replaced_rows)
+        return dict(row), replaced_rows
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self.connection(write=False) as conn:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return dict(row) if row else None
+
+    def failed_job_ids(self, run_id: str, *, include_cancelled: bool = False) -> list[str]:
+        """Job IDs with a failed step, in the order they first appear in the logs (ACT-37).
+
+        ``include_cancelled`` also counts steps that ended ``cancelled``: in a timed-out run,
+        those are the steps that were still running when it timed out.
+        """
+        statuses = "('failed', 'cancelled')" if include_cancelled else "('failed')"
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT job_id, MIN(seq) AS first_seq FROM run_steps
+                WHERE run_id = ? AND status IN {statuses}
+                GROUP BY job_id ORDER BY first_seq ASC
+                """,
+                (run_id,),
+            ).fetchall()
+        return [str(r["job_id"]) for r in rows]
+
+    def list_reruns_of(self, run_id: str) -> list[dict[str, Any]]:
+        """Runs that rerun failed jobs of ``run_id``, oldest first (ACT-37)."""
+        with self.connection(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, status, job_filter, created_at FROM runs
+                WHERE rerun_of_run_id = ? ORDER BY created_at ASC, rowid ASC
+                """,
+                (run_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def list_runs(
         self,
@@ -2113,7 +2296,8 @@ class Database:
                     (run_id,),
                 )
             updated = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-            return dict(updated), True
+        self._notify_run_changed([run_id])
+        return dict(updated), True
 
     def finish_run(
         self,
@@ -2153,7 +2337,19 @@ class Database:
                 (status, exit_code, error_message, now, status, run_id),
             )
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-            return dict(row) if row else None
+        self._notify_run_changed([run_id])
+        return dict(row) if row else None
+
+    def _notify_run_changed(self, run_ids: Iterable[str]) -> None:
+        """Tell ``on_run_finished`` (callers waiting for a run, ACT-38) after a commit."""
+        hook = self.on_run_finished
+        if hook is None:
+            return
+        for run_id in run_ids:
+            try:
+                hook(run_id)
+            except Exception:  # noqa: BLE001 - waking waiters must never undo a run change
+                logger.exception("Could not wake callers waiting for %s", run_id)
 
     def claim_callback_delivery(self, run_id: str) -> bool:
         """Atomically claim callback delivery so each run's callback is sent at most once."""
@@ -2579,6 +2775,20 @@ class Database:
                 steps.append(step)
             return steps
 
+    def run_steps_fingerprint(self, run_id: str) -> tuple[int, int, int]:
+        """(steps, total log characters, last step row) of a run, without reading any log.
+        Changes when a step is added, its log grows, or its log is cleared."""
+        with self.connection(write=False) as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS n, COALESCE(SUM(log_chars), 0) AS chars,
+                       COALESCE(MAX(id), 0) AS last
+                FROM run_steps WHERE run_id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+        return int(row["n"]), int(row["chars"]), int(row["last"])
+
     def count_run_steps_by_status(self, run_ids: list[str]) -> dict[str, dict[str, int]]:
         """Return ``{run_id: {step_status: count}}`` without loading any log text."""
         counts: dict[str, dict[str, int]] = {run_id: {} for run_id in run_ids}
@@ -2783,6 +2993,15 @@ class Database:
             ),
         ).fetchone()
         return dict(row) if row else None
+
+    def set_repo_runner_build(self, repo_id: int, mode: str) -> bool:
+        """Off, or build the runner image and fall back or fail if the build fails (ACT-41)."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE repos SET runner_build = ?, updated_at = ? WHERE id = ?",
+                (mode, utc_now_iso(), repo_id),
+            )
+            return cur.rowcount > 0
 
     def set_repo_branch_rules(
         self, repo_id: int, *, cancel_outdated_branches: bool, default_branch: str

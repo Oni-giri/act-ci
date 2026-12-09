@@ -16,6 +16,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from act_ci import __version__
 from act_ci.admin_access import AdminAccess
 from act_ci.api_routes import api_router
+from act_ci.backup import BackupGate, hold_data_dir_lock
+from act_ci.backup_routes import backup_router
 from act_ci.config import (
     Settings,
     load_settings,
@@ -29,7 +31,9 @@ from act_ci.log_reads import LogReadPool
 from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError, Principal
 from act_ci.queue_policy import QueueControl
+from act_ci.run_wait import install_release_signal_handlers, remove_release_signal_handlers
 from act_ci.runner import RunnerWorker
+from act_ci.schedules import ScheduleRunner
 from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
 from act_ci.ui_routes import AdminLoginRedirect, ui_router
@@ -83,6 +87,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     validate_published_host_auth(cfg)
     validate_scheduler_settings(cfg)
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    # Held while the app exists, so `act_ci restore` can tell Act-CI is running.
+    data_dir_lock = hold_data_dir_lock(cfg.data_dir)
 
     db = Database(cfg.db_path)
     secret_box = SecretBox.from_data_dir(cfg.data_dir, env_key=cfg.master_key_env)
@@ -112,19 +118,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         get_busy_slot_count=worker.busy_slot_count,
     )
 
+    service.on_repo_deleted = worker.forget_repo_runner_images
     github = GitHubIntegration(db=db, secret_box=secret_box, settings=cfg, service=service)
+    schedules = ScheduleRunner(service)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if cfg.enable_worker:
             await worker.start()
             await github.start()
+            await schedules.start()
         drain_signals = install_drain_signal_handlers(service) if cfg.enable_worker else []
+        service.run_waiters.open()
+        wait_signals = install_release_signal_handlers(service.run_waiters)
         try:
             yield
         finally:
+            service.run_waiters.close()
+            remove_release_signal_handlers(wait_signals)
             remove_drain_signal_handlers(drain_signals)
             if cfg.enable_worker:
+                await schedules.stop()
                 await github.stop()
                 await worker.stop()
 
@@ -147,6 +161,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.service = service
     app.state.log_reads = LogReadPool()
     app.state.github = github
+    app.state.schedules = schedules
+    app.state.data_dir_lock = data_dir_lock
+    app.state.backup_gate = BackupGate()
 
     @app.exception_handler(AdminLoginRedirect)
     async def handle_admin_login_redirect(
@@ -206,4 +223,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mcp_router)
     app.include_router(ui_router)
     app.include_router(github_admin_router)
+    app.include_router(backup_router)
     return app

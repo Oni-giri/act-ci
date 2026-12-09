@@ -11,11 +11,16 @@ Starts Act-CI and the isolated Docker-in-Docker sidecar with plain Docker Compos
 7. Checks the job firewall: the job can't reach this computer through its gateway or the cloud
    metadata address, but can reach the internet; once the repository allows the gateway, it can.
    It reaches the dependency cache through the slot's proxy, but no other port on that address.
+8. Checks kept artifacts through the slot's artifact proxy (ACT-36, with ACT-35): a failing run
+   uploads a file and a JUnit report with actions/upload-artifact@v4. The API lists the file and
+   an operator token downloads the same bytes, a viewer token gets 403, and get_run_failures over
+   MCP reports the failing test from the kept report.
 """
 
 from __future__ import annotations
 
 import http.cookiejar
+import io
 import json
 import os
 import re
@@ -27,6 +32,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 BASE_URL = os.environ.get("ACT_CI_SMOKE_URL", "http://127.0.0.1:8755")
 COMPOSE_PROJECT = os.environ.get("ACT_CI_SMOKE_PROJECT", "actci-smoke")
@@ -94,6 +100,41 @@ function tryConnect(target) {
 # What a connection blocked by the firewall's REJECT rules looks like to the job.
 BLOCKED_CODES = ("EHOSTUNREACH", "EACCES", "EPERM")
 
+# The kept artifacts check (ACT-36): a run that uploads a file and a JUnit report, then fails.
+# The report is copied from the repository, so it never appears in a step log: get_run_failures
+# can only find the failing test in the kept artifact.
+ARTIFACT_MARKER = "LEVEL3_KEPT_ARTIFACT_OK"
+ARTIFACT_JUNIT = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<testsuite name="level3" tests="2" failures="1">\n'
+    '  <testcase classname="level3.Calc" name="test_passes"/>\n'
+    '  <testcase classname="level3.Calc" name="test_level3_answer_from_artifact">\n'
+    '    <failure message="expected 42 but got 41">assert 41 == 42</failure>\n'
+    "  </testcase>\n"
+    "</testsuite>\n"
+)
+ARTIFACT_WORKFLOW = (
+    "name: ArtifactsCI\n"
+    "on: [push]\n"
+    "jobs:\n"
+    "  artifacts:\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    "      - uses: actions/checkout@v4\n"
+    f"      - run: mkdir -p out reports && echo {ARTIFACT_MARKER} > out/hello.txt"
+    " && cp fixtures/report.data reports/junit.xml\n"
+    "      - uses: actions/upload-artifact@v4\n"
+    "        with:\n"
+    "          name: hello\n"
+    "          path: out/hello.txt\n"
+    "      - uses: actions/upload-artifact@v4\n"
+    "        with:\n"
+    "          name: junit\n"
+    "          path: reports/junit.xml\n"
+    "      - name: Run tests\n"
+    "        run: exit 1\n"
+)
+
 
 def _http(
     method: str,
@@ -117,6 +158,17 @@ def _http(
     except urllib.error.HTTPError as err:
         body = err.read().decode("utf-8", errors="replace")
         return err.code, body, dict(err.headers)
+
+
+def _http_bytes(path: str, headers: dict[str, str]) -> tuple[int, bytes, str]:
+    """GET without cookies. Returns the status, the raw body (artifact downloads are zips) and
+    the Content-Disposition header."""
+    req = urllib.request.Request(f"{BASE_URL}{path}", headers=headers, method="GET")
+    try:
+        with urllib.request.build_opener().open(req, timeout=20) as resp:
+            return resp.status, resp.read(), resp.headers.get("Content-Disposition", "")
+    except urllib.error.HTTPError as err:
+        return err.code, err.read(), err.headers.get("Content-Disposition", "")
 
 
 def _wait_ready(timeout_s: float = 60.0) -> None:
@@ -179,12 +231,12 @@ def _probe_results(job_log: str) -> dict[str, str]:
     return {target: result for target, result in found}
 
 
-def _run_and_wait(auth_hdr: dict[str, str]) -> tuple[str, str]:
-    """Trigger a run of smoke-repo over the API, and return its status and job log."""
+def _trigger_and_wait(auth_hdr: dict[str, str], repo: str) -> tuple[str, str, str]:
+    """Trigger a run of ``repo`` over the API, and return its id, status and job log."""
     code, body, _ = _http(
         "POST",
         "/api/v1/runs",
-        data=json.dumps({"repo": "smoke-repo", "ref": "main"}).encode("utf-8"),
+        data=json.dumps({"repo": repo, "ref": "main"}).encode("utf-8"),
         headers=auth_hdr,
         use_cookies=False,
     )
@@ -198,7 +250,135 @@ def _run_and_wait(auth_hdr: dict[str, str]) -> tuple[str, str]:
             break
         time.sleep(1.0)
     log = "\n".join(step["log"] for job in live["jobs"] for step in job["steps"])
-    return live["run"]["status"], log
+    return run_id, live["run"]["status"], log
+
+
+def _run_and_wait(auth_hdr: dict[str, str]) -> tuple[str, str]:
+    """Trigger a run of smoke-repo over the API, and return its status and job log."""
+    _, status, log = _trigger_and_wait(auth_hdr, "smoke-repo")
+    return status, log
+
+
+def _create_token(csrf: str, name: str, role: str) -> str:
+    """Create a bearer token through the Web UI, and return it."""
+    form = urllib.parse.urlencode({"csrf_token": csrf, "name": name, "role": role}).encode()
+    code, html, _ = _http(
+        "POST", "/tokens", data=form, headers={"Content-Type": "application/x-www-form-urlencoded"}
+    )
+    assert code == 201, f"Expected 201 creating the {role} token, got {code}"
+    return re.search(  # type: ignore[union-attr]
+        r'id="new-token-value"[^>]*>(actci_[A-Za-z0-9_-]+)</code>', html
+    ).group(1)
+
+
+def _mcp_call(token: str, tool: str, arguments: dict[str, str]) -> dict:
+    code, body, _ = _http(
+        "POST",
+        "/mcp",
+        data=json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            }
+        ).encode("utf-8"),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        use_cookies=False,
+    )
+    assert code == 200, f"MCP {tool} failed: {code} {body}"
+    return json.loads(body)["result"]["structuredContent"]
+
+
+def _check_kept_artifacts(csrf: str, operator_token: str) -> None:
+    """Kept artifacts through the slot's artifact proxy (ACT-36), and get_run_failures reading a
+    kept JUnit report (ACT-35)."""
+    for _ in range(30):
+        proxy = _exec("web", "cat /var/run/actci-cache/slot-0-artifacts.address 2>/dev/null || true")
+        if proxy:
+            break
+        time.sleep(1.0)
+    else:
+        raise RuntimeError("The artifact proxy didn't write its address")
+    print("==> Artifact proxy for slot 0 at", proxy)
+
+    repo = "/data/fixtures/artifact-repo"
+    _exec(
+        "web",
+        f"rm -rf {repo} && mkdir -p {repo}/.github/workflows {repo}/fixtures && cd {repo} && "
+        "git init -q -b main && "
+        "git config user.name 'Smoke' && git config user.email 'smoke@example.invalid'",
+    )
+    _exec("web", f"cat > {repo}/fixtures/report.data", stdin=ARTIFACT_JUNIT)
+    _exec("web", f"cat > {repo}/.github/workflows/ci.yml", stdin=ARTIFACT_WORKFLOW)
+    _exec("web", f"cd {repo} && git add . && git commit -q -m 'artifact fixture'")
+    form_repo = urllib.parse.urlencode(
+        {
+            "csrf_token": csrf,
+            "name": "artifact-repo",
+            "git_url": repo,
+            "credential_type": "none",
+            "default_image": "node:20-bookworm-slim",
+            "timeout_seconds": "180",
+            "secrets_text": "",
+        }
+    ).encode("utf-8")
+    code, repos_html, _ = _http(
+        "POST",
+        "/repos",
+        data=form_repo,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert code == 200 and "artifact-repo" in repos_html
+    viewer_token = _create_token(csrf, "smoke-viewer", "viewer")
+
+    auth_hdr = {"Authorization": f"Bearer {operator_token}", "Content-Type": "application/json"}
+    run_id, status, log = _trigger_and_wait(auth_hdr, "artifact-repo")
+    if status != "failed" or "Kept 2 artifact files" not in log:
+        print(log)
+    assert status == "failed", f"Expected the artifact run to fail, got {status}"
+    assert "test_level3_answer_from_artifact" not in log, "The report shouldn't be in the log"
+
+    # Listed over the API, for operators and viewers alike.
+    code, body, _ = _http(
+        "GET", f"/api/v1/runs/{run_id}/artifacts", headers=auth_hdr, use_cookies=False
+    )
+    assert code == 200, f"Listing artifacts failed: {code} {body}"
+    listing = json.loads(body)
+    files = {f["artifact"]: f for f in listing["files"]}
+    assert sorted(files) == ["hello", "junit"], listing
+    assert listing["download_allowed"] is True and not listing["truncated"], listing
+    hello = files["hello"]
+
+    # The operator downloads the zip upload-artifact@v4 sent, with the file's bytes inside.
+    code, data, disposition = _http_bytes(
+        hello["download_url"], {"Authorization": f"Bearer {operator_token}"}
+    )
+    assert code == 200, f"Operator download failed: {code}"
+    assert disposition.startswith("attachment"), disposition
+    assert len(data) == hello["size_bytes"], (len(data), hello)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.read("hello.txt") == f"{ARTIFACT_MARKER}\n".encode(), archive.namelist()
+
+    # A viewer token lists them, but can't download them (by default).
+    viewer_hdr = {"Authorization": f"Bearer {viewer_token}"}
+    code, body, _ = _http(
+        "GET", f"/api/v1/runs/{run_id}/artifacts", headers=viewer_hdr, use_cookies=False
+    )
+    assert code == 200 and json.loads(body)["download_allowed"] is False, (code, body)
+    code, _, _ = _http_bytes(hello["download_url"], viewer_hdr)
+    assert code == 403, f"Expected 403 for a viewer download, got {code}"
+
+    # get_run_failures over MCP finds the failing test in the kept JUnit report.
+    failures = _mcp_call(operator_token, "get_run_failures", {"run_id": run_id})
+    found = [
+        t for t in failures["failed_tests"] if "test_level3_answer_from_artifact" in t["name"]
+    ]
+    assert len(found) == 1, failures
+    assert (found[0].get("artifact") or "").startswith("junit/"), found[0]
+    assert "expected 42 but got 41" in found[0]["error"], found[0]
+    assert not any("test_passes" in t["name"] for t in failures["failed_tests"]), failures
+    print("==> Verified kept artifacts through the artifact proxy, and get_run_failures over MCP")
 
 
 def _add_admin_probe() -> str:
@@ -248,7 +428,12 @@ def main() -> None:
         **os.environ,
         "ACT_CI_ALLOW_LOCAL_REPOS": "1",
         "ACT_CI_CACHE_MAX_MB": "100",
-        "COMPOSE_PROFILES": "cache",  # starts the cache proxy
+        # Keep artifacts, with small limits (ACT-36).
+        "ACT_CI_ARTIFACTS_MAX_MB": "20",
+        "ACT_CI_ARTIFACTS_RUN_MAX_MB": "5",
+        # Starts the cache and artifact proxies. docker-compose.yml builds both from this
+        # checkout (build: .), like web; only docker-compose.vps.yml pins a released image.
+        "COMPOSE_PROFILES": "cache,artifacts",
     }
     subprocess.run(
         ["docker", "compose", "-p", COMPOSE_PROJECT, "up", "-d", "--build"],
@@ -493,6 +678,9 @@ def main() -> None:
         assert probes2.get(net_targets[1]) in BLOCKED_CODES, probes2
         print("==> Verified the job firewall and a repository's allowed network")
 
+        # 5c. Kept artifacts through the artifact proxy, and get_run_failures (ACT-36, ACT-35)
+        _check_kept_artifacts(csrf, raw_token)
+
         # 6. Verify DinD sidecar has zero leftover job containers
         ps_sidecar = subprocess.run(
             [
@@ -520,7 +708,7 @@ def main() -> None:
         subprocess.run(
             ["docker", "compose", "-p", COMPOSE_PROJECT, "down", "-v"],
             check=False,
-            env=compose_env,  # with the same profile, so the cache proxy stops too
+            env=compose_env,  # with the same profiles, so the proxies stop too
         )
 
 

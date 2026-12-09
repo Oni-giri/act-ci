@@ -350,6 +350,11 @@ services:
       ACT_CI_CONCURRENT_JOBS: "${ACT_CI_CONCURRENT_JOBS:-1}"
       ACT_CI_CACHE_MAX_MB: "${ACT_CI_CACHE_MAX_MB:-0}"
       ACT_CI_CACHE_DIR: /var/run/actci-cache
+      ACT_CI_ARTIFACTS_MAX_MB: "${ACT_CI_ARTIFACTS_MAX_MB:-0}"
+      ACT_CI_ARTIFACTS_RUN_MAX_MB: "${ACT_CI_ARTIFACTS_RUN_MAX_MB:-100}"
+      ACT_CI_ARTIFACTS_DAYS: "${ACT_CI_ARTIFACTS_DAYS:-7}"
+      ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD: "${ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD:-0}"
+      ACT_CI_RUNNER_BUILD_MAX_MB: "${ACT_CI_RUNNER_BUILD_MAX_MB:-8192}"
     volumes:
       - app-data:/data
       - dind-run-0:/var/run/dind-0
@@ -385,6 +390,37 @@ services:
     command: ["act-ci-cache-proxy"]
     environment:
       ACT_CI_CACHE_SLOT: "1"
+    networks:
+      - jobs-1
+    volumes:
+      - cache-run:/var/run/actci-cache
+
+  # Optional: lets jobs upload artifacts that Act-CI keeps (ACT_CI_ARTIFACTS_MAX_MB). Start them
+  # with COMPOSE_PROFILES=artifacts. Each slot has its own proxy, only on that slot's jobs network,
+  # which only passes requests on to act's artifact server for that slot, through cache-run.
+  artifacts-0:
+    build: .
+    image: ${ACT_CI_IMAGE:-act-ci:local}
+    profiles: ["artifacts"]
+    restart: unless-stopped
+    init: true
+    command: ["act-ci-artifact-proxy"]
+    environment:
+      ACT_CI_ARTIFACT_PROXY_SLOT: "0"
+    networks:
+      - jobs-0
+    volumes:
+      - cache-run:/var/run/actci-cache
+
+  artifacts-1:
+    build: .
+    image: ${ACT_CI_IMAGE:-act-ci:local}
+    profiles: ["artifacts"]
+    restart: unless-stopped
+    init: true
+    command: ["act-ci-artifact-proxy"]
+    environment:
+      ACT_CI_ARTIFACT_PROXY_SLOT: "1"
     networks:
       - jobs-1
     volumes:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import ipaddress
 import json
@@ -25,6 +26,15 @@ from urllib.parse import urlparse
 import httpx
 
 from act_ci import __version__ as ACT_CI_VERSION
+from act_ci.artifact_relay import ArtifactRelay, artifact_server_port
+from act_ci.artifacts import (
+    MIN_FREE_BYTES,
+    ArtifactStore,
+    artifact_server_enabled,
+    folder_use,
+    upload_allowance,
+)
+from act_ci.cache_proxy import ARTIFACTS as ARTIFACT_PROXY
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
 from act_ci import github_store
 from act_ci.git_refs import is_branch_head
@@ -75,6 +85,8 @@ from act_ci.metrics import (
     SampledRunMetrics,
 )
 from act_ci.queue_policy import QueueControl
+from act_ci import runner_build
+from act_ci.runner_build import RunnerBuildError
 from act_ci.service import (
     compute_duration_seconds,
     is_disallowed_callback_ip,
@@ -90,6 +102,10 @@ logger = logging.getLogger("act_ci.runner")
 
 # How often expired dependency cache entries are deleted.
 CACHE_CLEAN_SECONDS = 3600
+# How often expired kept artifacts are deleted (ACT-36).
+ARTIFACT_CLEAN_SECONDS = 3600
+# How often act's artifact folder is measured while a run uploads to it.
+ARTIFACT_WATCH_SECONDS = 2.0
 
 # Docker's output can include warnings. Container IDs and volume names never contain spaces.
 _CONTAINER_ID_RE = re.compile(r"[0-9a-f]{12,64}")
@@ -135,6 +151,11 @@ class Slot:
         return self.cache_dir.parent / "images-first-seen.json"
 
     @property
+    def runner_images_path(self) -> Path:
+        """The runner images Act-CI built on this slot (ACT-41). Jobs can't reach this folder."""
+        return self.cache_dir.parent / "runner-images.json"
+
+    @property
     def cgroup_ctl(self) -> CgroupCtlClient | None:
         if self.cgroup_ctl_dir is None:
             return None
@@ -153,6 +174,8 @@ class SlotState:
     pruning: bool = False
     remote_refs: str = ""  # the Git server's refs, read just after checkout
     cache: ActiveRunCache | None = None
+    # How the active run's jobs reach act's artifact server through the slot's proxy (ACT-36).
+    artifact_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -285,6 +308,9 @@ class RunnerWorker:
         self._cache_servers: dict[str, CacheServer] = {}
         self._cache_servers_lock = threading.Lock()
         self._cache_clean_task: asyncio.Task[None] | None = None
+        self.artifacts = ArtifactStore.from_settings(settings, db)
+        self._artifact_clean_task: asyncio.Task[None] | None = None
+        self._artifact_relays: dict[str, ArtifactRelay] = {}
         self._wake_event = asyncio.Event()
         self._stop_event = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
@@ -337,6 +363,18 @@ class RunnerWorker:
                 {"slot_id": st.slot.slot_id, "state": state, "detail": detail, "run_id": run_id}
             )
         return statuses
+
+    def forget_repo_runner_images(self, repo_id: int) -> int:
+        """A repository was removed: forget the runner images built for it (ACT-41)."""
+        removed = 0
+        for state in self.slots:
+            try:
+                removed += runner_build.forget_repo_images(
+                    state.slot.runner_images_path, repo_id
+                )
+            except OSError as exc:
+                logger.warning("Could not update %s: %s", state.slot.runner_images_path, exc)
+        return removed
 
     def busy_slot_count(self) -> int:
         """Slots still running or cleaning up after a run."""
@@ -494,6 +532,9 @@ class RunnerWorker:
             self._cache_clean_task = asyncio.create_task(
                 self._cache_clean_loop(), name="act-ci-cache-cleaner"
             )
+        self._artifact_clean_task = asyncio.create_task(
+            self._artifact_clean_loop(), name="act-ci-artifact-cleaner"
+        )
 
     async def stop(self) -> None:
         self._stop_event.set()
@@ -501,7 +542,12 @@ class RunnerWorker:
             st.cancel_event.set()
         self._wake_event.set()
 
-        for task in (self._worker_task, self._prune_task, self._cache_clean_task):
+        for task in (
+            self._worker_task,
+            self._prune_task,
+            self._cache_clean_task,
+            self._artifact_clean_task,
+        ):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -531,6 +577,10 @@ class RunnerWorker:
         self._worker_task = None
         self._prune_task = None
         self._cache_clean_task = None
+        self._artifact_clean_task = None
+        relays, self._artifact_relays = list(self._artifact_relays.values()), {}
+        for relay in relays:
+            await relay.close()
         await asyncio.to_thread(self._close_cache_servers)
         self._callback_tasks.clear()
         self._inflight_callback_runs.clear()
@@ -722,11 +772,16 @@ class RunnerWorker:
         cache = slot_state.cache
         assert cache is not None
         endpoint = tcp_endpoint_of(cache.url)
+        others = self._artifact_endpoints(slot_state)  # ACT-36
         if endpoint is None:
+            if others:
+                await self._let_jobs_reach_artifacts(slot_state, allowed_networks)
             return  # a public or unusual address: the firewall doesn't block it
         docker_host = slot_state.slot.docker_host
         try:
-            await apply_allowed_networks(docker_host, allowed_networks, tcp_endpoints=[endpoint])
+            await apply_allowed_networks(
+                docker_host, allowed_networks, tcp_endpoints=[endpoint, *others]
+            )
             return
         except JobNetworkError as exc:
             logger.warning(
@@ -734,7 +789,84 @@ class RunnerWorker:
             )
         slot_state.cache = None
         await asyncio.to_thread(self._close_run_cache, cache, save=False)
+        await apply_allowed_networks(docker_host, allowed_networks, tcp_endpoints=others)
+
+    @staticmethod
+    def _artifact_endpoints(slot_state: SlotState) -> list[str]:
+        endpoint = tcp_endpoint_of(slot_state.artifact_url)
+        return [endpoint] if endpoint else []
+
+    async def _let_jobs_reach_artifacts(
+        self, slot_state: SlotState, allowed_networks: list[str]
+    ) -> None:
+        """Open the job firewall for the artifact proxy's address and port only (ACT-36).
+
+        If the sidecar can't add the exception, jobs can't upload artifacts; if it then can't go
+        back to the run's own rules either, the run stops, as for any firewall problem.
+        """
+        endpoints = self._artifact_endpoints(slot_state)
+        if not endpoints:
+            return
+        docker_host = slot_state.slot.docker_host
+        try:
+            await apply_allowed_networks(docker_host, allowed_networks, tcp_endpoints=endpoints)
+            return
+        except JobNetworkError as exc:
+            logger.warning("Jobs can't upload artifacts in %s: %s", slot_state.active_run_id, exc)
+        slot_state.artifact_url = None
         await apply_allowed_networks(docker_host, allowed_networks)
+
+    async def _artifact_proxy_url(
+        self, run_id: str, slot_state: SlotState, *, untrusted: bool
+    ) -> str | None:
+        """How this run's jobs reach act's artifact server, or None to leave it to act (ACT-36).
+
+        Only while keeping artifacts is on, and only with the shared proxy folder
+        (``ACT_CI_CACHE_DIR``, as in the Compose files). Fork pull request code gets no network
+        exceptions (ACT-3), so it can't upload artifacts.
+        """
+        folder = self.settings.cache_dir
+        if not self.artifacts.enabled or folder is None or untrusted:
+            return None
+        slot = slot_state.slot
+        problem = ""
+        try:
+            await self._slot_artifact_relay(slot_state)
+            address = await asyncio.to_thread(
+                read_cache_proxy_address, folder, slot.slot_index, ARTIFACT_PROXY
+            )
+            if address is None:
+                problem = (
+                    "the slot's artifact proxy isn't running. In Compose, add the "
+                    "artifacts profile (COMPOSE_PROFILES=artifacts)."
+                )
+        except OSError as exc:
+            address, problem = None, f"Act-CI couldn't listen for it: {exc}"
+        if address is None:
+            self._append_system_step(
+                run_id,
+                step_id="artifacts-network",
+                step_name="Artifacts",
+                status="passed",
+                exit_code=0,
+                text=f"Jobs can't upload artifacts in this run: {problem}\n",
+            )
+            return None
+        return f"http://{address}"
+
+    async def _slot_artifact_relay(self, slot_state: SlotState) -> ArtifactRelay:
+        """The slot's relay to act's artifact server, started the first time it's needed."""
+        slot = slot_state.slot
+        relay = self._artifact_relays.get(slot.slot_id)
+        if relay is None:
+            assert self.settings.cache_dir is not None
+            relay = ArtifactRelay(
+                cache_socket_path(self.settings.cache_dir, slot.slot_index, ARTIFACT_PROXY),
+                artifact_server_port(slot.slot_index),
+            )
+            await relay.start()
+            self._artifact_relays[slot.slot_id] = relay
+        return relay
 
     def _cache_plan(
         self,
@@ -820,6 +952,74 @@ class RunnerWorker:
                 await asyncio.to_thread(self.dep_cache.clean, self._repo_cache_keys())
             except (OSError, sqlite3.Error) as exc:
                 logger.warning("Could not clean the dependency cache: %s", exc)
+
+    async def _artifact_clean_loop(self) -> None:
+        """Delete expired kept artifacts, now and then every hour (ACT-36)."""
+        while not self._stop_event.is_set():
+            try:
+                stats = await asyncio.to_thread(self.artifacts.clean)
+                if any(stats.values()):
+                    logger.info("Deleted kept artifacts: %s", stats)
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("Could not clean kept artifacts: %s", exc)
+            try:
+                await asyncio.sleep(ARTIFACT_CLEAN_SECONDS)
+            except asyncio.CancelledError:
+                break
+
+    async def _keep_run_artifacts(
+        self, run_id: str, run_tmp_dir: Path, *, untrusted: bool = False
+    ) -> None:
+        """Copy the run's uploaded artifacts out of its temporary folder (ACT-36). Problems
+        are logged and noted on the run, and never change its result.
+
+        Fork pull request runs (and reruns of them) keep nothing: their jobs get no route to the
+        artifact proxy, and anything they left in act's folder is untrusted (ACT-3).
+        """
+        source = run_tmp_dir / "artifacts"
+        if not self.artifacts.enabled or not source.is_dir():
+            return
+        if untrusted:
+            try:
+                uploaded = any(source.iterdir())
+            except OSError:
+                uploaded = False
+            if uploaded:
+                with contextlib.suppress(Exception):
+                    self._append_system_step(
+                        run_id,
+                        step_id="artifacts",
+                        step_name="Keep artifacts",
+                        status="skipped",
+                        exit_code=None,
+                        text="Fork pull request runs don't keep artifacts.\n",
+                    )
+            return
+        try:
+            result = await asyncio.to_thread(self.artifacts.collect, run_id, source)
+            text = result.summary()
+        except asyncio.CancelledError:
+            # Act-CI is stopping. Don't skip the cleanup that follows this in the run's
+            # ``finally``: carry on, and let the copy end on its own.
+            task = asyncio.current_task()
+            if task is not None:
+                task.uncancel()
+            logger.warning("Stopped waiting for the artifacts of %s to be kept", run_id)
+            return
+        except Exception as exc:  # noqa: BLE001 - the run must still finish
+            logger.warning("Could not keep the artifacts of %s: %s", run_id, exc)
+            text = f"Couldn't keep this run's artifacts: {exc}\n"
+        if not text:
+            return
+        with contextlib.suppress(Exception):
+            self._append_system_step(
+                run_id,
+                step_id="artifacts",
+                step_name="Keep artifacts",
+                status="passed",
+                exit_code=0,
+                text=text,
+            )
 
     async def prune_old_images(self, slot: Slot | None = None) -> tuple[int, str]:
         """Delete old unused images and build cache on one slot's Docker daemon.
@@ -1064,8 +1264,9 @@ class RunnerWorker:
         ]
         masker = SecretMasker(mask_values)
         # Pull request runs started by the GitHub integration. Fork PR code is untrusted: it
-        # gets no secrets, no saved clone credential and no Docker access.
-        pr_commit = github_store.pr_commit_for_run(self.db, run_id)
+        # gets no secrets, no saved clone credential and no Docker access. A rerun of failed
+        # jobs (ACT-37) is treated exactly like the run it reruns.
+        pr_commit = github_store.pr_commit_for_run_or_original(self.db, run_id)
         untrusted = bool(pr_commit and pr_commit["is_fork"])
         if untrusted:
             credential, credential_type, secrets_dict = "", "none", {}
@@ -1234,6 +1435,22 @@ class RunnerWorker:
                 except DockerAccessRefused as exc:
                     raise _WorkflowRefused(str(exc)) from None
 
+            # Build the repository's own runner image if it asks for one (ACT-41).
+            built_image = await self._runner_image_for_run(
+                run_id=run_id,
+                repo_row=repo_row,
+                slot_state=slot_state,
+                workspace_dir=workspace_dir,
+                run_tmp_dir=run_tmp_dir,
+                masker=masker,
+                deadline=deadline,
+                untrusted=untrusted,
+                ram_mb=req_ram_mb,
+                cpus=req_cpus,
+            )
+            if built_image:
+                repo_row = {**repo_row, "default_image": built_image}
+
             # Reuse a recent identical pass if the repository allows it (raises _ResultReused).
             reuse_args: dict[str, Any] = dict(
                 run_row=run_row,
@@ -1258,8 +1475,13 @@ class RunnerWorker:
                 slot_state.cache = await self._open_run_cache(
                     run_row=run_row, repo_row=repo_row, commit_sha=commit_sha, slot_state=slot_state
                 )
+            slot_state.artifact_url = await self._artifact_proxy_url(
+                run_id, slot_state, untrusted=untrusted
+            )
             if slot_state.cache is not None and has_firewall:
                 await self._let_jobs_reach_the_cache(slot_state, allowed_networks)
+            elif slot_state.artifact_url is not None and has_firewall:
+                await self._let_jobs_reach_artifacts(slot_state, allowed_networks)
             if slot_state.cache is not None:
                 # Hide the token everywhere, including in job and step names.
                 masker = SecretMasker(
@@ -1299,6 +1521,7 @@ class RunnerWorker:
                     slot_state=slot_state,
                     event_path=event_path,
                     act_cwd=act_cwd,
+                    untrusted=untrusted,
                 )
             finally:
                 # What it has seen so far stays in image_watcher.refs.
@@ -1430,6 +1653,16 @@ class RunnerWorker:
                     "network\" in the README.\n"
                 ),
             )
+        except _RunnerBuildFailed as exc:
+            # The build step already says why (ACT-41).
+            final_status = "failed"
+            final_exit_code = 1
+            final_error = masker.mask(str(exc))
+        except _ArtifactUploadsStopped as exc:
+            # The "Artifact upload limit" step already says why.
+            final_status = "failed"
+            final_exit_code = 1
+            final_error = masker.mask(str(exc))
         except _CloneFailed as exc:
             final_status = "failed"
             final_exit_code = exc.exit_code
@@ -1456,10 +1689,18 @@ class RunnerWorker:
             )
         finally:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
+            # act has stopped by now, so its uploads are complete: keep them first (ACT-36).
+            await self._keep_run_artifacts(run_id, run_tmp_dir, untrusted=untrusted)
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
             cache, slot_state.cache = slot_state.cache, None
             slot_state.remote_refs = ""
+            slot_state.artifact_url = None
+            relay = self._artifact_relays.get(slot.slot_id)
+            if relay is not None:
+                # Until the next run sets its own allowance, nothing gets through.
+                relay.limit_uploads(0)
+                relay.block()
             try:
                 if cache is not None:
                     await asyncio.to_thread(self._close_run_cache, cache, save=act_finished)
@@ -2042,7 +2283,11 @@ class RunnerWorker:
             cmd.extend(["--artifact-server-path", str(artifact_dir)])
             if artifact_addr:
                 cmd.extend(["--artifact-server-addr", artifact_addr])
-            port = artifact_port if artifact_port is not None else (34567 + target_slot.slot_index)
+            port = (
+                artifact_port
+                if artifact_port is not None
+                else artifact_server_port(target_slot.slot_index)
+            )
             cmd.extend(["--artifact-server-port", str(port)])
         for label in ACT_PLATFORM_LABELS:
             cmd.extend(["-P", f"{label}={default_image}"])
@@ -2071,6 +2316,7 @@ class RunnerWorker:
         slot_state: SlotState | None = None,
         event_path: Path | None = None,
         act_cwd: Path | None = None,
+        untrusted: bool = False,
     ) -> int:
         target_state = slot_state or self.slots[0]
         target_slot = target_state.slot
@@ -2086,17 +2332,21 @@ class RunnerWorker:
             os.close(fd)
 
         allow_dind = bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind"))
-        enable_art = os.environ.get("ACT_CI_ARTIFACT_SERVER", "0").lower() in (
-            "1",
-            "true",
-            "yes",
-        )
+        # Fork pull request runs keep nothing, so act gets no artifact server for them unless
+        # ACT_CI_ARTIFACT_SERVER=1 asks for one.
+        enable_art = artifact_server_enabled(self.settings, untrusted=untrusted)
         artifact_dir: Path | None = None
         artifact_addr: str | None = None
+        runtime_url: str | None = None
         if enable_art:
             artifact_dir = run_tmp_dir / "artifacts"
             artifact_dir.mkdir(parents=True, exist_ok=True)
             artifact_addr = self._detect_local_container_ip() if allow_dind else None
+            if target_state.artifact_url:
+                # Jobs come through the slot's artifact proxy and relay (ACT-36): act listens on
+                # loopback only, and tells jobs the proxy's address instead of its own.
+                artifact_addr = "127.0.0.1"
+                runtime_url = f"{target_state.artifact_url}/"
 
         cmd = self.build_act_command(
             default_image=repo_row["default_image"],
@@ -2125,6 +2375,8 @@ class RunnerWorker:
         }
         if not allow_dind:
             env["ACT_CONTAINER_DAEMON_SOCKET"] = "-"
+        if runtime_url is not None:
+            env["ACTIONS_RUNTIME_URL"] = runtime_url  # act gives jobs this, and RESULTS_URL
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -2273,11 +2525,17 @@ class RunnerWorker:
         reader_task = asyncio.create_task(_stream_stdout())
         timed_out = False
         cancelled = False
+        uploads_stopped: list[str] = []
+        upload_watch = self._start_artifact_upload_limit(
+            run_id, target_state, artifact_dir, uploads_stopped
+        )
 
         try:
             while proc.returncode is None:
                 if self._is_cancelled(run_id, target_state):
                     cancelled = True
+                    break
+                if uploads_stopped:
                     break
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
@@ -2289,7 +2547,7 @@ class RunnerWorker:
                 except asyncio.TimeoutError:
                     continue
 
-            if cancelled or timed_out:
+            if cancelled or timed_out or uploads_stopped:
                 await self._terminate_process_group(proc)
                 if target_slot.cgroup_ctl is not None and self.settings.budgets_enabled:
                     with contextlib.suppress(CgroupCtlError):
@@ -2298,6 +2556,10 @@ class RunnerWorker:
                     slot=target_slot, ignore_errors=True
                 )
         finally:
+            if upload_watch is not None:
+                upload_watch.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await upload_watch
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(reader_task, timeout=3.0)
             if not reader_task.done():
@@ -2309,7 +2571,105 @@ class RunnerWorker:
             raise _RunCancelled()
         if timed_out:
             raise _RunTimedOut()
+        if uploads_stopped:
+            raise _ArtifactUploadsStopped(f"{uploads_stopped[0]} The run was stopped.")
         return int(proc.returncode or 0)
+
+    # ---- Upload limit for act's artifact server (review 4 A4) ----
+
+    def _start_artifact_upload_limit(
+        self,
+        run_id: str,
+        slot_state: SlotState,
+        artifact_dir: Path | None,
+        uploads_stopped: list[str],
+    ) -> asyncio.Task[None] | None:
+        """Keep jobs from uploading more than the run may keep, while act runs.
+
+        act's artifact server has no limit and writes into the data folder, next to the
+        database. Two guards:
+
+        - Through the slot's relay (Compose), the relay counts the bytes jobs send and closes
+          their connections past the allowance, so the upload fails and the run goes on.
+        - A watcher measures act's folder every few seconds. Past the allowance, with too many
+          files, or with the disk nearly full, it closes the relay; when jobs reach act directly
+          (no relay), it stops act instead, and the run fails.
+        """
+        if artifact_dir is None or not self.artifacts.enabled:
+            return None  # ACT_CI_ARTIFACT_SERVER=1 without keeping: as before, no limit
+        allowance = upload_allowance(self.artifacts.run_max_bytes)
+        relay = (
+            self._artifact_relays.get(slot_state.slot.slot_id)
+            if slot_state.artifact_url
+            else None
+        )
+        limit_mb = self.settings.artifacts_run_max_mb
+        over_limit = (
+            f"Jobs uploaded more artifact data than this run may keep ({limit_mb} MB, "
+            "ACT_CI_ARTIFACTS_RUN_MAX_MB)."
+        )
+        noted: list[str] = []
+
+        def note(reason: str) -> None:
+            if noted:
+                return
+            noted.append(reason)
+            then = (
+                "Uploads that are still running fail, and further uploads in this run are "
+                "refused." if relay is not None else "act is stopped, so the run fails."
+            )
+            self._append_system_step(
+                run_id,
+                step_id="artifacts-limit",
+                step_name="Artifact upload limit",
+                status="failed",
+                exit_code=None,
+                text=f"{reason} {then}\n",
+            )
+
+        if relay is not None:
+            relay.limit_uploads(allowance, on_exceeded=lambda: note(over_limit))
+        return asyncio.create_task(
+            self._watch_artifact_uploads(
+                artifact_dir, allowance, over_limit, relay, note, uploads_stopped
+            ),
+            name=f"act-ci-artifact-limit-{run_id}",
+        )
+
+    async def _watch_artifact_uploads(
+        self,
+        artifact_dir: Path,
+        allowance: int,
+        over_limit: str,
+        relay: ArtifactRelay | None,
+        note: Any,
+        uploads_stopped: list[str],
+    ) -> None:
+        while True:
+            await asyncio.sleep(ARTIFACT_WATCH_SECONDS)
+            try:
+                use = await asyncio.to_thread(folder_use, artifact_dir)
+                free = (await asyncio.to_thread(shutil.disk_usage, artifact_dir)).free
+            except OSError:
+                continue
+            reason = None
+            if use.bytes > allowance:
+                reason = over_limit
+            elif use.too_many:
+                reason = "Jobs uploaded more artifact files than Act-CI looks at in one run."
+            elif use.bytes > 0 and free < MIN_FREE_BYTES:
+                reason = (
+                    "The disk with Act-CI's data folder is nearly full, so artifact uploads "
+                    "were stopped."
+                )
+            if reason is None:
+                continue
+            note(reason)
+            if relay is not None:
+                relay.block()
+            else:
+                uploads_stopped.append(reason)
+            return
 
     async def _terminate_process_group(
         self, proc: asyncio.subprocess.Process
@@ -2620,8 +2980,7 @@ class RunnerWorker:
             budgets_enabled=self.settings.budgets_enabled,
             allow_dind=bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind")),
             concurrent_jobs=max(1, self.settings.concurrent_jobs),
-            artifact_server=os.environ.get("ACT_CI_ARTIFACT_SERVER", "0").lower()
-            in ("1", "true", "yes"),
+            artifact_server=artifact_server_enabled(self.settings),
             timeout_seconds=max(1, int(repo_row.get("timeout_seconds") or 1800)),
             is_private=bool(run_row.get("is_private")),
             job_firewall=job_firewall,
@@ -2655,6 +3014,310 @@ class RunnerWorker:
         )
         return parse_image_id(out) if rc == 0 else None
 
+    # ---- Runner image built from the repository (ACT-41) ----
+
+    async def _runner_image_for_run(
+        self,
+        *,
+        run_id: str,
+        repo_row: dict[str, Any],
+        slot_state: SlotState,
+        workspace_dir: Path,
+        run_tmp_dir: Path,
+        masker: SecretMasker,
+        deadline: float,
+        untrusted: bool,
+        ram_mb: int | None,
+        cpus: float | None,
+    ) -> str | None:
+        """The image to use instead of the repository's default runner image, or None.
+
+        Raises _RunnerBuildFailed if the build fails and the repository fails runs then, and
+        _RunCancelled or _RunTimedOut if the run stops during the build.
+        """
+        mode = str(repo_row.get("runner_build") or runner_build.MODE_OFF)
+        if mode not in (runner_build.MODE_FALLBACK, runner_build.MODE_FAIL):
+            return None
+        default_image = str(repo_row["default_image"])
+
+        def step(status: str, text: str, exit_code: int | None = None) -> None:
+            self._append_system_step(
+                run_id,
+                step_id="runner-image",
+                step_name="Build runner image",
+                status=status,
+                exit_code=exit_code,
+                text=text,
+            )
+
+        if not runner_build.dockerfile_present(workspace_dir):
+            step(
+                "skipped",
+                f"This commit has no {runner_build.DOCKERFILE_PATH}, so jobs use the "
+                f"repository's default runner image, {default_image}.\n",
+            )
+            return None
+        if untrusted:
+            # Fork code never builds, so it can't put an image under a tag trusted runs reuse.
+            step(
+                "skipped",
+                "Fork pull request runs don't build the runner image, so jobs use the "
+                f"repository's default runner image, {default_image}.\n",
+            )
+            return None
+        step("running", f"Building the runner image from {runner_build.DOCKERFILE_PATH}.\n")
+        try:
+            return await self._build_runner_image(
+                run_id=run_id,
+                repo_id=int(repo_row["id"]),
+                slot_state=slot_state,
+                workspace_dir=workspace_dir,
+                run_tmp_dir=run_tmp_dir,
+                masker=masker,
+                deadline=deadline,
+                ram_mb=ram_mb,
+                cpus=cpus,
+                step=step,
+            )
+        except RunnerBuildError as exc:
+            reason = masker.mask(str(exc))
+            if mode == runner_build.MODE_FAIL:
+                step(
+                    "failed",
+                    f"{reason}\nThe run stops here: this repository fails runs whose runner "
+                    "image can't be built.\n",
+                    exit_code=1,
+                )
+                raise _RunnerBuildFailed(f"The runner image couldn't be built: {reason}") from None
+            step(
+                "failed",
+                f"{reason}\nWARNING: jobs use the repository's default runner image, "
+                f"{default_image}, instead of the image from {runner_build.DOCKERFILE_PATH}.\n",
+                exit_code=1,
+            )
+            return None
+
+    async def _build_runner_image(
+        self,
+        *,
+        run_id: str,
+        repo_id: int,
+        slot_state: SlotState,
+        workspace_dir: Path,
+        run_tmp_dir: Path,
+        masker: SecretMasker,
+        deadline: float,
+        ram_mb: int | None,
+        cpus: float | None,
+        step: Any,
+    ) -> str:
+        """Build the image, or reuse one built from the same files. Returns its tag."""
+        slot = slot_state.slot
+        docker = self.settings.docker_binary
+        if not shutil.which(docker):
+            raise RunnerBuildError("The docker command isn't installed, so nothing can be built")
+        build_dir = run_tmp_dir / "runner-build"
+        try:
+            context = await asyncio.to_thread(
+                runner_build.prepare_context, workspace_dir, build_dir / "context"
+            )
+        except OSError as exc:
+            raise RunnerBuildError(
+                f"Couldn't copy {runner_build.CONTEXT_DIR}: {exc.strerror or exc}"
+            ) from None
+        tag = runner_build.image_tag(repo_id, context.digest)
+        records = slot.runner_images_path
+        recorded = await asyncio.to_thread(runner_build.recorded_image_id, records, tag)
+        current = await self._image_id(slot, tag)
+        if current and current == recorded:
+            # The limit may be lower than when it was built.
+            await self._check_runner_image_size(slot, tag)
+            await self._record_image_use(slot, {tag})
+            step(
+                "passed",
+                f"Using {tag}, built earlier on this slot from the same files.\n",
+                exit_code=0,
+            )
+            return tag
+        if current:
+            # Something else put an image under the tag, such as a job allowed to use Docker.
+            step("running", f"{tag} is on this slot but Act-CI didn't build it, so it's rebuilt.\n")
+        limited = self.settings.budgets_enabled
+        step(
+            "running",
+            f"Building {tag} from {context.file_count} file(s) "
+            f"({context.total_bytes} bytes) in {runner_build.CONTEXT_DIR}. The build gets no "
+            "secrets, credentials or build arguments"
+            + (f", and at most {ram_mb} MB RAM and {cpus:g} CPUs" if limited else "")
+            + ".\n",
+        )
+        cmd = runner_build.build_command(
+            docker,
+            slot.docker_host,
+            tag=tag,
+            context=context,
+            ram_mb=ram_mb if limited else None,
+            cpus=cpus if limited else None,
+        )
+        log = runner_build.BuildLog(lambda text: step("running", text), masker.mask)
+        loop = asyncio.get_running_loop()
+
+        def stop_reason() -> str | None:
+            if self._is_cancelled(run_id, slot_state):
+                return "cancelled"
+            if loop.time() >= deadline:
+                return "timed_out"
+            return None
+
+        try:
+            rc, stopped = await self._run_build_process(
+                cmd,
+                env=runner_build.build_env(build_dir / "home"),
+                cwd=context.folder,
+                on_output=log.feed,
+                stop_reason=stop_reason,
+                timeout=runner_build.BUILD_TIMEOUT_SECONDS,
+            )
+        finally:
+            log.flush()
+        if stopped == "cancelled":
+            step("cancelled", "The build was stopped.\n")
+            raise _RunCancelled()
+        if stopped == "timed_out":
+            step("cancelled", "The build was stopped: the run took too long.\n")
+            raise _RunTimedOut()
+        if stopped == "build_timeout":
+            raise RunnerBuildError(
+                f"The build took longer than {runner_build.BUILD_TIMEOUT_SECONDS // 60} minutes"
+            )
+        if rc != 0:
+            raise RunnerBuildError(f"docker build failed with exit code {rc}")
+        image_id = await self._image_id(slot, tag)
+        if not image_id:
+            raise RunnerBuildError(f"The build finished, but {tag} isn't on the slot")
+        await self._check_runner_image_size(slot, tag)
+        try:
+            await asyncio.to_thread(
+                runner_build.record_image, records, tag, image_id, now=time.time()
+            )
+        except OSError as exc:
+            # The next run builds it again; this one can still use it.
+            logger.warning("Could not save %s: %s", records, exc)
+        await self._record_image_use(slot, {tag})
+        removed = await self._remove_old_runner_images(slot, repo_id, tag)
+        note = f" Deleted {len(removed)} older image(s) of this repository." if removed else ""
+        step("passed", f"Built {tag}.{note}\n", exit_code=0)
+        return tag
+
+    async def _check_runner_image_size(self, slot: Slot, tag: str) -> None:
+        """Delete the image and raise RunnerBuildError if it's over ACT_CI_RUNNER_BUILD_MAX_MB."""
+        limit_mb = self.settings.runner_build_max_mb
+        if limit_mb <= 0:
+            return
+        docker = self.settings.docker_binary
+        rc, out = await self._run_short_cmd(
+            [docker, "-H", slot.docker_host, "image", "inspect", "--format", "{{.Size}}", tag]
+        )
+        try:
+            size = int(out.strip().splitlines()[0]) if rc == 0 else None
+        except (ValueError, IndexError):
+            size = None
+        if size is None:
+            raise RunnerBuildError(f"Couldn't read the size of {tag}, so it isn't used")
+        if size <= limit_mb * 1024 * 1024:
+            return
+        await self._run_short_cmd([docker, "-H", slot.docker_host, "image", "rm", "--force", tag])
+        with contextlib.suppress(OSError):
+            await asyncio.to_thread(runner_build.forget_images, slot.runner_images_path, {tag})
+        raise RunnerBuildError(
+            f"The image is {size / (1024 * 1024):.0f} MB, more than the limit of {limit_mb} MB "
+            "(ACT_CI_RUNNER_BUILD_MAX_MB), so it was deleted"
+        )
+
+    async def _remove_old_runner_images(self, slot: Slot, repo_id: int, keep_tag: str) -> list[str]:
+        """Keep at most MAX_IMAGES_PER_REPO built images of the repository on the slot."""
+        docker = self.settings.docker_binary
+        repository = f"{runner_build.IMAGE_REPOSITORY_PREFIX}/{int(repo_id)}"
+        rc, out = await self._run_short_cmd(
+            [docker, "-H", slot.docker_host, "image", "ls", "--format",
+             "{{.Repository}}:{{.Tag}}", repository]
+        )
+        tags = {line.strip() for line in out.splitlines()} if rc == 0 else set()
+        records = await asyncio.to_thread(
+            runner_build.load_recorded_images, slot.runner_images_path
+        )
+        tags |= set(records)
+        removed = []
+        for old in runner_build.old_repo_images(tags, records, repo_id, keep_tag):
+            rm_rc, rm_out = await self._run_short_cmd(
+                [docker, "-H", slot.docker_host, "image", "rm", old]
+            )
+            if rm_rc == 0 or "No such image" in rm_out:
+                removed.append(old)
+            else:
+                logger.warning("Could not delete the old runner image %s: %s", old, rm_out.strip())
+        if removed:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(
+                    runner_build.forget_images, slot.runner_images_path, set(removed)
+                )
+        return removed
+
+    async def _run_build_process(
+        self,
+        cmd: list[str],
+        *,
+        env: dict[str, str],
+        cwd: Path,
+        on_output: Any,
+        stop_reason: Any,
+        timeout: float,
+    ) -> tuple[int, str | None]:
+        """Run ``docker build``, passing its output on as it comes.
+
+        Returns (exit code, why it was stopped or None). Stops it when ``stop_reason()`` gives a
+        reason, or with "build_timeout" after ``timeout`` seconds.
+        """
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(cwd),
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+        async def read() -> None:
+            assert proc.stdout is not None
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            while chunk := await proc.stdout.read(64 * 1024):
+                on_output(decoder.decode(chunk))
+            on_output(decoder.decode(b"", final=True))
+
+        reader = asyncio.create_task(read())
+        waiter = asyncio.create_task(proc.wait())
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        stopped: str | None = None
+        try:
+            while True:
+                done, _ = await asyncio.wait({waiter}, timeout=0.5)
+                if done:
+                    break
+                stopped = stop_reason() or ("build_timeout" if loop.time() >= end else None)
+                if stopped:
+                    break
+        finally:
+            if proc.returncode is None:
+                await self._terminate_process_group(proc)
+            for task in (reader, waiter):
+                if not task.done():
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(task, timeout=3.0)
+                if not task.done():
+                    task.cancel()
+        return int(proc.returncode if proc.returncode is not None else 1), stopped
+
     def _callback_result_details(self, run_id: str) -> dict[str, Any]:
         """Extra callback fields, so a partial run is never read as a full pass."""
         row = self.db.get_run(run_id) or {}
@@ -2687,6 +3350,14 @@ class _RunTimedOut(Exception):
 
 class _WorkflowRefused(Exception):
     """The workflow asks for Docker access the run doesn't have."""
+
+
+class _RunnerBuildFailed(Exception):
+    """The repository's runner image couldn't be built, and the repository fails the run."""
+
+
+class _ArtifactUploadsStopped(Exception):
+    """Jobs uploaded more artifacts than allowed, and act had to be stopped to end it."""
 
 
 class _CloneFailed(Exception):

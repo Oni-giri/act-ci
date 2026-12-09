@@ -5,23 +5,30 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import logging
 import math
 import posixpath
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import IO, Any, Callable
 from urllib.parse import urlparse
 
 _UNSET: Any = object()
 
+from act_ci.artifact_reports import iter_artifact_reports
+from act_ci.artifacts import ArtifactStore, KeptFile
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
-from act_ci import github_store
+from act_ci import github_store, rerun_failed
 from act_ci.git_refs import unsafe_ref_reason
+from act_ci.failed_tests import RunFailuresResponse, build_run_failures
+from act_ci.failures_cache import RunFailuresCache
 from act_ci.job_network import parse_networks
 from act_ci.db import (
     LOG_CLEARED_PREFIX,
     VALID_CREDENTIAL_TYPES,
     VALID_ROLES,
+    TERMINAL_RUN_STATUSES,
     VALID_RUN_STATUSES,
     Database,
 )
@@ -35,7 +42,10 @@ from act_ci.models import (
     QueueStatusView,
     RegisterRepoRequest,
     RepoPublicView,
+    RerunFailedJobsResponse,
     ResourceLimitsView,
+    RunArtifactFileView,
+    RunArtifactsView,
     RunLogsResponse,
     RunPublicView,
     RunResourceMetricsView,
@@ -48,6 +58,9 @@ from act_ci.models import (
     WorkflowLimitView,
 )
 from act_ci.reuse import validate_reuse_hours
+from act_ci import run_wait
+from act_ci.run_wait import RunWaiters, RunWaitResult
+from act_ci import runner_build
 from act_ci.queue_policy import (
     DRAIN_WAIT_REASON,
     MAX_ACTIVE_RUNS_LIMIT,
@@ -64,6 +77,8 @@ from act_ci.security import (
     generate_api_token,
     hash_api_token,
 )
+
+logger = logging.getLogger("act_ci.service")
 
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
@@ -88,6 +103,14 @@ JOB_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")
 # Choices offered by "Clear old logs" in the admin UI, in days.
 LOG_RETENTION_CHOICES_DAYS = (7, 30, 90, 180, 365)
 MAX_LOG_RETENTION_DAYS = 3650
+
+
+def clean_runner_build_mode(value: Any) -> str:
+    """off, fallback or fail (ACT-41), or ValidationApiError."""
+    try:
+        return runner_build.clean_mode(value)
+    except ValueError as exc:
+        raise ValidationApiError(str(exc)) from exc
 
 
 def validate_job_allowed_networks(text: str) -> list[str]:
@@ -258,6 +281,13 @@ class CiService:
         self.get_live_available_ram_mb = get_live_available_ram_mb
         self.queue_control = queue_control or QueueControl()
         self.get_busy_slot_count = get_busy_slot_count
+        # Set by the app: forget what the worker keeps for a removed repository (ACT-41).
+        self.on_repo_deleted: Callable[[int], Any] | None = None
+        self.run_waiters = RunWaiters(
+            max_seconds=settings.run_wait_max_seconds,
+            max_waiters=settings.run_wait_max_waiters,
+        )
+        db.on_run_finished = self.run_waiters.notify
 
     # ---- Authentication & Audit ----
 
@@ -806,6 +836,13 @@ class CiService:
             raise NotFoundError(f"Repository id={repo_id} not found")
         return networks
 
+    def set_runner_build_admin(self, repo_id: int, mode: Any) -> str:
+        """Turn building the runner image from .act-ci/runner.Dockerfile on or off (ACT-41)."""
+        clean = clean_runner_build_mode(mode)
+        if not self.db.set_repo_runner_build(repo_id, clean):
+            raise NotFoundError(f"Repository id={repo_id} not found")
+        return clean
+
     def set_workflow_resource_limit_admin(
         self,
         repo_id: int,
@@ -834,7 +871,42 @@ class CiService:
         return self.db.delete_workflow_resource_limit(repo_id, norm_wf)
 
     def delete_repo_admin(self, repo_id: int) -> bool:
-        return self.db.delete_repo(repo_id)
+        run_ids = self._repo_run_ids(repo_id)
+        with self.db.connection() as conn:
+            active = [
+                str(r["id"])
+                for r in conn.execute(
+                    "SELECT id FROM runs WHERE repo_id = ? AND status IN ('queued', 'running')",
+                    (repo_id,),
+                ).fetchall()
+            ]
+        # Runs, steps, schedules (ACT-39) and artifact rows (ACT-36) go with the repository.
+        deleted = self.db.delete_repo(repo_id)
+        for run_id in active if deleted else ():
+            self.run_waiters.notify(run_id)  # their waiters get "not found" now (ACT-38)
+        if deleted and run_ids:
+            # The database deletes the runs' artifact rows with them; delete the files too.
+            try:
+                self.artifact_store().delete_runs(run_ids)
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("Couldn't delete artifacts of a removed repository: %s", exc)
+        if deleted and self.on_repo_deleted is not None:
+            try:
+                self.on_repo_deleted(repo_id)
+            except Exception as exc:  # noqa: BLE001 - the repository is already removed
+                logger.warning("Couldn't forget the removed repository's runner images: %s", exc)
+        return deleted
+
+    def _repo_run_ids(self, repo_id: int) -> list[str]:
+        with self.db.connection() as conn:
+            return [
+                str(r["run_id"])
+                for r in conn.execute(
+                    "SELECT a.run_id FROM run_artifact_sets a JOIN runs r ON r.id = a.run_id "
+                    "WHERE r.repo_id = ?",
+                    (repo_id,),
+                ).fetchall()
+            ]
 
     # ---- Repository and workflow resource limits (UI, API and MCP) ----
 
@@ -1251,6 +1323,8 @@ class CiService:
         changed = self.queue_control.set_draining(draining, by=principal.token_name)
         if changed and not draining and self.on_run_enqueued:
             self.on_run_enqueued()
+        if changed and draining:
+            self.run_waiters.wake_all()  # callers waiting for queued runs stop waiting
         self._audit(principal, action, "ok" if changed else "noop:unchanged")
         return self.current_queue_status()
 
@@ -1450,6 +1524,7 @@ class CiService:
                 repo_name=repo_row["name"],
                 run_id=old_run["id"],
             )
+            self.run_waiters.notify(old_run["id"])
             if old_run["status"] == "running" and self.on_run_cancel_requested:
                 self.on_run_cancel_requested(old_run["id"])
             elif (
@@ -1549,7 +1624,7 @@ class CiService:
         that pull request's newer commits, even if a request uses the same group."""
 
         def allowed(old: dict[str, Any]) -> bool:
-            if github_store.pr_commit_for_run(self.db, old["id"]) is not None:
+            if github_store.pr_commit_for_run_or_original(self.db, old["id"]) is not None:
                 return False
             return may_cancel is None or may_cancel(old)
 
@@ -1598,6 +1673,7 @@ class CiService:
         replaced_by_shown: str | None = row.get("replaced_by_run_id")
         job_shown: str | None = row.get("job_filter")
         reused_from_shown: str | None = row.get("reused_from_run_id")
+        rerun_of_shown: str | None = row.get("rerun_of_run_id")
         wait_reason_shown: str | None = (
             masker.mask(wait_reason)
             if (wait_reason and row["status"] == "queued")
@@ -1617,6 +1693,7 @@ class CiService:
             wait_reason_shown = None
             job_shown = None
             reused_from_shown = None
+            rerun_of_shown = None
         elif can_inspect_private and row["encrypted_payload"]:
             try:
                 payload = json.loads(self.secret_box.decrypt_str(row["encrypted_payload"]))
@@ -1687,6 +1764,9 @@ class CiService:
             partial=bool(row.get("job_filter")),
             reused=bool(row.get("reused_from_run_id")),
             reused_from_run_id=reused_from_shown,
+            rerun_of_run_id=rerun_of_shown,
+            partial_reason=rerun_failed.partial_reason(rerun_of_shown),
+            schedule_id=row.get("schedule_id"),
         )
 
     def list_runs(
@@ -1770,6 +1850,11 @@ class CiService:
         )
         if view.resources is not None:
             view.resources.containers = self._container_peak_views(row["id"], masker)
+        if not (row["is_private"] and principal.role == "viewer"):
+            links = rerun_failed.rerun_links(self, row["id"])
+            for link in links:
+                link.job = masker.mask(link.job) if link.job else None
+            view.reruns = links or None
         return view
 
     def _container_peak_views(
@@ -1876,6 +1961,287 @@ class CiService:
             partial=bool(row.get("job_filter")),
         )
 
+    async def wait_for_run(
+        self,
+        principal: Principal,
+        run_id: str,
+        timeout_seconds: Any = None,
+        *,
+        disconnected: Callable[[], Any] | None = None,
+    ) -> RunWaitResult:
+        """Wait until a run finishes or the time limit passes, then return a short result.
+
+        Needs the same role as reading the run. Holds no thread while waiting.
+        """
+        self._require_role(
+            principal,
+            ("admin", "operator", "viewer"),
+            action="runs.wait",
+            run_id=run_id,
+        )
+        try:
+            seconds, clamped = self.run_waiters.clamp(timeout_seconds)
+        except ApiError:
+            self._audit(principal, "runs.wait", "invalid_request:timeout", run_id=run_id)
+            raise
+        row = self.db.get_run(run_id)
+        ended: run_wait.WaitEnded = "finished"
+        waited = 0.0
+        if row is not None:
+            row, ended, waited = await self.run_waiters.wait(
+                row,
+                key=run_wait.waiter_key(principal.token_id, principal.source),
+                seconds=seconds,
+                read_run=self.db.get_run,
+                draining=lambda: self.queue_control.draining,
+                disconnected=disconnected,
+            )
+        if row is None:
+            self._audit(principal, "runs.wait", "not_found", run_id=run_id)
+            raise NotFoundError(f"Run '{run_id}' not found")
+
+        result = self._run_wait_result(
+            principal,
+            row,
+            wait_ended=ended,
+            timed_out=ended == "timeout",
+            waited_seconds=waited,
+            timeout_seconds=seconds,
+            timeout_clamped=clamped,
+            hint=run_wait.HINTS.get(ended),
+        )
+        self._audit(
+            principal,
+            "runs.wait",
+            "ok" if ended == "finished" else f"ok:{ended}",
+            repo_name=row["repo_name"],
+            run_id=row["id"],
+        )
+        return result
+
+    def _run_wait_result(
+        self, principal: Principal, row: dict[str, Any], **wait_fields: Any
+    ) -> RunWaitResult:
+        masker = self.build_masker_for_repo(self.db.get_repo_by_id(row["repo_id"]))
+        wait_reason = (
+            self._queued_wait_reasons(principal).get(row["id"])
+            if row["status"] == "queued"
+            else None
+        )
+        view = self._serialize_run(
+            row, principal, masker, self.db.get_run_resources(row["id"]), wait_reason=wait_reason
+        )
+        failed_jobs = None
+        reruns = None
+        # Step names come from the workflow, so viewers can't see them for private runs (like logs).
+        if not (view.private and principal.role == "viewer"):
+            failed_jobs = run_wait.group_failed_steps(
+                run_wait.failed_steps(
+                    self.db, row["id"], timed_out=row["status"] == "timed_out"
+                ),
+                masker.mask,
+            )
+            # Reruns of failed jobs (ACT-37), so a caller knows which runs to wait for next.
+            reruns = rerun_failed.rerun_links(self, row["id"]) or None
+            for link in reruns or ():
+                link.job = masker.mask(link.job) if link.job else None
+        finished = view.status in run_wait.TERMINAL_STATUSES
+        if wait_fields.get("hint") is None and finished:
+            if view.partial:
+                wait_fields["hint"] = run_wait.PARTIAL_HINT
+            elif reruns:
+                wait_fields["hint"] = run_wait.RERUNS_HINT
+        return RunWaitResult(
+            run_id=view.id,
+            repo=view.repo,
+            status=view.status,
+            finished=finished,
+            conclusion=view.status if finished else None,
+            exit_code=view.exit_code,
+            error_message=view.error_message,
+            wait_reason=view.wait_reason,
+            queue_seconds=view.queue_seconds,
+            duration_seconds=view.duration_seconds,
+            failed_jobs=failed_jobs,
+            partial=view.partial,
+            job=view.job,
+            rerun_of_run_id=view.rerun_of_run_id,
+            partial_reason=view.partial_reason,
+            reruns=reruns,
+            **wait_fields,
+        )
+
+    def get_run_failures(self, principal: Principal, run_id: str) -> RunFailuresResponse:
+        """A run's failed tests and failed-step excerpts. Same access rules as its logs."""
+        self._require_role(
+            principal,
+            ("admin", "operator", "viewer"),
+            action="runs.failures",
+            run_id=run_id,
+        )
+        row = self.db.get_run(run_id)
+        if not row:
+            self._audit(principal, "runs.failures", "not_found", run_id=run_id)
+            raise NotFoundError(f"Run '{run_id}' not found")
+        if row["is_private"] and principal.role == "viewer":
+            self._audit(
+                principal,
+                "runs.failures",
+                "denied:private_run",
+                repo_name=row["repo_name"],
+                run_id=row["id"],
+            )
+            raise ForbiddenError("Viewer tokens cannot read logs of private runs")
+
+        masker = self.build_masker_for_repo(self.db.get_repo_by_id(row["repo_id"]))
+        # A finished run's summary is built once, then kept until its logs, artifacts or
+        # secrets change: building it reads every log, in the shared pool that reads logs.
+        cache_key = None
+        if row["status"] in TERMINAL_RUN_STATUSES:
+            cache_key = (
+                row["status"],
+                row.get("finished_at"),
+                self.db.run_steps_fingerprint(row["id"]),
+                self.artifact_store().files_fingerprint(row["id"]),
+                masker.fingerprint(),
+            )
+        cache = self.failures_cache()
+        view = cache.get(row["id"], cache_key) if cache_key is not None else None
+        if view is None:
+            view = build_run_failures(
+                row,
+                self.db.list_run_steps(run_id),
+                masker.mask,
+                # Test reports the run kept as artifacts (ACT-36), read only if a step failed.
+                reports=iter_artifact_reports(self.artifact_store(), row["id"]),
+            )
+            # An incomplete summary (the work limit ran out, e.g. on a busy server) is rebuilt
+            # next time rather than kept.
+            if cache_key is not None and not view.incomplete:
+                cache.put(row["id"], cache_key, view)
+        self._audit(
+            principal,
+            "runs.failures",
+            "ok",
+            repo_name=row["repo_name"],
+            run_id=row["id"],
+        )
+        return view
+
+    def failures_cache(self) -> RunFailuresCache:
+        cache = getattr(self, "_failures_cache", None)
+        if cache is None:
+            cache = RunFailuresCache()
+            self._failures_cache = cache
+        return cache
+
+    # ---- Kept run artifacts (ACT-36): the same access rules as the run's logs ----
+
+    def artifact_store(self) -> ArtifactStore:
+        store = getattr(self, "_artifact_store", None)
+        if store is None:
+            store = ArtifactStore.from_settings(self.settings, self.db)
+            self._artifact_store = store
+        return store
+
+    def _run_for_artifacts(
+        self, principal: Principal, run_id: str, action: str
+    ) -> dict[str, Any]:
+        self._require_role(
+            principal, ("admin", "operator", "viewer"), action=action, run_id=run_id
+        )
+        row = self.db.get_run(run_id)
+        if not row:
+            self._audit(principal, action, "not_found", run_id=run_id)
+            raise NotFoundError(f"Run '{run_id}' not found")
+        if row["is_private"] and principal.role == "viewer":
+            self._audit(
+                principal,
+                action,
+                "denied:private_run",
+                repo_name=row["repo_name"],
+                run_id=row["id"],
+            )
+            raise ForbiddenError("Viewer tokens cannot read artifacts of private runs")
+        return row
+
+    def list_run_artifacts(self, principal: Principal, run_id: str) -> RunArtifactsView:
+        row = self._run_for_artifacts(principal, run_id, "runs.artifacts")
+        store = self.artifact_store()
+        masker = self.build_masker_for_repo(self.db.get_repo_by_id(row["repo_id"]))
+        prefix = "" if principal.source == "admin" else "/api/v1"
+        kept_files = store.list_files(row["id"])
+        # A file can be gone, for example after a backup was restored (backups have no
+        # artifact files): don't offer a download that can't work.
+        present = [f for f in kept_files if store.file_exists(f)]
+        files = [
+            RunArtifactFileView(
+                id=f.id,
+                artifact=masker.mask(f.artifact),
+                path=masker.mask(f.path),
+                size_bytes=f.size_bytes,
+                download_url=f"{prefix}/runs/{row['id']}/artifacts/{f.id}",
+            )
+            for f in present
+        ]
+        summary = store.run_summary(row["id"]) or {}
+        note = str(summary.get("note") or "")
+        if len(present) < len(kept_files):
+            missing = len(kept_files) - len(present)
+            note = (note + " " if note else "") + (
+                f"{missing} kept file(s) are no longer in the data folder."
+            )
+        self._audit(
+            principal, "runs.artifacts", "ok", repo_name=row["repo_name"], run_id=row["id"]
+        )
+        return RunArtifactsView(
+            run_id=row["id"],
+            keeping_enabled=store.enabled,
+            download_allowed=self._may_download_artifacts(principal),
+            files=files,
+            total_bytes=int(summary.get("total_bytes") or 0),
+            truncated=bool(summary.get("truncated")),
+            note=masker.mask(note),
+            kept_at=summary.get("kept_at"),
+            expires_at=summary.get("expires_at"),
+        )
+
+    def _may_download_artifacts(self, principal: Principal) -> bool:
+        """Logs are masked, artifacts can't be (Playwright traces hold logins), so viewers
+        only download them when the server allows it."""
+        return principal.role != "viewer" or bool(self.settings.artifacts_viewer_download)
+
+    def open_run_artifact(
+        self, principal: Principal, run_id: str, file_id: int
+    ) -> tuple[KeptFile, IO[bytes]]:
+        """Check access and open one kept file. The caller closes it."""
+        action = "runs.artifacts.download"
+        row = self._run_for_artifacts(principal, run_id, action)
+        if not self._may_download_artifacts(principal):
+            self._audit(
+                principal, action, "denied:viewer", repo_name=row["repo_name"], run_id=row["id"]
+            )
+            raise ForbiddenError(
+                "Viewer tokens can list artifacts but not download them: Act-CI can't hide "
+                "secrets inside artifact files. An admin can allow it with "
+                "ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD=1."
+            )
+        store = self.artifact_store()
+        kept = store.get_file(row["id"], file_id)
+        handle: IO[bytes] | None = None
+        if kept is not None:
+            try:
+                handle = store.open_file(kept)
+            except OSError:
+                handle = None
+        if kept is None or handle is None:
+            self._audit(
+                principal, action, "not_found", repo_name=row["repo_name"], run_id=row["id"]
+            )
+            raise NotFoundError("Artifact file not found")
+        self._audit(principal, action, "ok", repo_name=row["repo_name"], run_id=row["id"])
+        return kept, handle
+
     def cancel_run(self, principal: Principal, run_id: str) -> RunPublicView:
         self._require_role(
             principal,
@@ -1891,6 +2257,7 @@ class CiService:
         updated, changed = self.db.request_cancel_run(run_id)
         assert updated is not None
         if changed:
+            self.run_waiters.notify(run_id)
             if (
                 updated["status"] == "cancelled"
                 and updated.get("callback_url")
@@ -1927,7 +2294,7 @@ class CiService:
         repo_row = self.db.get_repo_by_id(row["repo_id"])
         if not repo_row:
             raise NotFoundError(f"Repository for run '{run_id}' no longer exists")
-        pr_commit = github_store.pr_commit_for_run(self.db, run_id)
+        pr_commit = github_store.pr_commit_for_run_or_original(self.db, run_id)
         if pr_commit and pr_commit["is_fork"]:
             # A copy wouldn't be linked to the approved commit, so it would run fork code as
             # trusted code, with secrets (ACT-3).
@@ -2003,6 +2370,10 @@ class CiService:
             self.build_masker_for_repo(repo_row),
             self.db.get_run_resources(new_row["id"]),
         )
+
+    def rerun_failed_jobs(self, principal: Principal, run_id: str) -> RerunFailedJobsResponse:
+        """Queue one partial run per failed job, at the same commit (ACT-37)."""
+        return rerun_failed.rerun_failed_jobs(self, principal, run_id)
 
     def get_run_private_overlay_admin_or_operator(
         self, principal: Principal, run_id: str

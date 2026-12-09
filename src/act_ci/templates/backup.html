@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Backup · Act-CI{% endblock %}
+{% block page_col_class %}om-page-col-settings{% endblock %}
+
+{% block content %}
+  <header class="om-page-h">
+    <div>
+      <h1 class="om-page-t">Backup</h1>
+      <p class="om-hint" style="margin:4px 0 0">Download a copy of the database. It's safe to make one while runs are active.</p>
+    </div>
+  </header>
+
+  <section class="om-card" aria-label="Master key">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Back up the master key separately</h2>
+    </div>
+    <div class="om-card-b" style="display:flex;flex-direction:column;gap:10px">
+      <p style="margin:0;color:var(--ink-2)">
+        <strong>The backup doesn't include the master key.</strong> Without it, nobody can read the saved Git credentials, secrets or private overlays in the backup, including you. Keep a copy of the key somewhere safe and apart from the backups, for example in a password manager.
+      </p>
+      <p style="margin:0;color:var(--ink-2)">
+        This server's key is in <span class="om-mono">{{ key_location }}</span>.
+        {% if not key_from_env %}With Docker Compose, print it with <span class="om-mono">docker compose exec web cat {{ key_location }}</span>{% endif %}
+      </p>
+      <p style="margin:0;color:var(--ink-2)">
+        Key ID: <span class="om-mono">{{ key_id }}</span>. Each backup records it, and a restore refuses a key that doesn't match.
+      </p>
+    </div>
+  </section>
+
+  <section class="om-card" aria-label="Download a backup">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Download a backup</h2>
+    </div>
+    <form method="post" action="/backup/download">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="om-card-b" style="display:flex;flex-direction:column;gap:10px">
+        <p style="margin:0;color:var(--ink-2)">
+          A <span class="om-mono">.tar.gz</span> file with the database (repositories, settings, API tokens, runs and logs; secrets stay encrypted) and a small manifest. The database is {{ db_bytes|filesize }} now; the file is usually smaller.
+        </p>
+        <p style="margin:0;color:var(--ink-2)">
+          Not included: {{ not_included|join(", ") }}.
+        </p>
+        <p class="om-hint" style="margin:0">
+          Only one backup is made at a time. From the command line: <span class="om-mono">docker compose exec -T web python -m act_ci backup --out - &gt; act-ci-backup.tar.gz</span>
+        </p>
+        <div style="display:flex;justify-content:flex-end">
+          <button type="submit" class="om-btn om-btn-p" {% if busy %}disabled{% endif %}>{% if busy %}A backup is being made…{% else %}Download backup{% endif %}</button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <section class="om-card" aria-label="Restore">
+    <div class="om-card-h">
+      <h2 class="om-card-t">Restore</h2>
+    </div>
+    <div class="om-card-b" style="display:flex;flex-direction:column;gap:10px">
+      <p style="margin:0;color:var(--ink-2)">
+        Stop Act-CI, make sure the master key the backup was made with is in place, then run <span class="om-mono">python -m act_ci restore FILE</span> with the same data folder (<span class="om-mono">{{ data_dir }}</span>). It checks the file and the key before changing anything, and keeps the old database next to the new one. Then start Act-CI again. The steps for Docker Compose are in <span class="om-mono">docs/vps.md</span>.
+      </p>
+    </div>
+  </section>
+{% endblock %}

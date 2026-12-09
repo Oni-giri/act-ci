@@ -79,6 +79,13 @@ the slow part.
 
 ## 2. Build and publish it
 
+> **Or let Act-CI build it.** Put the Dockerfile at `.act-ci/runner.Dockerfile` in the
+> repository, and turn on **Build the runner image from the repository** when editing the
+> repository on the **Repos** page. Act-CI then builds it on the slot before each run and
+> rebuilds it only when a file in `.act-ci` changes, so you can skip steps 2 and 3. The build
+> context is the `.act-ci` folder only, and Docker's classic builder is used. See
+> [Build the runner image from the repository](../README.md#build-the-runner-image-from-the-repository).
+
 Each slot's Docker downloads the image itself the first time a run needs it, so publish it to a
 registry. A public image is simplest: Act-CI has no setting for registry logins, so private
 images aren't covered here.

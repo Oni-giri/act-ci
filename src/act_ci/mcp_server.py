@@ -18,6 +18,8 @@ from act_ci.models import (
     SetDrainRequest,
     TriggerRunRequest,
 )
+from act_ci.run_wait import DEFAULT_WAIT_SECONDS, wait_for_disconnect
+from act_ci.schedules import list_schedules
 from act_ci.service import CiService
 
 mcp_router = APIRouter(tags=["mcp"])
@@ -226,6 +228,93 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "wait_for_run",
+        "min_roles": ("operator", "viewer"),
+        "definition": {
+            "name": "wait_for_run",
+            "description": (
+                "Wait until a CI run finishes or timeout_seconds pass, then return its status, "
+                "conclusion, duration and failed jobs and steps. Use this instead of calling "
+                "get_run_status again and again. If timed_out is true, call it again. If "
+                "wait_ended is 'too_many_waiters', 'draining' or 'shutting_down', it returned "
+                "without waiting: check again later."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {
+                        "type": "string",
+                        "description": "The run identifier (e.g. run_...).",
+                    },
+                    "timeout_seconds": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": DEFAULT_WAIT_SECONDS,
+                        "description": (
+                            f"How long to wait (default {DEFAULT_WAIT_SECONDS}). Larger values "
+                            "are lowered to the server's maximum (300 unless changed). Many MCP "
+                            "clients stop a tool call after 60-120 seconds, so stay below yours."
+                        ),
+                    },
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "name": "get_run_failures",
+        "min_roles": ("operator", "viewer"),
+        "definition": {
+            "name": "get_run_failures",
+            "description": (
+                "Get a CI run's failed tests in one small answer: job, step, test name, file "
+                "and line if known, and a short error. Read from the step logs: go test -json, "
+                "JUnit XML and Playwright JSON printed to the log, and go test, pytest, "
+                "Playwright, Jest, Vitest and cargo test output, and from test reports the "
+                "run kept as artifacts. Failed steps with no "
+                "recognised tests get the last lines of their log instead. Use this before "
+                "get_run_log. Viewers can read non-private runs only."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {
+                        "type": "string",
+                        "description": "The run identifier (e.g. run_...).",
+                    }
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "name": "list_run_artifacts",
+        "min_roles": ("operator", "viewer"),
+        "definition": {
+            "name": "list_run_artifacts",
+            "description": (
+                "List the files a CI run uploaded with actions/upload-artifact and Act-CI kept, "
+                "with sizes, whether a size limit cut them, when they expire, and a download_url "
+                "for each. The files aren't returned here: download a file with an HTTP GET of "
+                "its download_url on this server, sending the same bearer token. Viewers can "
+                "list artifacts of non-private runs only."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {
+                        "type": "string",
+                        "description": "The run identifier (e.g. run_...).",
+                    }
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
         "name": "trigger_run",
         "min_roles": ("operator",),
         "definition": {
@@ -341,6 +430,30 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "rerun_failed_jobs",
+        "min_roles": ("operator",),
+        "definition": {
+            "name": "rerun_failed_jobs",
+            "description": (
+                "Rerun only the failed jobs of a finished run, at the same commit, with the same "
+                "workflow, event and settings. Queues one partial run per failed job (jobs it "
+                "needs run too); each links back with rerun_of_run_id. Fork pull request runs "
+                "can't be rerun."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {
+                        "type": "string",
+                        "description": "The finished run whose failed jobs to rerun.",
+                    }
+                },
+                "required": ["run_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
         "name": "get_queue_status",
         "min_roles": ("operator", "viewer"),
         "definition": {
@@ -374,6 +487,28 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                     }
                 },
                 "required": ["draining"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "name": "list_schedules",
+        "min_roles": ("operator",),
+        "definition": {
+            "name": "list_schedules",
+            "description": (
+                "List scheduled runs: repository, cron expression (5 fields, UTC), ref, "
+                "workflow, whether it's on, and the next and last run. Admins add and change "
+                "schedules in the web UI."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": {
+                        "type": "string",
+                        "description": "Only this configured repository's schedules.",
+                    },
+                },
                 "additionalProperties": False,
             },
         },
@@ -459,6 +594,20 @@ def _dispatch_tool_call(
         logs = svc.get_run_logs(principal, run_id)
         return logs.model_dump()
 
+    if tool_name == "get_run_failures":
+        run_id = str(arguments.get("run_id") or "").strip()
+        if not run_id:
+            svc.record_protocol_call(principal, "runs.failures", "invalid_request:missing_run_id")
+            raise ApiError(422, "run_id is required", "invalid_request")
+        return svc.get_run_failures(principal, run_id).model_dump()
+
+    if tool_name == "list_run_artifacts":
+        run_id = str(arguments.get("run_id") or "").strip()
+        if not run_id:
+            svc.record_protocol_call(principal, "runs.artifacts", "invalid_request:missing_run_id")
+            raise ApiError(422, "run_id is required", "invalid_request")
+        return svc.list_run_artifacts(principal, run_id).model_dump()
+
     if tool_name == "trigger_run":
         try:
             req = TriggerRunRequest(**arguments)
@@ -476,6 +625,13 @@ def _dispatch_tool_call(
         run = svc.cancel_run(principal, run_id)
         return run.model_dump(exclude_none=True)
 
+    if tool_name == "rerun_failed_jobs":
+        run_id = str(arguments.get("run_id") or "").strip()
+        if not run_id:
+            svc.record_protocol_call(principal, "runs.rerun_failed", "invalid_request:missing_run_id")
+            raise ApiError(422, "run_id is required", "invalid_request")
+        return svc.rerun_failed_jobs(principal, run_id).model_dump(exclude_none=True)
+
     if tool_name == "get_queue_status":
         return svc.queue_status(principal).model_dump()
 
@@ -486,6 +642,13 @@ def _dispatch_tool_call(
             svc.record_protocol_call(principal, "queue.drain", "invalid_request:schema")
             raise ApiError(422, f"Invalid set_drain_mode arguments: {exc}", "invalid_request") from exc
         return svc.set_drain_mode(principal, drain_req.draining).model_dump()
+
+    if tool_name == "list_schedules":
+        repo_arg = arguments.get("repo")
+        return [
+            v.model_dump()
+            for v in list_schedules(svc, principal, str(repo_arg) if repo_arg else None)
+        ]
 
     svc.record_protocol_call(principal, f"mcp.tools.unknown:{tool_name}", "not_found")
     raise ApiError(404, f"Unknown MCP tool '{tool_name}'", "not_found")
@@ -592,7 +755,7 @@ def _reads_logs(msg: Any) -> bool:
     if not isinstance(msg, dict) or msg.get("method") != "tools/call":
         return False
     params = msg.get("params")
-    return isinstance(params, dict) and params.get("name") == "get_run_log"
+    return isinstance(params, dict) and params.get("name") in ("get_run_log", "get_run_failures")
 
 
 def _encoded_rpc_response(
@@ -602,14 +765,84 @@ def _encoded_rpc_response(
     return None if resp is None else encode_json(resp)
 
 
+def _waits_for_run(msg: Any) -> bool:
+    if not isinstance(msg, dict) or msg.get("method") != "tools/call":
+        return False
+    params = msg.get("params")
+    return isinstance(params, dict) and params.get("name") == "wait_for_run"
+
+
+async def _wait_for_run_rpc(
+    svc: CiService, principal: Principal, msg: dict[str, Any], request: Request | None
+) -> dict[str, Any]:
+    """wait_for_run waits on the event loop, so it can't go through _dispatch_tool_call."""
+    req_id = msg.get("id")
+    arguments = msg["params"].get("arguments")
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        svc.record_protocol_call(
+            principal, "mcp.tools.call:wait_for_run", "invalid_request:arguments"
+        )
+        return _jsonrpc_error(req_id, -32602, "Tool arguments must be an object")
+    try:
+        unknown = set(arguments) - {"run_id", "timeout_seconds"}
+        if unknown:
+            svc.record_protocol_call(principal, "runs.wait", "invalid_request:schema")
+            raise ApiError(
+                422, f"Invalid wait_for_run arguments: {sorted(unknown)}", "invalid_request"
+            )
+        run_id = str(arguments.get("run_id") or "").strip()
+        if not run_id:
+            svc.record_protocol_call(principal, "runs.wait", "invalid_request:missing_run_id")
+            raise ApiError(422, "run_id is required", "invalid_request")
+        result = await svc.wait_for_run(
+            principal,
+            run_id,
+            arguments.get("timeout_seconds"),
+            disconnected=(lambda: wait_for_disconnect(request.receive)) if request else None,
+        )
+    except ApiError as exc:
+        rpc_code = {401: -32001, 403: -32003, 404: -32004, 422: -32602}.get(
+            exc.status_code, -32000
+        )
+        return _jsonrpc_error(req_id, rpc_code, exc.detail, {"http_status": exc.status_code})
+    payload = result.model_dump()
+    return _jsonrpc_result(
+        req_id,
+        {
+            "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+            "structuredContent": payload,
+            "isError": False,
+        },
+    )
+
+
+# A batch runs its items one after another, so it's limited: at most this many items, and at
+# most one wait_for_run, so one request never waits longer than ACT_CI_RUN_WAIT_MAX_SECONDS.
+MAX_BATCH_ITEMS = 100
+MAX_WAITS_PER_BATCH = 1
+
+
 async def _handle_rpc(
-    svc: CiService, principal: Principal, log_reads: LogReadPool, msg: Any
+    svc: CiService,
+    principal: Principal,
+    log_reads: LogReadPool,
+    msg: Any,
+    request: Request | None = None,
 ) -> bytes | None:
     """Handle one message and return its encoded response.
 
     Only log reads use a worker thread. Other tools stay on the event loop, because starting
     and cancelling runs sets the scheduler's asyncio events, which aren't thread-safe.
+    wait_for_run waits on the event loop without a thread.
     """
+    if _waits_for_run(msg) and msg.get("jsonrpc") == "2.0":
+        if "id" not in msg:
+            # A notification gets no answer, so waiting would only hold the connection.
+            svc.record_protocol_call(principal, "runs.wait", "invalid_request:notification")
+            return None
+        return encode_json(await _wait_for_run_rpc(svc, principal, msg, request))
     if _reads_logs(msg):
         return await log_reads.run(_encoded_rpc_response, svc, principal, msg)
     return _encoded_rpc_response(svc, principal, msg)
@@ -657,9 +890,34 @@ async def mcp_post_endpoint(request: Request) -> Response:
                 status_code=400,
                 content=_jsonrpc_error(None, -32600, "Empty JSON-RPC batch"),
             )
+        if len(parsed_body) > MAX_BATCH_ITEMS:
+            svc.record_protocol_call(principal, "mcp.batch_too_large", "invalid_request")
+            return JSONResponse(
+                status_code=400,
+                content=_jsonrpc_error(
+                    None, -32600, f"A JSON-RPC batch can hold at most {MAX_BATCH_ITEMS} calls"
+                ),
+            )
         responses = []
+        waits = 0
         for item in parsed_body:  # one at a time, so results and side effects stay in order
-            resp = await _handle_rpc(svc, principal, log_reads, item)
+            if _waits_for_run(item):
+                waits += 1
+                if waits > MAX_WAITS_PER_BATCH:
+                    svc.record_protocol_call(principal, "runs.wait", "invalid_request:batch")
+                    if isinstance(item, dict) and "id" in item:
+                        responses.append(
+                            encode_json(
+                                _jsonrpc_error(
+                                    item.get("id"),
+                                    -32600,
+                                    "Only one wait_for_run call per batch: send the others "
+                                    "separately",
+                                )
+                            )
+                        )
+                    continue
+            resp = await _handle_rpc(svc, principal, log_reads, item, request)
             if resp is not None:
                 responses.append(resp)
         if not responses:
@@ -668,7 +926,7 @@ async def mcp_post_endpoint(request: Request) -> Response:
             content=b"[" + b",".join(responses) + b"]", media_type="application/json"
         )
 
-    resp = await _handle_rpc(svc, principal, log_reads, parsed_body)
+    resp = await _handle_rpc(svc, principal, log_reads, parsed_body, request)
     if resp is None:
         return Response(status_code=202)
     return Response(content=resp, media_type="application/json")

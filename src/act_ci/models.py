@@ -201,6 +201,14 @@ class RunResourceMetricsView(BaseModel):
     )
 
 
+class RerunLinkView(BaseModel):
+    """A run that reruns a failed job of another run (ACT-37)."""
+
+    run_id: str
+    job: str | None = None
+    status: str
+
+
 class RunPublicView(BaseModel):
     id: str
     repo: str
@@ -239,6 +247,28 @@ class RunPublicView(BaseModel):
         default=None,
         description="Set on a trigger response when an identical queued run was returned instead of a new one.",
     )
+    rerun_of_run_id: str | None = Field(
+        default=None,
+        description="Set when this partial run reruns a failed job of that run.",
+    )
+    partial_reason: str | None = Field(
+        default=None,
+        description="Why the run is partial, e.g. 'partial — reruns failed jobs of run run_…'.",
+    )
+    reruns: list[RerunLinkView] | None = Field(
+        default=None,
+        description="Single-run reads only: the runs that rerun this run's failed jobs.",
+    )
+    schedule_id: int | None = Field(
+        default=None,
+        description="The schedule that started this run (ACT-39), or null.",
+    )
+
+
+class RerunFailedJobsResponse(BaseModel):
+    rerun_of_run_id: str
+    jobs: list[str] = Field(description="The failed job IDs, one new partial run each.")
+    runs: list[RunPublicView]
 
 
 class StepLogView(BaseModel):
@@ -336,4 +366,45 @@ class QueueStatusView(BaseModel):
     queued_runs: int
     safe_to_restart: bool = Field(
         description="True while draining once no run is active, so a restart fails no run."
+    )
+
+
+class RunArtifactFileView(BaseModel):
+    """One file kept from a run's ``actions/upload-artifact`` uploads (ACT-36)."""
+
+    id: int
+    artifact: str = Field(description="The artifact's name, as the workflow gave it.")
+    path: str = Field(description="The file's path inside the artifact.")
+    size_bytes: int
+    download_url: str = Field(
+        description=(
+            "Path on this server that downloads the file. API and MCP clients send their bearer "
+            "token with it."
+        )
+    )
+
+
+class RunArtifactsView(BaseModel):
+    run_id: str
+    keeping_enabled: bool = Field(
+        description="Whether this server keeps new runs' artifacts (ACT_CI_ARTIFACTS_MAX_MB)."
+    )
+    files: list[RunArtifactFileView]
+    total_bytes: int = 0
+    truncated: bool = Field(
+        default=False,
+        description="True if a size limit or a full disk stopped some files being kept.",
+    )
+    note: str = ""
+    download_allowed: bool = Field(
+        default=True,
+        description=(
+            "Whether this token may download the files. Viewer tokens can only list them unless "
+            "the server sets ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD=1, because Act-CI can't hide "
+            "secrets inside artifact files."
+        ),
+    )
+    kept_at: str | None = None
+    expires_at: str | None = Field(
+        default=None, description="When they'll be deleted (UTC), or null if they don't expire."
     )
