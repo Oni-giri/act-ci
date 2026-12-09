@@ -366,14 +366,19 @@ class ArtifactStore:
                 stored_name = str(len(kept))
                 target = dest_dir / stored_name
 
-                def make_room(extra: int) -> None:
+                def fits_run(extra: int) -> None:
                     # extra: bytes of this file so far, plus the next piece
-                    nonlocal others
                     if result.bytes + extra > self.run_max_bytes:
                         raise _LimitReached(
                             f"Stopped at the limit of {_mb(self.run_max_bytes)} per run "
                             "(ACT_CI_ARTIFACTS_RUN_MAX_MB)."
                         )
+
+                def make_room(extra: int) -> None:
+                    # Only for a file that fits the run's limit: one that doesn't is dropped,
+                    # so it must not delete older runs' artifacts first.
+                    nonlocal others
+                    fits_run(extra)
                     while others + result.bytes + extra > self.total_max_bytes:
                         evicted = self._evict_oldest_locked(exclude=run_id)
                         if evicted is None:
@@ -385,7 +390,7 @@ class ArtifactStore:
                         others = self.total_bytes()
 
                 try:
-                    copied = _copy_upload(upload, target, make_room, result)
+                    copied = _copy_upload(upload, target, fits_run, make_room, result)
                 except _LimitReached:
                     target.unlink(missing_ok=True)
                     raise
@@ -677,10 +682,14 @@ def _walk_artifact(
 
 
 def _copy_upload(
-    upload: _Upload, target: Path, make_room: Any, result: CollectResult
+    upload: _Upload, target: Path, fits_run: Any, make_room: Any, result: CollectResult
 ) -> int | None:
     """Copy one file, counting bytes as they're written. Returns the size, or None if the
-    source couldn't be read. Raises _LimitReached or _DiskFull to stop."""
+    source couldn't be read. Raises _LimitReached or _DiskFull to stop.
+
+    ``fits_run(size)`` checks the run's limit; ``make_room(size)`` checks it too, then deletes
+    older runs' artifacts until ``size`` more fits the total. A plain file's size is known, so
+    room is made before copying it; a gzipped (v3) file's only once it's unpacked."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)  # never hang on a FIFO that slipped in
     try:
@@ -696,6 +705,12 @@ def _copy_upload(
     except OSError:
         os.close(fd)
         return None
+    if not upload.gzipped:
+        try:
+            make_room(info.st_size)
+        except BaseException:
+            src.close()
+            raise
     written = 0
     with src:
         reader: IO[bytes] = gzip.GzipFile(fileobj=src, mode="rb") if upload.gzipped else src
@@ -715,7 +730,7 @@ def _copy_upload(
                     return None
                 if not piece:
                     break
-                make_room(written + len(piece))
+                fits_run(written + len(piece))
                 try:
                     out.write(piece)
                     out.flush()
@@ -724,6 +739,7 @@ def _copy_upload(
                         raise _DiskFull() from exc
                     return None
                 written += len(piece)
+    make_room(written)
     return written
 
 

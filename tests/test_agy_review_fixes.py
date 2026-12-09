@@ -279,3 +279,109 @@ def test_printed_junit_end_search_stays_linear() -> None:
     started = time.perf_counter()
     summarize_log(text)
     assert time.perf_counter() - started < 2.0
+
+
+# ---- F-09: a file that's too large for the run doesn't delete older runs' artifacts ----
+
+
+def test_dropped_gzip_upload_doesnt_evict_older_runs(tmp_path: Path) -> None:
+    import gzip
+
+    from act_ci.artifacts import ArtifactStore
+    from act_ci.db import Database
+
+    mib = 1024 * 1024
+    db = Database(tmp_path / "act_ci.db")
+    repo = db.create_repo(
+        name="app", git_url="https://github.com/example/app.git", credential_type="none",
+        encrypted_credential="", default_image="img", timeout_seconds=600,
+        encrypted_secrets="", secret_keys_json="[]",
+    )
+    store = ArtifactStore(
+        tmp_path / "artifacts", db, total_max_bytes=4 * mib, run_max_bytes=2 * mib, keep_days=7
+    )
+
+    def finished_run() -> str:
+        run_id = _new_run(db, repo)
+        db.finish_run(run_id, status="passed", exit_code=0)
+        return run_id
+
+    older = [finished_run(), finished_run()]
+    for i, run_id in enumerate(older):
+        f = tmp_path / f"src{i}" / "1" / "report" / "trace.bin"
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"x" * (3 * mib // 2))
+        assert store.collect(run_id, tmp_path / f"src{i}").files == 1
+    # A small v3 upload that unpacks to more than the run may keep.
+    newest = finished_run()
+    bomb = tmp_path / "src3" / "1" / "bomb" / "big.txt.gz__"
+    bomb.parent.mkdir(parents=True)
+    bomb.write_bytes(gzip.compress(b"0" * (5 * mib // 2), 9))
+    result = store.collect(newest, tmp_path / "src3")
+    assert result.files == 0 and result.truncated
+    assert result.evicted_runs == []
+    assert [len(store.list_files(r)) for r in older] == [1, 1]
+    # A plain file that's too large for the run doesn't either.
+    big = tmp_path / "src4" / "1" / "big" / "big.bin"
+    big.parent.mkdir(parents=True)
+    big.write_bytes(b"y" * (5 * mib // 2))
+    result = store.collect(finished_run(), tmp_path / "src4")
+    assert result.files == 0 and result.evicted_runs == []
+    # One that fits the run still makes room, oldest run first.
+    fits = tmp_path / "src5" / "1" / "ok" / "ok.txt.gz__"
+    fits.parent.mkdir(parents=True)
+    fits.write_bytes(gzip.compress(b"z" * (3 * mib // 2), 9))
+    result = store.collect(finished_run(), tmp_path / "src5")
+    assert result.files == 1 and result.evicted_runs == [older[0]]
+    assert store.total_bytes() <= 4 * mib
+
+
+# ---- F-10: in Compose, act's artifact server only listens on loopback ----
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compose", [True, False])
+async def test_artifact_server_stays_on_loopback_without_the_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compose: bool
+) -> None:
+    import json
+
+    from act_ci import runner as runner_module
+    from tests.test_dep_cache import MAIN, _cache_worker, _fake_clone, _run
+
+    monkeypatch.delenv("ACT_CI_ARTIFACT_SERVER", raising=False)
+    record = tmp_path / "act-call.json"
+    stub = tmp_path / "stub_act.py"
+    stub.write_text(
+        "#!/usr/bin/env python3\nimport json, sys\n"
+        f"if '-C' in sys.argv:\n    open({str(record)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+    )
+    stub.chmod(0o755)
+    cache_dir = tmp_path / "actci-cache"
+    cache_dir.mkdir()
+    settings = dataclasses.replace(
+        load_settings(), data_dir=tmp_path / "data", enable_worker=False,
+        master_key_env="agy-review-master-key-minimum-32-bytes",
+        csrf_secret_env="agy-review-csrf-secret-minimum-32-bytes",
+    )
+    # No slot-0-artifacts.address: the artifacts profile isn't running.
+    worker, svc = _cache_worker(
+        settings, address=None, cache_dir=cache_dir if compose else None, cache_max_mb=0,
+        artifacts_max_mb=50, act_binary=str(stub),
+    )
+
+    async def no_firewall_change(*_args: Any, **_kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(runner_module, "apply_allowed_networks", no_firewall_change)
+    monkeypatch.setattr(worker, "_clone_and_checkout", _fake_clone(MAIN))
+    try:
+        assert (await _run(worker, svc)).status == "passed"
+    finally:
+        await worker.stop()
+    argv = json.loads(record.read_text())
+    assert "--artifact-server-path" in argv
+    if compose:
+        assert argv[argv.index("--artifact-server-addr") + 1] == "127.0.0.1"
+    else:
+        assert "--artifact-server-addr" not in argv  # act chooses, as before

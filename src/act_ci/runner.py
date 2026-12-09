@@ -2347,6 +2347,10 @@ class RunnerWorker:
                 # loopback only, and tells jobs the proxy's address instead of its own.
                 artifact_addr = "127.0.0.1"
                 runtime_url = f"{target_state.artifact_url}/"
+            elif self.settings.cache_dir is not None:
+                # Compose without the slot's proxy: jobs can't reach act's server at all, so
+                # it stays on loopback too instead of listening on web's own network.
+                artifact_addr = "127.0.0.1"
 
         cmd = self.build_act_command(
             default_image=repo_row["default_image"],
