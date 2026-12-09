@@ -295,11 +295,18 @@ def _parse_dotenv_secrets(raw_text: str) -> dict[str, str]:
 @ui_router.get("/ui-assets/{asset_path:path}")
 async def ui_static_asset(asset_path: str, request: Request) -> Response:
     _require_admin_ui(request)
+    # Real asset URLs never have empty, "." or ".." segments; refuse them before resolving.
+    if any(part in ("", ".", "..") for part in asset_path.split("/")):
+        return Response(status_code=404)
     static_root = STATIC_DIR.resolve()
+    # The React app's folder is served only by its own route (spa.py), with its own checks.
+    app_root = static_root / "app"
     candidate = (static_root / asset_path).resolve()
     if (
         candidate == static_root
         or static_root not in candidate.parents
+        or candidate == app_root
+        or app_root in candidate.parents
         or not candidate.is_file()
     ):
         return Response(status_code=404)

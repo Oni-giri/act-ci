@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 
@@ -514,3 +515,97 @@ def test_python_and_build_script_find_inline_scripts_the_same_way() -> None:
     # Same vectors as frontend/scripts/buildinfo.test.mjs.
     assert script_hash("") == "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
     assert script_hash("é") == "SplVfkAzw1Od4utlRyAXytX5VX96BiWgnxw/biumnEw="
+
+
+# ---- The general /ui-assets route never serves the app's folder (raw paths) ----
+
+
+async def _raw_asgi_get(app, path: str) -> tuple[int, dict[str, str], bytes]:
+    """Call the app with a hand-built scope, so no client normalises '.' or '..' segments."""
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("latin-1"),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+    sent: list[dict] = []
+    requested = False
+    done = anyio.Event()
+
+    async def receive() -> dict:
+        nonlocal requested
+        if not requested:
+            requested = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await done.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            done.set()
+
+    await app(scope, receive, send)
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in start["headers"]}
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return start["status"], headers, body
+
+
+@pytest.fixture
+def packaged_app_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A static folder like the image's: Omakase files plus a built app in static/app."""
+    from act_ci import ui_routes
+
+    static = tmp_path / "static"
+    (static / "omakase").mkdir(parents=True)
+    (static / "omakase" / "x.css").write_text("body{}", encoding="utf-8")
+    (static / "app.css").write_text("/* not the app folder */", encoding="utf-8")
+    write_build(static / "app")
+    monkeypatch.setattr(ui_routes, "STATIC_DIR", static)
+    return static
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/ui-assets/./app/index.html",
+        "/ui-assets/x/../app/index.html",
+        "/ui-assets/x/../app/build-manifest.json",
+        "/ui-assets/./app/assets/index-AbCd1234.js",
+        "/ui-assets/omakase/../app/index.html",
+        "/ui-assets/app/./index.html",
+        "/ui-assets/app/../app/index.html",
+        "/ui-assets//app/index.html",
+        "/ui-assets/omakase/./x.css",
+        "/ui-assets/omakase/../omakase/x.css",
+        "/ui-assets/omakase//x.css",
+        "/ui-assets/omakase/x.css/.",
+    ],
+)
+def test_ui_assets_refuses_dot_segments_and_the_app_folder(
+    spa_client: TestClient, packaged_app_dir: Path, path: str
+) -> None:
+    status, headers, body = spa_client.portal.call(_raw_asgi_get, spa_client.app, path)
+    assert status == 404, (path, status)
+    assert b'<div id="root">' not in body and b"build_id" not in body and b"console.log" not in body
+
+
+def test_ui_assets_still_serves_normal_files_next_to_the_app_folder(
+    spa_client: TestClient, packaged_app_dir: Path
+) -> None:
+    status, _, body = spa_client.portal.call(_raw_asgi_get, spa_client.app, "/ui-assets/omakase/x.css")
+    assert (status, body) == (200, b"body{}")
+    # A name that only starts with "app" isn't the app folder.
+    status, _, body = spa_client.portal.call(_raw_asgi_get, spa_client.app, "/ui-assets/app.css")
+    assert status == 200 and body.startswith(b"/* not the app")
+    # The app's own route still serves its hashed files.
+    assert spa_client.get("/ui-assets/app/assets/index-AbCd1234.js").status_code == 200
