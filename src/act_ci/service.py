@@ -2036,7 +2036,10 @@ class CiService:
         # Step names come from the workflow, so viewers can't see them for private runs (like logs).
         if not (view.private and principal.role == "viewer"):
             failed_jobs = run_wait.group_failed_steps(
-                run_wait.failed_steps(self.db, row["id"]), masker.mask
+                run_wait.failed_steps(
+                    self.db, row["id"], timed_out=row["status"] == "timed_out"
+                ),
+                masker.mask,
             )
             # Reruns of failed jobs (ACT-37), so a caller knows which runs to wait for next.
             reruns = rerun_failed.rerun_links(self, row["id"]) or None
@@ -2112,7 +2115,9 @@ class CiService:
                 # Test reports the run kept as artifacts (ACT-36), read only if a step failed.
                 reports=iter_artifact_reports(self.artifact_store(), row["id"]),
             )
-            if cache_key is not None:
+            # An incomplete summary (the work limit ran out, e.g. on a busy server) is rebuilt
+            # next time rather than kept.
+            if cache_key is not None and not view.incomplete:
                 cache.put(row["id"], cache_key, view)
         self._audit(
             principal,

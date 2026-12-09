@@ -323,14 +323,19 @@ async def wait_for_disconnect(receive: Callable[[], Awaitable[dict[str, Any]]]) 
             return
 
 
-def failed_steps(db: Database, run_id: str) -> list[dict[str, Any]]:
-    """The run's first failed steps, without their logs."""
+def failed_steps(db: Database, run_id: str, *, timed_out: bool = False) -> list[dict[str, Any]]:
+    """The run's first failed steps, without their logs.
+
+    act's own output (``__act__``) isn't a job, so it's left out. In a timed-out run, steps
+    that were still running end ``cancelled``; they count as failed, as for reruns (ACT-37).
+    """
+    statuses = "('failed', 'cancelled')" if timed_out else "('failed')"
     with db.connection(write=False) as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT job_id, job_name, step_id, step_name, exit_code
             FROM run_steps
-            WHERE run_id = ? AND status = 'failed'
+            WHERE run_id = ? AND status IN {statuses} AND job_id != '__act__'
             ORDER BY seq ASC
             LIMIT ?
             """,

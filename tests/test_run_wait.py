@@ -555,3 +555,35 @@ def test_a_batch_waits_at_most_once(tmp_path: Path) -> None:
         resp = client.post("/mcp", headers=_h(tok["vw"]), json=[ping] * 101)
         assert resp.status_code == 400
         assert "at most 100" in resp.json()["error"]["message"]
+
+
+def test_failed_jobs_skip_acts_own_output_and_count_timed_out_jobs(tmp_path: Path) -> None:
+    """act's ``__act__`` output isn't a job; in a timed-out run, jobs cut off (steps ended
+    ``cancelled``) are failures, as "Rerun failed jobs" treats them."""
+    app, tok = _app(tmp_path)
+    db = app.state.db
+    failed = _queue_run(app)
+    db.upsert_step_log(
+        failed, job_id="build", job_name="Build", step_id="1", step_name="Test",
+        status="failed", exit_code=1, append_text="boom\n",
+    )
+    db.upsert_step_log(
+        failed, job_id="__act__", job_name="act", step_id="output", step_name="Main",
+        status="failed", exit_code=1, append_text="Error: Job 'build' failed\n",
+    )
+    db.finish_run(failed, status="failed", exit_code=1)
+
+    timed_out = _queue_run(app)
+    db.upsert_step_log(
+        timed_out, job_id="e2e", job_name="E2E", step_id="1", step_name="Browser tests",
+        status="cancelled", append_text="still going\n",
+    )
+    db.finish_run(timed_out, status="timed_out", error_message="Run timed out")
+
+    with TestClient(app) as client:
+        for run_id, want in ((failed, ["build"]), (timed_out, ["e2e"])):
+            r = client.get(
+                f"/api/v1/runs/{run_id}/wait", params={"timeout_seconds": 0}, headers=_h(tok["op"])
+            )
+            assert r.status_code == 200, r.text
+            assert [j["job_id"] for j in r.json()["failed_jobs"]] == want
