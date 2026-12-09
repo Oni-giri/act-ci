@@ -6,6 +6,8 @@ Starts Act-CI and the isolated Docker-in-Docker sidecar with plain Docker Compos
 2. Adds a local fixture git repo inside the web container's /data/fixtures volume and registers it via the Web UI (/repos).
 3. Triggers a run via the REST API (/api/v1/runs) using the bearer token.
 4. Polls the live UI endpoint (/runs/{id}/live) and renders the HTML detail page (/runs/{id}) to watch the log update.
+   Also polls the run page's endpoints (/admin/api/runs/{id} and its /logs, ACT-43) with their
+   cursors, and checks the text they add up to equals the full logs.
 5. Reads the final run status and structured logs over the HTTP MCP endpoint (/mcp).
 6. Verifies the Activity page (/activity) recorded every API and MCP call, and `docker ps -a` inside the DinD sidecar is empty.
 7. Checks the job firewall: the job can't reach this computer through its gateway or the cloud
@@ -251,6 +253,46 @@ def _trigger_and_wait(auth_hdr: dict[str, str], repo: str) -> tuple[str, str, st
         time.sleep(1.0)
     log = "\n".join(step["log"] for job in live["jobs"] for step in job["steps"])
     return run_id, live["run"]["status"], log
+
+
+def _poll_admin_api(
+    run_id: str, shown: dict[tuple[str, str], tuple[str, str | None]]
+) -> dict:
+    """Poll like the run page (ACT-43): run details, then new log text for every step.
+
+    ``shown`` keeps each step's text and cursor. The cursor goes back unchanged; ``reset``
+    replaces the text, anything else is appended.
+    """
+    code, body, headers = _http("GET", f"/admin/api/runs/{run_id}")
+    assert code == 200, f"Run details failed: {code} {body}"
+    assert {k.lower(): v for k, v in headers.items()}.get("cache-control") == "no-store"
+    details = json.loads(body)
+    pending = [(job["job_id"], step["step_id"]) for job in details["jobs"] for step in job["steps"]]
+    for _ in range(100):
+        if not pending:
+            break
+        batch, pending = pending[:20], pending[20:]
+        query = [
+            {"job_id": job, "step_id": step, "cursor": shown.get((job, step), ("", None))[1]}
+            for job, step in batch
+        ]
+        code, body, _ = _http(
+            "GET",
+            f"/admin/api/runs/{run_id}/logs?steps=" + urllib.parse.quote(json.dumps(query)),
+        )
+        assert code == 200, f"Log update failed: {code} {body}"
+        again = []
+        for update in json.loads(body)["steps"]:
+            key = (update["job_id"], update["step_id"])
+            if update["deferred"] or not update["complete"]:
+                again.append(key)
+            if update["deferred"] or not update["found"]:
+                continue
+            before = "" if update["reset"] else shown.get(key, ("", None))[0]
+            shown[key] = (before + update["text"], update["cursor"])
+        pending = again + pending
+    assert not pending, "Log updates never completed"
+    return details
 
 
 def _run_and_wait(auth_hdr: dict[str, str]) -> tuple[str, str]:
@@ -573,12 +615,15 @@ def main() -> None:
         run_id = json.loads(trig_body)["id"]
         print("==> Triggered run via REST API:", run_id)
 
-        # 4. Watch live log updates through the UI's live endpoint & HTML page
+        # 4. Watch live log updates through the UI's live endpoint & HTML page, and through
+        # the run page's incremental endpoints (ACT-43).
         final_ui_status = None
+        shown: dict[tuple[str, str], tuple[str, str | None]] = {}
         for _ in range(120):
             code, live_body, _ = _http("GET", f"/runs/{run_id}/live")
             assert code == 200
             live_data = json.loads(live_body)
+            _poll_admin_api(run_id, shown)
             st = live_data["run"]["status"]
             if st in ("passed", "failed", "cancelled", "timed_out"):
                 final_ui_status = st
@@ -595,6 +640,18 @@ def main() -> None:
                     print(f"--- {job['job_name']} / {step['step_name']}\n{step['log']}")
         assert "ADMIN_PROBE_BLOCKED" in job_log, "The job's admin page check didn't pass"
         assert final_ui_status == "passed", f"Expected passed, got {final_ui_status}"
+
+        # After the run ends, one more update (late output), then the pieces add up to the logs.
+        _poll_admin_api(run_id, shown)
+        code, final_body, _ = _http("GET", f"/runs/{run_id}/live")
+        assert code == 200
+        for job in json.loads(final_body)["jobs"]:
+            for step in job["steps"]:
+                got = shown.get((job["job_id"], step["step_id"]), ("", None))[0]
+                assert got == step["log"], f"Live updates differ for {job['job_id']}/{step['step_id']}"
+        code, report_body, _ = _http("GET", f"/admin/api/runs/{run_id}/report")
+        assert code == 200 and "artifacts" in json.loads(report_body), report_body
+        print(f"==> Verified incremental log updates for {len(shown)} steps")
 
         # The firewall blocks private addresses by default, but not the internet.
         probes = _probe_results(job_log)
