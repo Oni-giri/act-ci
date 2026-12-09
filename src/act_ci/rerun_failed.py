@@ -33,8 +33,9 @@ if TYPE_CHECKING:
     from act_ci.service import CiService
 
 ACTION = "runs.rerun_failed"
-# Steps Act-CI adds itself, and act output that isn't part of a job.
-NOT_JOBS = frozenset({"__system__", "__workflow__"})
+# Steps Act-CI adds itself, and act output that isn't part of a job: ``__act__`` holds act's
+# plain-text output, such as "Error: Job 'test' failed", and ends failed with the run.
+NOT_JOBS = frozenset({"__system__", "__workflow__", "__act__"})
 MAX_RERUN_JOBS = 20
 FULL_SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -62,15 +63,26 @@ def rerunnable_jobs(svc: CiService, row: dict[str, Any]) -> list[str]:
     if row["status"] in ("queued", "running"):
         return []
     try:
-        return _failed_jobs(svc, row["id"])
+        return _failed_jobs(svc, row["id"], timed_out=row["status"] == "timed_out")
     except ValidationApiError:
         return []
 
 
-def _failed_jobs(svc: CiService, run_id: str) -> list[str]:
+def is_pseudo_job(job_id: str) -> bool:
+    """Job IDs that aren't workflow jobs: Act-CI's own steps and act's output."""
+    return job_id in NOT_JOBS
+
+
+def _failed_jobs(svc: CiService, run_id: str, *, timed_out: bool = False) -> list[str]:
+    """Failed job IDs. In a timed-out run, the jobs that were still running when it timed out
+    (their steps end ``cancelled``) count as failed too: those are the ones worth rerunning."""
     from act_ci.service import validate_job_id
 
-    jobs = [j for j in svc.db.failed_job_ids(run_id) if j not in NOT_JOBS]
+    jobs = [
+        j
+        for j in svc.db.failed_job_ids(run_id, include_cancelled=timed_out)
+        if not is_pseudo_job(j)
+    ]
     for job in jobs:
         try:
             validate_job_id(job)
@@ -126,13 +138,14 @@ def rerun_failed_jobs(
         )
     masker = svc.build_masker_for_repo(repo_row)
     try:
-        jobs = _failed_jobs(svc, run_id)
+        jobs = _failed_jobs(svc, run_id, timed_out=row["status"] == "timed_out")
     except ValidationApiError as exc:
         raise refuse("invalid_request:job_id", masker.mask(exc.detail)) from None
     if not jobs:
         raise refuse(
             "invalid_request:no_failed_jobs",
-            f"Nothing to rerun: no job failed in run {run_id}",
+            f"Nothing to rerun: no job failed in run {run_id}. If it failed before or outside "
+            "its jobs (for example act or Act-CI reported an error), use Re-run commit instead.",
         )
     if len(jobs) > MAX_RERUN_JOBS:
         raise refuse(

@@ -943,7 +943,8 @@
 
       if (r.status !== "queued" && r.status !== "running") {
         const jobFailed = jobs.some(function (j) {
-          return j.status === "failed" && j.job_id !== "__system__" && j.job_id !== "__workflow__";
+          return (j.status === "failed" || (r.status === "timed_out" && j.status === "cancelled")) &&
+            j.job_id !== "__system__" && j.job_id !== "__workflow__" && j.job_id !== "__act__";
         });
         if (jobFailed) {
           // Show the "Rerun failed jobs" button.

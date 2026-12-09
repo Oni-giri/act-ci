@@ -577,3 +577,66 @@ def test_run_page_button_links_and_errors(tmp_path: Path) -> None:
     assert "/rerun-failed" not in client.get(f"/runs/{queued}").text
     # Without the CSRF token nothing happens.
     assert client.post(f"/runs/{one}/rerun-failed", follow_redirects=False).status_code == 403
+
+
+# ---- Review 4: act's own output and timed-out jobs ----
+
+
+def test_act_pseudo_job_is_never_rerun(tmp_path: Path) -> None:
+    """C1: act's plain-text output ("Error: Job 'test' failed") is stored under ``__act__`` and
+    ends failed with the run; it isn't a job act can run."""
+    app = _app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    run = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main"))
+    db.set_run_commit_sha(run.id, MAIN)
+    _step(db, run.id, "test", "failed")
+    db.upsert_step_log(
+        run.id, job_id="__act__", job_name="Runner", step_id="output", step_name="act output",
+        stage="Main", status=None, exit_code=None, append_text="Error: Job 'test' failed\n",
+    )
+    db.finish_run(run.id, status="failed", exit_code=1)
+
+    from act_ci import rerun_failed
+
+    assert rerun_failed.rerunnable_jobs(svc, db.get_run(run.id)) == ["test"]
+    result = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, run.id)
+    assert [r.job for r in result.runs] == ["test"]
+    assert result.jobs == ["test"]
+
+
+def test_only_act_output_failed_says_nothing_to_rerun(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    run = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main"))
+    db.set_run_commit_sha(run.id, MAIN)
+    db.upsert_step_log(
+        run.id, job_id="__act__", job_name="Runner", step_id="output", step_name="act output",
+        stage="Main", status=None, exit_code=None, append_text="Error: workflow is not valid\n",
+    )
+    db.finish_run(run.id, status="failed", exit_code=1)
+    with pytest.raises(ValidationApiError, match="no job failed.*Re-run commit"):
+        svc.rerun_failed_jobs(ADMIN_PRINCIPAL, run.id)
+
+
+def test_jobs_cut_off_by_a_timeout_are_rerun(tmp_path: Path) -> None:
+    """C4: a job still running when the run timed out ends ``cancelled``; it's the job most
+    worth rerunning, so it counts as failed. A cancelled run's jobs don't."""
+    from act_ci import rerun_failed
+
+    app = _app(tmp_path)
+    svc, db = app.state.service, app.state.db
+    for status, expected in (("timed_out", ["e2e"]), ("cancelled", [])):
+        run = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", ref="main"))
+        db.set_run_commit_sha(run.id, MAIN)
+        _step(db, run.id, "build", "passed")
+        _step(db, run.id, "e2e", "running")  # hung until the repository's timeout
+        db.upsert_step_log(
+            run.id, job_id="__act__", job_name="Runner", step_id="output",
+            step_name="act output", stage="Main", status=None, exit_code=None,
+            append_text="still going\n",
+        )
+        db.finish_run(run.id, status=status, exit_code=None, error_message="stopped")
+        assert rerun_failed.rerunnable_jobs(svc, db.get_run(run.id)) == expected
+        if expected:
+            result = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, run.id)
+            assert [r.job for r in result.runs] == expected

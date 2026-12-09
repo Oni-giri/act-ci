@@ -1661,13 +1661,18 @@ class Database:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return dict(row) if row else None
 
-    def failed_job_ids(self, run_id: str) -> list[str]:
-        """Job IDs with a failed step, in the order they first appear in the logs (ACT-37)."""
+    def failed_job_ids(self, run_id: str, *, include_cancelled: bool = False) -> list[str]:
+        """Job IDs with a failed step, in the order they first appear in the logs (ACT-37).
+
+        ``include_cancelled`` also counts steps that ended ``cancelled``: in a timed-out run,
+        those are the steps that were still running when it timed out.
+        """
+        statuses = "('failed', 'cancelled')" if include_cancelled else "('failed')"
         with self.connection(write=False) as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT job_id, MIN(seq) AS first_seq FROM run_steps
-                WHERE run_id = ? AND status = 'failed'
+                WHERE run_id = ? AND status IN {statuses}
                 GROUP BY job_id ORDER BY first_seq ASC
                 """,
                 (run_id,),
