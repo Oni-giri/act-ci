@@ -201,6 +201,14 @@ class RunResourceMetricsView(BaseModel):
     )
 
 
+class RerunLinkView(BaseModel):
+    """A run that reruns a failed job of another run (ACT-37)."""
+
+    run_id: str
+    job: str | None = None
+    status: str
+
+
 class RunPublicView(BaseModel):
     id: str
     repo: str
@@ -239,6 +247,24 @@ class RunPublicView(BaseModel):
         default=None,
         description="Set on a trigger response when an identical queued run was returned instead of a new one.",
     )
+    rerun_of_run_id: str | None = Field(
+        default=None,
+        description="Set when this partial run reruns a failed job of that run.",
+    )
+    partial_reason: str | None = Field(
+        default=None,
+        description="Why the run is partial, e.g. 'partial — reruns failed jobs of run run_…'.",
+    )
+    reruns: list[RerunLinkView] | None = Field(
+        default=None,
+        description="Single-run reads only: the runs that rerun this run's failed jobs.",
+    )
+
+
+class RerunFailedJobsResponse(BaseModel):
+    rerun_of_run_id: str
+    jobs: list[str] = Field(description="The failed job IDs, one new partial run each.")
+    runs: list[RunPublicView]
 
 
 class StepLogView(BaseModel):

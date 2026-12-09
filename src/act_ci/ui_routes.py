@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from act_ci import github_store, insights
+from act_ci import github_store, insights, rerun_failed
 from act_ci.admin_access import (
     REFUSED_MESSAGE,
     AdminAccess,
@@ -768,7 +768,9 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
     has_failed_step = any(st.status == "failed" for job in logs.jobs for st in job.steps)
     failures = svc.get_run_failures(ADMIN_PRINCIPAL, run_id) if has_failed_step else None
     overlay_info = svc.get_run_private_overlay_admin_or_operator(ADMIN_PRINCIPAL, run_id)
-    pr_commit = github_store.pr_commit_for_run(svc.db, run_id)
+    pr_commit = github_store.pr_commit_for_run_or_original(svc.db, run_id)
+    fork_pr_run = bool(pr_commit and pr_commit["is_fork"])
+    row = svc.db.get_run(run_id)
     return _render_template(
         request,
         "run_detail.html",
@@ -779,7 +781,11 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
         failures_text=failures_text(failures) if failures else "",
         overlay_info=overlay_info,
         # Fork pull request code only runs through approval (ACT-3): no "Re-run commit".
-        fork_pr_run=bool(pr_commit and pr_commit["is_fork"]),
+        fork_pr_run=fork_pr_run,
+        # Failed jobs the "Rerun failed jobs" button would rerun (ACT-37).
+        rerun_jobs=[] if fork_pr_run or not row else rerun_failed.rerunnable_jobs(svc, row),
+        flash=request.query_params.get("flash"),
+        error=request.query_params.get("error"),
     )
 
 
@@ -827,6 +833,27 @@ async def ui_run_again(
     svc: CiService = request.app.state.service
     run = svc.run_again(ADMIN_PRINCIPAL, run_id)
     return RedirectResponse(url=f"/runs/{run.id}", status_code=303)
+
+
+@ui_router.post("/runs/{run_id}/rerun-failed")
+async def ui_rerun_failed_jobs(
+    run_id: str,
+    request: Request,
+    csrf_token: str = Form(default=""),
+) -> Response:
+    """Queue one partial run per failed job of a finished run, at the same commit (ACT-37)."""
+    _require_admin_ui(request)
+    _require_csrf(request, csrf_token)
+    svc: CiService = request.app.state.service
+    page = f"/runs/{quote_plus(run_id)}"
+    try:
+        result = svc.rerun_failed_jobs(ADMIN_PRINCIPAL, run_id)
+    except ValidationApiError as exc:
+        return RedirectResponse(url=f"{page}?error={quote_plus(exc.detail)}", status_code=303)
+    if len(result.runs) == 1:
+        return RedirectResponse(url=f"/runs/{quote_plus(result.runs[0].id)}", status_code=303)
+    msg = f"Queued {len(result.runs)} partial runs, one per failed job"
+    return RedirectResponse(url=f"{page}?flash={quote_plus(msg)}", status_code=303)
 
 
 # ---- Repos Page ----

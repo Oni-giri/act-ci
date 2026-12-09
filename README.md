@@ -303,6 +303,23 @@ A job ID starts with a letter or `_` and uses only letters, digits, `-` and `_` 
 
 These runs are **partial**: the API, MCP, callback and UI show `"partial": true` and the job, so a pass only means that job passed. A partial pass doesn't clear **Needs you**.
 
+### Rerun only the failed jobs
+
+When a run finished and some of its jobs failed, rerun just those jobs: the **Rerun failed jobs** button on the run page, `POST /api/v1/runs/<run_id>/rerun-failed`, or the MCP `rerun_failed_jobs` tool. Operators and admins can do this, like **Re-run commit**.
+
+```bash
+curl -sS -X POST -H "Authorization: Bearer $ACT_CI_TOKEN" \
+  "$ACT_CI_URL/api/v1/runs/run_0123456789abcdef/rerun-failed"
+```
+
+- **One partial run per failed job.** `act` runs one job per `-j`, so each failed job gets its own [run of one job](#run-only-one-job), queued like any other run. The response lists the failed `jobs` and the new `runs`.
+- **Jobs it `needs` run again too,** even ones that passed, so their outputs exist. Jobs that were skipped because a job they need failed aren't rerun: use **Re-run commit** for a full result.
+- **Same commit and inputs.** Each new run uses the original's exact commit SHA (never the branch's newer commits), workflow, event, private flag, overlay files, replacement workflow and group. A rerun of a pull request run gets the same pull request event, and the same trust: Act-CI treats it like the run it reruns.
+- **Same checks as a new run.** Secrets marked default branch only, Docker inside jobs, RAM and CPU limits, drain mode and the fair queue all apply as they do now, not as they did for the original run. A recent passing result is never reused.
+- **Fork pull request runs can't be rerun**: each run needs an admin to approve its commit on the GitHub page.
+- **Links both ways.** Each new run is partial, with `"rerun_of_run_id"` and `"partial_reason": "partial — reruns failed jobs of run run_…"`. Reading the original run (`GET /api/v1/runs/<id>`, MCP `get_run_status`, the run page) lists its `reruns`.
+- **Errors:** a run that is still queued or running, a run where no job failed (for example it failed before `act` started), more than 20 failed jobs, or failed jobs of this run that are still being rerun are refused with a message saying why.
+
 ### Reuse a recent passing result (opt-in)
 
 This is **off by default**. To turn it on for a repository, edit it on the **Repos** page and set **Reuse a recent passing result** to a number of hours (1 to 168; 0 turns it off).
@@ -516,6 +533,7 @@ Act-CI exposes a Streamable HTTP MCP server at `/mcp` using the same bearer toke
 - `get_run_failures` *(viewer: non-private runs only; operator: all runs)*: a failed run's failing tests in one small answer; see [Failed tests summary](#failed-tests-summary)
 - `trigger_run` *(operator)*
 - `cancel_run` *(operator)*
+- `rerun_failed_jobs` *(operator)*
 - `get_queue_status` *(viewer, operator)*
 - `set_drain_mode` *(operator)*
 

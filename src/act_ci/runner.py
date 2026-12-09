@@ -1064,8 +1064,9 @@ class RunnerWorker:
         ]
         masker = SecretMasker(mask_values)
         # Pull request runs started by the GitHub integration. Fork PR code is untrusted: it
-        # gets no secrets, no saved clone credential and no Docker access.
-        pr_commit = github_store.pr_commit_for_run(self.db, run_id)
+        # gets no secrets, no saved clone credential and no Docker access. A rerun of failed
+        # jobs (ACT-37) is treated exactly like the run it reruns.
+        pr_commit = github_store.pr_commit_for_run_or_original(self.db, run_id)
         untrusted = bool(pr_commit and pr_commit["is_fork"])
         if untrusted:
             credential, credential_type, secrets_dict = "", "none", {}
