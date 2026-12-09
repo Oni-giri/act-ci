@@ -307,6 +307,31 @@ CREATE TABLE IF NOT EXISTS github_webhook_deliveries (
     delivery_id TEXT PRIMARY KEY,
     received_at TEXT NOT NULL
 );
+
+-- Files kept from a run's actions/upload-artifact uploads (ACT-36). The files are in
+-- <data dir>/artifacts/<run id>/<stored_name>; see artifacts.py.
+CREATE TABLE IF NOT EXISTS run_artifacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    artifact_name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    stored_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (run_id, artifact_name, path)
+);
+
+-- One row per run whose artifacts were kept: totals, and whether a limit cut them.
+CREATE TABLE IF NOT EXISTS run_artifact_sets (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    total_bytes INTEGER NOT NULL,
+    file_count INTEGER NOT NULL,
+    truncated INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0, 1)),
+    note TEXT NOT NULL DEFAULT '',
+    kept_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_artifact_sets_kept ON run_artifact_sets(kept_at);
 """
 
 
@@ -848,6 +873,31 @@ class Database:
                         self._move_step_logs_to_chunks(conn)
                         conn.execute(
                             "INSERT INTO schema_migrations (version, applied_at) VALUES (15, ?)",
+                            (now,),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        conn.execute("ROLLBACK;")
+                        raise
+
+                # Migration 17: kept run artifacts (ACT-36). SCHEMA_SQL creates the tables.
+                cur17 = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = 17"
+                ).fetchone()
+                if not cur17:
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        tables = {
+                            r["name"]
+                            for r in conn.execute(
+                                "SELECT name FROM sqlite_master WHERE type='table'"
+                            ).fetchall()
+                        }
+                        missing = {"run_artifacts", "run_artifact_sets"} - tables
+                        if missing:
+                            raise RuntimeError(f"Migration 17: tables missing: {sorted(missing)}")
+                        conn.execute(
+                            "INSERT INTO schema_migrations (version, applied_at) VALUES (17, ?)",
                             (now,),
                         )
                         conn.execute("COMMIT;")

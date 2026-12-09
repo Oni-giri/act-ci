@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 import httpx
 
 from act_ci import __version__ as ACT_CI_VERSION
+from act_ci.artifacts import ArtifactStore, artifact_server_enabled
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
 from act_ci import github_store
 from act_ci.git_refs import is_branch_head
@@ -90,6 +91,8 @@ logger = logging.getLogger("act_ci.runner")
 
 # How often expired dependency cache entries are deleted.
 CACHE_CLEAN_SECONDS = 3600
+# How often expired kept artifacts are deleted (ACT-36).
+ARTIFACT_CLEAN_SECONDS = 3600
 
 # Docker's output can include warnings. Container IDs and volume names never contain spaces.
 _CONTAINER_ID_RE = re.compile(r"[0-9a-f]{12,64}")
@@ -285,6 +288,8 @@ class RunnerWorker:
         self._cache_servers: dict[str, CacheServer] = {}
         self._cache_servers_lock = threading.Lock()
         self._cache_clean_task: asyncio.Task[None] | None = None
+        self.artifacts = ArtifactStore.from_settings(settings, db)
+        self._artifact_clean_task: asyncio.Task[None] | None = None
         self._wake_event = asyncio.Event()
         self._stop_event = asyncio.Event()
         self._worker_task: asyncio.Task[None] | None = None
@@ -494,6 +499,9 @@ class RunnerWorker:
             self._cache_clean_task = asyncio.create_task(
                 self._cache_clean_loop(), name="act-ci-cache-cleaner"
             )
+        self._artifact_clean_task = asyncio.create_task(
+            self._artifact_clean_loop(), name="act-ci-artifact-cleaner"
+        )
 
     async def stop(self) -> None:
         self._stop_event.set()
@@ -501,7 +509,12 @@ class RunnerWorker:
             st.cancel_event.set()
         self._wake_event.set()
 
-        for task in (self._worker_task, self._prune_task, self._cache_clean_task):
+        for task in (
+            self._worker_task,
+            self._prune_task,
+            self._cache_clean_task,
+            self._artifact_clean_task,
+        ):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -531,6 +544,7 @@ class RunnerWorker:
         self._worker_task = None
         self._prune_task = None
         self._cache_clean_task = None
+        self._artifact_clean_task = None
         await asyncio.to_thread(self._close_cache_servers)
         self._callback_tasks.clear()
         self._inflight_callback_runs.clear()
@@ -820,6 +834,52 @@ class RunnerWorker:
                 await asyncio.to_thread(self.dep_cache.clean, self._repo_cache_keys())
             except (OSError, sqlite3.Error) as exc:
                 logger.warning("Could not clean the dependency cache: %s", exc)
+
+    async def _artifact_clean_loop(self) -> None:
+        """Delete expired kept artifacts, now and then every hour (ACT-36)."""
+        while not self._stop_event.is_set():
+            try:
+                stats = await asyncio.to_thread(self.artifacts.clean)
+                if any(stats.values()):
+                    logger.info("Deleted kept artifacts: %s", stats)
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("Could not clean kept artifacts: %s", exc)
+            try:
+                await asyncio.sleep(ARTIFACT_CLEAN_SECONDS)
+            except asyncio.CancelledError:
+                break
+
+    async def _keep_run_artifacts(self, run_id: str, run_tmp_dir: Path) -> None:
+        """Copy the run's uploaded artifacts out of its temporary folder (ACT-36). Problems
+        are logged and noted on the run, and never change its result."""
+        source = run_tmp_dir / "artifacts"
+        if not self.artifacts.enabled or not source.is_dir():
+            return
+        try:
+            result = await asyncio.to_thread(self.artifacts.collect, run_id, source)
+            text = result.summary()
+        except asyncio.CancelledError:
+            # Act-CI is stopping. Don't skip the cleanup that follows this in the run's
+            # ``finally``: carry on, and let the copy end on its own.
+            task = asyncio.current_task()
+            if task is not None:
+                task.uncancel()
+            logger.warning("Stopped waiting for the artifacts of %s to be kept", run_id)
+            return
+        except Exception as exc:  # noqa: BLE001 - the run must still finish
+            logger.warning("Could not keep the artifacts of %s: %s", run_id, exc)
+            text = f"Couldn't keep this run's artifacts: {exc}\n"
+        if not text:
+            return
+        with contextlib.suppress(Exception):
+            self._append_system_step(
+                run_id,
+                step_id="artifacts",
+                step_name="Keep artifacts",
+                status="passed",
+                exit_code=0,
+                text=text,
+            )
 
     async def prune_old_images(self, slot: Slot | None = None) -> tuple[int, str]:
         """Delete old unused images and build cache on one slot's Docker daemon.
@@ -1456,6 +1516,8 @@ class RunnerWorker:
             )
         finally:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
+            # act has stopped by now, so its uploads are complete: keep them first (ACT-36).
+            await self._keep_run_artifacts(run_id, run_tmp_dir)
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
             cache, slot_state.cache = slot_state.cache, None
@@ -2086,11 +2148,7 @@ class RunnerWorker:
             os.close(fd)
 
         allow_dind = bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind"))
-        enable_art = os.environ.get("ACT_CI_ARTIFACT_SERVER", "0").lower() in (
-            "1",
-            "true",
-            "yes",
-        )
+        enable_art = artifact_server_enabled(self.settings)
         artifact_dir: Path | None = None
         artifact_addr: str | None = None
         if enable_art:
@@ -2620,8 +2678,7 @@ class RunnerWorker:
             budgets_enabled=self.settings.budgets_enabled,
             allow_dind=bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind")),
             concurrent_jobs=max(1, self.settings.concurrent_jobs),
-            artifact_server=os.environ.get("ACT_CI_ARTIFACT_SERVER", "0").lower()
-            in ("1", "true", "yes"),
+            artifact_server=artifact_server_enabled(self.settings),
             timeout_seconds=max(1, int(repo_row.get("timeout_seconds") or 1800)),
             is_private=bool(run_row.get("is_private")),
             job_firewall=job_firewall,

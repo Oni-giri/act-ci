@@ -22,6 +22,7 @@ from act_ci.admin_access import (
     parse_ip,
     peer_address,
 )
+from act_ci.artifacts import download_response
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci.db import VALID_RUN_STATUSES
 from act_ci.log_reads import encode_pieces, json_response, text_pieces
@@ -766,16 +767,29 @@ def _run_detail_response(request: Request, run_id: str) -> HTMLResponse:
     logs = svc.get_run_logs(ADMIN_PRINCIPAL, run_id)
     overlay_info = svc.get_run_private_overlay_admin_or_operator(ADMIN_PRINCIPAL, run_id)
     pr_commit = github_store.pr_commit_for_run(svc.db, run_id)
+    artifacts = svc.list_run_artifacts(ADMIN_PRINCIPAL, run_id)
     return _render_template(
         request,
         "run_detail.html",
         "runs",
         run=run,
         logs=logs,
+        artifacts=artifacts,
         overlay_info=overlay_info,
         # Fork pull request code only runs through approval (ACT-3): no "Re-run commit".
         fork_pr_run=bool(pr_commit and pr_commit["is_fork"]),
     )
+
+
+@ui_router.get("/runs/{run_id}/artifacts/{file_id}")
+async def ui_download_run_artifact(run_id: str, file_id: int, request: Request) -> Response:
+    """Download one kept artifact file (ACT-36), always as an attachment."""
+    _require_admin_ui(request)
+    svc: CiService = request.app.state.service
+    kept, handle = await run_in_threadpool(
+        svc.open_run_artifact, ADMIN_PRINCIPAL, run_id, file_id
+    )
+    return download_response(kept, handle)
 
 
 @ui_router.get("/runs/{run_id}/live")
