@@ -165,7 +165,8 @@ def test_jinja_page_definitions_match_the_seeded_app(seeded) -> None:
         href = re.search(r'href="([^"]+)"', p.link).group(1)
         assert f'href="{href}"' in html[p.via], (p.name, p.via)
     live = next(p for p in pages if p.name == "run-live")
-    assert live.poll and any(re.search(rx, f"{live.url}/live") for rx in live.poll)
+    run = result.ids["live_run"]
+    assert live.poll and any(re.search(rx, f"/admin/api/runs/{run}") for rx in live.poll)
     assert len(html["run-live"]) > LIVE_STEP_START_CHARS
 
 
@@ -266,9 +267,20 @@ def test_timing_middleware_keeps_only_matching_paths_and_a_bounded_number(tmp_pa
 
 
 def test_poll_patterns_are_read_from_the_page_files() -> None:
-    assert poll_patterns(PAGES_DIR / "jinja.json") == ["^/runs/[^/]+/live$"]
-    react = poll_patterns(PAGES_DIR / "react.json")
-    assert react and all(re.compile(rx) for rx in react)
+    jinja = poll_patterns(PAGES_DIR / "jinja.json")
+    assert jinja == ["^/admin/api/runs/[^/]+$", "^/admin/api/runs/[^/]+/logs$"]
+    assert poll_patterns(PAGES_DIR / "react.json") == jinja
+
+
+def test_jinja_run_page_polls_the_paths_the_live_measure_counts(seeded) -> None:
+    _, result, client = seeded
+    html = client.get(f"/runs/{result.ids['live_run']}").text
+    assert '"/admin/api/runs/" + encodeURIComponent(runId)' in html
+    assert '+ "/logs?steps="' in html
+    run = result.ids["live_run"]
+    [page] = [p for p in load_pages(PAGES_DIR / "jinja.json", result.ids)[1] if p.name == "run-live"]
+    for path in (f"/admin/api/runs/{run}", f"/admin/api/runs/{run}/logs"):
+        assert any(re.search(rx, path) for rx in page.poll), path
 
 
 def test_app_factory_loads_from_a_module_or_a_file(tmp_path: Path) -> None:

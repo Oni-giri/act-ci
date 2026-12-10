@@ -33,7 +33,7 @@
         "selectors": ["details[data-step-id=\"5\"] pre[data-step-log]"],
         "text": [["h1.om-page-t", "{live_repo}"]]
       },
-      "poll": ["^/runs/[^/]+/live$"]
+      "poll": ["^/admin/api/runs/[^/]+/logs$", "^/admin/api/runs/[^/]+$"]
     },
     {
       "name": "repos",
