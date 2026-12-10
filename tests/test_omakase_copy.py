@@ -138,14 +138,17 @@ def test_pages_link_the_css_with_the_copied_version() -> None:
 
 
 def test_the_app_doesnt_bundle_its_own_copy() -> None:
-    """The app's only bundled CSS is its own app.css: no second Omakase stylesheet or fonts."""
+    """The app bundles only its own CSS (app.css, and pages' own stylesheets in their chunks): no
+    second Omakase stylesheet or fonts."""
     src = REPO_ROOT / "frontend" / "src"
     css_imports = set()
     for path in [*src.rglob("*.ts"), *src.rglob("*.tsx")]:
         css_imports |= set(re.findall(r"""^\s*import\s+["']([^"']+\.css)["']""", path.read_text(encoding="utf-8"), re.M))
-    assert css_imports == {"./app.css"}
+    assert "./app.css" in css_imports
+    assert not [i for i in css_imports if "omakase" in i.lower() or not i.startswith(".")], css_imports
     for path in src.rglob("*.css"):
-        assert "@font-face" not in path.read_text(encoding="utf-8"), path
+        text = path.read_text(encoding="utf-8")
+        assert "@font-face" not in text and "@import" not in text, path
     assert "static/omakase" not in (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
 
 
