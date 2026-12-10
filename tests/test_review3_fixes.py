@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from act_ci import github_store as store
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.models import Principal, TriggerRunRequest, ValidationApiError
 from tests.conftest import init_local_git_fixture
 from tests.github_fakes import FakeGitHub, add_github_repo, make_app, pull, sha
@@ -23,8 +24,10 @@ OPERATOR = Principal(role="operator", token_id=1, token_name="ops", source="toke
 WF = ".github/workflows/ci.yml"
 
 
-def _csrf(html: str) -> str:
-    return re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+def _admin(client: TestClient) -> dict[str, str]:
+    """Headers of a change sent by the admin app: same site, with the session's CSRF token."""
+    token = client.get("/admin/api/session").json()["csrf_token"]
+    return {"Origin": str(client.base_url), "Sec-Fetch-Site": "same-origin", CSRF_HEADER: token}
 
 
 async def _wait_finished(app, run_id: str) -> dict:
@@ -61,26 +64,25 @@ async def _approved_fork_run(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_fork_run_page_has_no_rerun_commit_form(tmp_path: Path) -> None:
+async def test_fork_run_has_no_rerun_commit(tmp_path: Path) -> None:
     app, head, run = await _approved_fork_run(tmp_path)
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000)) as client:
-        page = client.get(f"/runs/{run['id']}")
-        assert page.status_code == 200
-        assert 'action="/runs/trigger"' not in page.text
-        assert "Re-run commit" not in page.text
-        # Posting the old form's fields by hand is refused too.
+        # Run details hides Re-run commit for it.
+        actions = client.get(f"/admin/api/runs/{run['id']}/actions")
+        assert actions.status_code == 200
+        assert actions.json()["can_rerun_commit"] is False
+        # Sending Re-run commit's request by hand is refused too.
         resp = client.post(
-            "/runs/trigger",
-            data={"csrf_token": _csrf(page.text), "repo": "app", "ref": head,
-                  "event": "pull_request", "group": "pr-9"},
-            follow_redirects=False,
+            "/admin/api/runs",
+            json={"repo": "app", "ref": head, "event": "pull_request", "group": "pr-9"},
+            headers=_admin(client),
         )
-        assert resp.status_code != 303
+        assert 400 <= resp.status_code < 500, resp.text
     assert len(app.state.db.list_runs(repo_name="app", limit=50)) == 1
 
 
 @pytest.mark.asyncio
-async def test_same_repo_pr_run_keeps_rerun_commit_form(tmp_path: Path) -> None:
+async def test_same_repo_pr_run_keeps_rerun_commit(tmp_path: Path) -> None:
     fake = FakeGitHub()
     app = make_app(tmp_path, fake)
     add_github_repo(app)
@@ -89,7 +91,8 @@ async def test_same_repo_pr_run_keeps_rerun_commit_form(tmp_path: Path) -> None:
     await app.state.github.poll_once()
     run = app.state.db.list_runs(repo_name="app", limit=5)[0]
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000)) as client:
-        assert "Re-run commit" in client.get(f"/runs/{run['id']}").text
+        actions = client.get(f"/admin/api/runs/{run['id']}/actions").json()
+        assert actions["can_rerun_commit"] is True
 
 
 @pytest.mark.asyncio
@@ -600,14 +603,25 @@ def test_default_branch_secrets_are_marked_when_saved(tmp_path: Path) -> None:
     db.create_repo = after_each_write(db.create_repo)
     db.update_repo = after_each_write(db.update_repo)
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000)) as client:
-        csrf = _csrf(client.get("/repos").text)
         base = {
-            "csrf_token": csrf, "name": "app", "git_url": "https://github.com/example/app.git",
-            "credential_type": "none", "default_image": "img", "timeout_seconds": "600",
+            "name": "app", "git_url": "https://github.com/example/app.git",
+            "credential_type": "none", "default_image": "img", "timeout_seconds": 600,
         }
-        client.post("/repos", data={**base, "default_branch_secrets_text": "DEPLOY=x\n"})
+        resp = client.post(
+            "/admin/api/repos",
+            json={**base, "default_branch_secrets_text": "DEPLOY=deploy-value\n"},
+            headers=_admin(client),
+        )
+        assert resp.status_code == 200, resp.text
+        assert "deploy-value" not in resp.text
         repo = db.get_repo_by_name("app")
-        client.post(f"/repos/{repo['id']}/edit", data={**base, "default_branch_secrets_text": "PUBLISH=y\n"})
+        resp = client.put(
+            f"/admin/api/repos/{repo['id']}",
+            json={"default_branch_secrets_text": "PUBLISH=publish-value\n"},
+            headers=_admin(client),
+        )
+        assert resp.status_code == 200, resp.text
+        assert "publish-value" not in resp.text
     assert seen == [
         ('["DEPLOY"]', '["DEPLOY"]'),
         ('["DEPLOY", "PUBLISH"]', '["DEPLOY", "PUBLISH"]'),

@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.app import create_app
 from act_ci.config import Settings, load_settings
 from act_ci.models import Principal, TriggerRunRequest, ValidationApiError
@@ -216,10 +217,13 @@ def _settings(tmp_path: Path, **overrides: Any) -> Settings:
     return dataclasses.replace(base, **overrides)
 
 
-def _csrf(html: str) -> str:
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m is not None
-    return m.group(1)
+_SAME_SITE = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+
+
+def _admin(client: TestClient) -> dict[str, str]:
+    """Headers of a change sent by the admin app: same site, with the session's CSRF token."""
+    token = client.get("/admin/api/session").json()["csrf_token"]
+    return {**_SAME_SITE, CSRF_HEADER: token}
 
 
 def test_reuse_is_off_by_default_and_set_per_repository(tmp_path: Path) -> None:
@@ -240,23 +244,28 @@ def test_reuse_is_off_by_default_and_set_per_repository(tmp_path: Path) -> None:
     assert kept["reuse_max_age_hours"] == 24
 
     with TestClient(app) as client:
-        page = client.get("/repos")
-        assert 'name="reuse_hours"' in page.text
-        assert "reuse 24h" in page.text
-        resp = client.post(
-            f"/repos/{plain['id']}/edit",
-            data={
-                "csrf_token": _csrf(page.text),
-                "name": "plain",
-                "git_url": plain["git_url"],
-                "credential_type": "global",
-                "default_image": plain["default_image"],
-                "timeout_seconds": "1800",
-                "reuse_hours": "6",
-            },
-            follow_redirects=False,
+        listed = {r["name"]: r for r in client.get("/admin/api/repos").json()["repos"]}
+        assert listed["on"]["reuse_max_age_hours"] == 24
+        assert listed["plain"]["reuse_max_age_hours"] == 0
+        # CSRF is required.
+        resp = client.put(
+            f"/admin/api/repos/{plain['id']}", json={"reuse_max_age_hours": 6}, headers=_SAME_SITE
         )
-        assert resp.status_code == 303
+        assert (resp.status_code, resp.json()["code"]) == (403, "csrf_invalid")
+        resp = client.put(
+            f"/admin/api/repos/{plain['id']}",
+            json={"reuse_max_age_hours": 6},
+            headers=_admin(client),
+        )
+        assert resp.status_code == 200 and resp.json()["reuse_max_age_hours"] == 6
+        assert svc.db.get_repo_by_id(plain["id"])["reuse_max_age_hours"] == 6
+        # Out of range is refused.
+        resp = client.put(
+            f"/admin/api/repos/{plain['id']}",
+            json={"reuse_max_age_hours": 500},
+            headers=_admin(client),
+        )
+        assert resp.status_code == 422
         assert svc.db.get_repo_by_id(plain["id"])["reuse_max_age_hours"] == 6
 
         _, token = svc.create_token(name="op", role="operator")
@@ -461,19 +470,16 @@ async def test_run_again_always_runs_and_keeps_the_run_settings(
 
         # No lifespan here: the worker already runs on this test's event loop.
         client = TestClient(env.app)
-        page = client.get(f"/runs/{reused.id}")
-        assert "Reused result: nothing ran" in page.text
-        assert f'href="/runs/{first.id}"' in page.text
-        assert f'action="/runs/{reused.id}/run-again"' in page.text
-        assert "@v4" in page.text
-        assert "Reused" in client.get("/runs").text
-        resp = client.post(
-            f"/runs/{reused.id}/run-again",
-            data={"csrf_token": _csrf(page.text)},
-            follow_redirects=False,
-        )
-        assert resp.status_code == 303
-        again_id = resp.headers["location"].rsplit("/", 1)[1]
+        shown = client.get(f"/admin/api/runs/{reused.id}").json()["run"]
+        assert shown["reused"] is True and shown["reused_from_run_id"] == first.id
+        listed = {r["id"]: r for r in client.get("/admin/api/runs").json()["runs"]}
+        assert listed[reused.id]["reused"] is True
+        resp = client.post(f"/admin/api/runs/{reused.id}/run-again", headers=_SAME_SITE)
+        assert (resp.status_code, resp.json()["code"]) == (403, "csrf_invalid")
+        resp = client.post(f"/admin/api/runs/{reused.id}/run-again", headers=_admin(client))
+        assert resp.status_code == 200
+        again_id = resp.json()["id"]
+        assert again_id != reused.id and resp.json()["reused"] is False
         again = await env.wait(again_id)
         assert again.status == "passed" and not again.reused
         assert env.act_calls() == 2

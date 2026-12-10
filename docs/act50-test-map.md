@@ -70,7 +70,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_cancel_outdated_replaces_only_same_repo_and_group` | GET /runs, GET /runs/{run_id} |  | TODO |
+| `test_cancel_outdated_replaces_only_same_repo_and_group` | GET /runs, GET /runs/{run_id} |  | admin-api: same test (group and replaced_by_run_id from GET /admin/api/runs and /admin/api/runs/{run_id}) |
 
 ## tests/test_cancel_outdated_branches.py
 
@@ -101,7 +101,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_drain_from_admin_ui_and_mcp` | GET /runs, POST /queue/drain |  | TODO |
+| `test_drain_from_admin_ui_and_mcp` | GET /runs, POST /queue/drain |  | admin-api: test_drain_from_admin_api_and_mcp (PUT /admin/api/queue/drain, GET /admin/api/queue; CSRF and bearer refusal kept) |
 
 ## tests/test_failed_tests.py
 
@@ -209,9 +209,9 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_clear_old_logs_keeps_runs_and_recent_or_active_logs` | GET /runs, POST /runs/clear-logs |  | TODO |
-| `test_clear_old_logs_rejects_out_of_range_days` | GET /repos, POST /runs/clear-logs |  | TODO |
-| `test_runs_page_reads_no_log_text_and_stays_off_the_event_loop` | GET /, GET /runs |  | TODO |
+| `test_clear_old_logs_keeps_runs_and_recent_or_active_logs` | GET /runs, POST /runs/clear-logs |  | admin-api: same test (GET /admin/api/log-retention, POST /admin/api/log-retention/clear; CSRF kept) |
+| `test_clear_old_logs_rejects_out_of_range_days` | GET /repos, POST /runs/clear-logs |  | admin-api: same test (422, value never echoed) |
+| `test_runs_page_reads_no_log_text_and_stays_off_the_event_loop` | GET /, GET /runs |  | admin-api: test_runs_data_reads_no_log_text_and_stays_off_the_event_loop (GET /admin/api/runs with filters, /runs/{run_id}, /shell, /log-retention) |
 
 ## tests/test_omakase_copy.py
 
@@ -224,8 +224,8 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_fork_pull_request_runs_cant_be_rerun` | GET /runs/{run_id} |  | TODO |
-| `test_run_page_button_links_and_errors` | GET /runs/{run_id}, POST /runs/{run_id}/rerun-failed |  | TODO |
+| `test_fork_pull_request_runs_cant_be_rerun` | GET /runs/{run_id} |  | admin-api: same test (GET /admin/api/runs/{run_id}/actions, POST .../rerun-failed refused) |
+| `test_run_page_button_links_and_errors` | GET /runs/{run_id}, POST /runs/{run_id}/rerun-failed |  | admin-api: test_admin_rerun_failed_actions_links_and_errors (POST /admin/api/runs/{run_id}/rerun-failed, /actions, rerun links in /admin/api/runs/{run_id}; CSRF kept). The `?error=` escaping check is gone with the Jinja page: React renders errors as text |
 
 ## tests/test_resource_limits.py
 
@@ -238,16 +238,16 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_reuse_is_off_by_default_and_set_per_repository` | GET /repos, POST /repos/{repo_id}/edit |  | TODO |
-| `test_run_again_always_runs_and_keeps_the_run_settings` | GET /runs, GET /runs/{run_id}, POST /runs/{run_id}/run-again |  | TODO |
+| `test_reuse_is_off_by_default_and_set_per_repository` | GET /repos, POST /repos/{repo_id}/edit |  | admin-api: same test (GET /admin/api/repos, PUT /admin/api/repos/{repo_id}; CSRF and range kept) |
+| `test_run_again_always_runs_and_keeps_the_run_settings` | GET /runs, GET /runs/{run_id}, POST /runs/{run_id}/run-again |  | admin-api: same test (reused fields from GET /admin/api/runs and /runs/{run_id}, POST /admin/api/runs/{run_id}/run-again; CSRF kept) |
 
 ## tests/test_review3_fixes.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_default_branch_secrets_are_marked_when_saved` | GET /repos, POST /repos, POST /repos/{repo_id}/edit | S | TODO |
-| `test_fork_run_page_has_no_rerun_commit_form` | GET /runs/{run_id}, POST /runs/trigger |  | TODO |
-| `test_same_repo_pr_run_keeps_rerun_commit_form` | GET /runs/{run_id} |  | TODO |
+| `test_default_branch_secrets_are_marked_when_saved` | GET /repos, POST /repos, POST /repos/{repo_id}/edit | S | admin-api: same test (POST /admin/api/repos, PUT /admin/api/repos/{repo_id}; also checks the secret values are not in the responses) |
+| `test_fork_run_page_has_no_rerun_commit_form` | GET /runs/{run_id}, POST /runs/trigger |  | admin-api: test_fork_run_has_no_rerun_commit (can_rerun_commit false in GET /admin/api/runs/{run_id}/actions, POST /admin/api/runs refused) |
+| `test_same_repo_pr_run_keeps_rerun_commit_form` | GET /runs/{run_id} |  | admin-api: test_same_repo_pr_run_keeps_rerun_commit (can_rerun_commit true) |
 
 ## tests/test_review_fixes.py
 
@@ -259,7 +259,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_ui_trigger_with_job_and_partial_labels` | GET /runs, GET /runs/{run_id}, POST /runs/trigger | S | TODO |
+| `test_ui_trigger_with_job_and_partial_labels` | GET /runs, GET /runs/{run_id}, POST /runs/trigger | S | admin-api: test_admin_trigger_with_job_and_partial_fields (POST /admin/api/runs: CSRF, bearer refusal and unsafe job names refused without echo; job and partial in /admin/api/runs and /runs/{run_id}) |
 
 ## tests/test_run_metrics.py
 
@@ -331,7 +331,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 | --- | --- | --- | --- |
 | `tests/test_omakase_copy.py` template-file tests (`TEMPLATES.glob`) | reads templates/*.html | | TODO |
 | `tests/test_step_time_and_container_ram.py` `_format_duration` import | Jinja filter | | deleted test_format_duration: covered by frontend/src/lib/runFormat.test.ts "step durations" |
-| `tests/test_run_jobs.py` `_filter_attention_runs` import | alias removed; use admin_views.filter_attention_runs | | TODO |
+| `tests/test_run_jobs.py` `_filter_attention_runs` import | alias removed; use admin_views.filter_attention_runs | | kept: test_partial_pass_does_not_clear_needs_you uses admin_views.filter_attention_runs |
 | `tests/test_admin_access.py` `ui_router` import | still exists (login/logout/healthz/files) | S | TODO |
 | `tests/browser/*` `TEST_PAGES`, `REPLACED_POST_ROUTES`, `/spa-smoke` pages | test-only workaround before the switch | | TODO |
 | `tests/test_ui_bench_harness.py` | Jinja page definitions | | React only now: react.json checked against the app and the Jinja baseline (test_react_page_definitions_use_the_baseline_names_and_urls) |

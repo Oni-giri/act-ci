@@ -160,12 +160,13 @@ def test_cancel_outdated_replaces_only_same_repo_and_group(tmp_path: Path) -> No
         assert client.get(f"/api/v1/runs/{no_group}", headers=hdrs).json()["status"] == "queued"
         assert client.get(f"/api/v1/runs/{other_repo}", headers=hdrs).json()["status"] == "queued"
 
-        # UI renders group badge and replacement link
-        runs_html = client.get("/runs").text
-        assert "pr-42" in runs_html
-        detail_html = client.get(f"/runs/{old_q1}").text
-        assert f"Replaced by {new_id}" in detail_html
-        assert f'/runs/{new_id}' in detail_html
+        # The admin app gets the group and the replacing run (its badge and link)
+        listed = {r["id"]: r for r in client.get("/admin/api/runs").json()["runs"]}
+        assert listed[new_id]["group"] == "pr-42" and listed[old_q1]["group"] == "pr-42"
+        assert listed[old_q1]["replaced_by_run_id"] == new_id
+        detail = client.get(f"/admin/api/runs/{old_q1}").json()["run"]
+        assert detail["replaced_by_run_id"] == new_id
+        assert detail["error_message"] == f"Replaced by {new_id}"
 
         # Audit log recorded both cancellations
         audits = app.state.db.list_audit_logs(limit=50)

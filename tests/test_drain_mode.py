@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import os
-import re
 import signal
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.app import create_app, install_drain_signal_handlers, remove_drain_signal_handlers
 from act_ci.config import Settings, load_settings
 from act_ci.queue_policy import DRAIN_WAIT_REASON
@@ -43,10 +43,13 @@ def _h(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _csrf(html: str) -> str:
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m
-    return m.group(1)
+_SAME_SITE = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+
+
+def _admin(client: TestClient) -> dict[str, str]:
+    """Headers of a change sent by the admin app: same site, with the session's CSRF token."""
+    token = client.get("/admin/api/session").json()["csrf_token"]
+    return {**_SAME_SITE, CSRF_HEADER: token}
 
 
 def test_drain_keeps_queued_runs_lets_active_finish_and_shows_safe_to_restart(
@@ -134,32 +137,36 @@ def test_restart_ends_drain_mode_and_queued_runs_start(tmp_path: Path) -> None:
     assert claimed is not None and claimed["id"] == queued["id"]
 
 
-def test_drain_from_admin_ui_and_mcp(tmp_path: Path) -> None:
+def test_drain_from_admin_api_and_mcp(tmp_path: Path) -> None:
     app, op, vw = _app(tmp_path)
     svc = app.state.service
     with TestClient(app) as client:
-        page = client.get("/runs")
-        assert page.status_code == 200
-        assert 'action="/queue/drain"' in page.text
-        assert "Safe to restart" not in page.text
+        # The Runs page's queue card reads GET /admin/api/queue.
+        queue = client.get("/admin/api/queue").json()
+        assert queue["draining"] is False and queue["safe_to_restart"] is False
 
         # CSRF is required.
-        assert client.post("/queue/drain", data={"draining": "1"}).status_code == 403
-        resp = client.post(
-            "/queue/drain",
-            data={"csrf_token": _csrf(page.text), "draining": "1"},
-            follow_redirects=False,
+        resp = client.put("/admin/api/queue/drain", json={"draining": True}, headers=_SAME_SITE)
+        assert (resp.status_code, resp.json()["code"]) == (403, "csrf_invalid")
+        assert svc.queue_control.draining is False
+        resp = client.put(
+            "/admin/api/queue/drain", json={"draining": True}, headers=_admin(client)
         )
-        assert resp.status_code == 303
+        assert resp.status_code == 200
+        assert resp.json()["draining"] is True and resp.json()["safe_to_restart"] is True
         assert svc.queue_control.draining is True
-        page = client.get("/runs")
-        assert "Draining" in page.text and "Safe to restart" in page.text
-        assert "Stop draining" in page.text
+        queue = client.get("/admin/api/queue").json()
+        assert queue["draining"] is True and queue["safe_to_restart"] is True
+        runs = client.get("/admin/api/runs").json()
+        assert runs["queue"]["draining"] is True
 
         # Bearer tokens can't use the admin route.
-        assert client.post(
-            "/queue/drain", headers=_h(op), data={"draining": "0"}
-        ).status_code == 403
+        resp = client.put(
+            "/admin/api/queue/drain",
+            json={"draining": False},
+            headers={**_admin(client), **_h(op)},
+        )
+        assert resp.status_code == 403 and svc.queue_control.draining is True
 
         def call(token: str, name: str, args: dict) -> dict:
             return client.post(
@@ -184,12 +191,10 @@ def test_drain_from_admin_ui_and_mcp(tmp_path: Path) -> None:
         assert res["result"]["structuredContent"]["draining"] is False
         assert svc.queue_control.draining is False
 
-        resp = client.post(
-            "/queue/drain",
-            data={"csrf_token": _csrf(client.get("/runs").text), "draining": "0"},
-            follow_redirects=False,
+        resp = client.put(
+            "/admin/api/queue/drain", json={"draining": False}, headers=_admin(client)
         )
-        assert resp.status_code == 303 and svc.queue_control.draining is False
+        assert resp.status_code == 200 and svc.queue_control.draining is False
 
 
 def test_signals_turn_drain_mode_on_and_off(tmp_path: Path) -> None:

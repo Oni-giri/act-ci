@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.db import LOG_CLEARED_PREFIX, Database
 from tests.old_log_storage import LOG_TEXT_COLUMNS, store_logs_like_0_2_1
 
@@ -47,10 +47,15 @@ def _seed_run(db: Database, repo: dict, *, log: str, status: str | None, age_day
     return run["id"]
 
 
-def _csrf(html: str) -> str:
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m
-    return m.group(1)
+_SAME_SITE = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+
+
+def _clear(client: TestClient, days: object, *, csrf: bool = True):
+    """The Clear old logs dialog's request."""
+    headers = dict(_SAME_SITE)
+    if csrf:
+        headers[CSRF_HEADER] = client.get("/admin/api/session").json()["csrf_token"]
+    return client.post("/admin/api/log-retention/clear", json={"days": days}, headers=headers)
 
 
 def test_clear_old_logs_keeps_runs_and_recent_or_active_logs(client: TestClient) -> None:
@@ -64,23 +69,23 @@ def test_clear_old_logs_keeps_runs_and_recent_or_active_logs(client: TestClient)
     recent = _seed_run(db, repo, log="recent output\n", status="passed", age_days=2)
     old_running = _seed_run(db, repo, log="still running\n", status=None, age_days=40)
 
-    page = client.get("/runs")
-    assert page.status_code == 200
-    assert "Clear old logs" in page.text
-    assert "Hold to clear logs" in page.text
-    assert "4 runs" in page.text  # total runs holding logs
-    assert "30 days ago · 2 runs" in page.text
+    # What the Clear old logs dialog shows: every run holding logs, and what 30 days would clear.
+    sizes = client.get("/admin/api/log-retention").json()
+    assert sizes["total"]["runs"] == 4
+    assert sizes["default_days"] == 30
+    [thirty] = [c for c in sizes["choices"] if c["days"] == 30]
+    assert thirty["runs"] == 2 and thirty["bytes"] > 0
 
     # CSRF is required.
-    assert client.post("/runs/clear-logs", data={"days": "30"}).status_code == 403
+    resp = _clear(client, 30, csrf=False)
+    assert (resp.status_code, resp.json()["code"]) == (403, "csrf_invalid")
+    assert db.list_run_steps(old_passed)[0]["log_text"].startswith("old passing")
 
-    resp = client.post(
-        "/runs/clear-logs",
-        data={"csrf_token": _csrf(page.text), "days": "30"},
-        follow_redirects=False,
-    )
-    assert resp.status_code == 303
-    assert "Cleared+logs+from+2+runs+older+than+30+days" in resp.headers["location"]
+    resp = _clear(client, 30)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["runs"] == 2 and body["days"] == 30 and body["bytes"] == thirty["bytes"]
+    assert body["message"].startswith("Cleared logs from 2 runs older than 30 days")
 
     for run_id in (old_passed, old_failed):
         assert db.get_run(run_id) is not None  # history kept
@@ -91,22 +96,18 @@ def test_clear_old_logs_keeps_runs_and_recent_or_active_logs(client: TestClient)
     assert db.list_run_steps(old_running)[0]["log_text"] == "still running\n"
 
     # Running it again finds nothing more to clear.
-    again = client.post(
-        "/runs/clear-logs",
-        data={"csrf_token": _csrf(client.get("/runs").text), "days": "30"},
-        follow_redirects=False,
-    )
-    assert "No+logs+older+than+30+days+to+clear" in again.headers["location"]
+    again = _clear(client, 30)
+    assert again.status_code == 200
+    assert again.json()["runs"] == 0
+    assert again.json()["message"] == "No logs older than 30 days to clear"
 
 
 def test_clear_old_logs_rejects_out_of_range_days(client: TestClient) -> None:
-    csrf = _csrf(client.get("/repos").text)  # an empty runs page has no forms
-    for bad in ("0", "99999"):
-        resp = client.post(
-            "/runs/clear-logs", data={"csrf_token": csrf, "days": bad}, follow_redirects=False
-        )
-        assert resp.status_code == 303
-        assert "Days+must+be+between" in resp.headers["location"]
+    for bad in (0, 99999, "abc"):
+        resp = _clear(client, bad)
+        assert resp.status_code == 422
+        assert resp.json()["code"] == "invalid_request"
+        assert str(bad) not in resp.text  # never echoed
 
 
 def _actual_log_bytes(db: Database) -> int:
@@ -175,7 +176,7 @@ def test_migration_fills_log_sizes_for_existing_logs(client: TestClient) -> None
     assert Database(db.db_path).run_log_stats() == expected  # later starts change nothing
 
 
-def test_runs_page_reads_no_log_text_and_stays_off_the_event_loop(
+def test_runs_data_reads_no_log_text_and_stays_off_the_event_loop(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     svc = client.app.state.service
@@ -220,10 +221,18 @@ def test_runs_page_reads_no_log_text_and_stays_off_the_event_loop(
         return conn
 
     monkeypatch.setattr(db, "_connect", guarded_connect)
-    for path in ("/", "/runs", "/runs?status=attention"):
+    # What the Runs page and the sidebar poll, the run's details, and the log sizes.
+    for path in (
+        "/admin/api/runs",
+        "/admin/api/runs?status=attention",
+        "/admin/api/runs?repo=app",
+        f"/admin/api/runs/{run_id}",
+    ):
         resp = client.get(path)
-        assert resp.status_code == 200
+        assert resp.status_code == 200, path
         assert run_id in resp.text
+    for path in ("/admin/api/shell", "/admin/api/log-retention"):
+        assert client.get(path).status_code == 200, path
     assert log_reads == []
     assert on_event_loop and not any(on_event_loop)
 
