@@ -147,4 +147,84 @@ describe("RunLogStore", () => {
     expect(store.getSnapshot().error).toBe(null);
     expect(store.getSnapshot().logs.get(stepKey("build", "a"))!.text).toBe("ok");
   });
+
+  it("stops asking for steps closed while their logs load", async () => {
+    const texts: Record<string, string> = {};
+    for (let i = 0; i < 30; i++) texts[`build/s${i}`] = `step ${i}\n`;
+    const s = server(texts);
+    const store = new RunLogStore("run_1", s.fetcher, env);
+    const metas = Array.from({ length: 30 }, (_, i) => meta(`s${i}`, texts[`build/s${i}`]!.length));
+    s.hold();
+    store.sync({ steps: metas, maskerTag: "m", runEnded: false });
+    await tick();
+    expect(s.calls).toHaveLength(1);
+    // Back to Grouped steps with only s0 open, while the first 20 are being read.
+    store.sync({ steps: [metas[0]!], maskerTag: "m", runEnded: false });
+    s.release();
+    for (let i = 0; i < 5; i++) await tick();
+    expect(s.calls).toHaveLength(1);
+    expect(store.getSnapshot().logs.has(stepKey("build", "s25"))).toBe(false);
+  });
+
+  function failingStore() {
+    let calls = 0;
+    let fail = true;
+    const timers: { fn: () => void; ms: number }[] = [];
+    const store = new RunLogStore("run_1", async () => {
+      calls += 1;
+      if (fail) throw new Error("down");
+      return { run_id: "run_1", status: "running", steps: [{ job_id: "build", step_id: "a", found: true, deferred: false, text: "ok", reset: true, cursor: "2", complete: true, log_chars: 2 }] };
+    }, {
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout: () => {},
+      hidden: () => false,
+      onVisible: () => () => {},
+    });
+    return { store, timers, calls: () => calls, recover: () => { fail = false; } };
+  }
+
+  it("keeps waiting before a retry when run details update meanwhile", async () => {
+    const f = failingStore();
+    f.store.sync({ steps: [meta("a", 2)], maskerTag: "m", runEnded: false });
+    await tick();
+    expect(f.calls()).toBe(1);
+    // Run details polled every 1.5 s with more output: no extra request before the timer.
+    for (let i = 3; i < 8; i++) {
+      f.store.sync({ steps: [meta("a", i)], maskerTag: "m", runEnded: false });
+      await tick();
+    }
+    expect(f.calls()).toBe(1);
+    expect(f.timers).toHaveLength(1);
+    f.timers.shift()!.fn();
+    await tick();
+    expect(f.calls()).toBe(2);
+    // The second failure waits longer than the first.
+    expect(f.timers[0]!.ms).toBeGreaterThan(1_500);
+  });
+
+  it("drops the failure note when the failed step is closed", async () => {
+    const f = failingStore();
+    f.store.sync({ steps: [meta("a", 2)], maskerTag: "m", runEnded: false });
+    await tick();
+    expect(f.store.getSnapshot().error).toBeInstanceOf(Error);
+    // Closed while waiting to retry: the retry sends nothing and the note goes.
+    f.store.sync({ steps: [], maskerTag: "m", runEnded: false });
+    f.timers.shift()!.fn();
+    await tick();
+    expect(f.calls()).toBe(1);
+    expect(f.store.getSnapshot().error).toBe(null);
+  });
+
+  it("finishes a log longer than one go after a short pause", async () => {
+    const s = server({ "build/a": "z".repeat(60) }, 1);
+    const timers: (() => void)[] = [];
+    const store = new RunLogStore("run_1", s.fetcher, { ...env, setTimeout: (fn) => { timers.push(fn); return 1; } });
+    store.sync({ steps: [meta("a", 60, "passed")], maskerTag: "m", runEnded: true });
+    for (let i = 0; i < 120; i++) await tick();
+    expect(s.calls).toHaveLength(50);
+    expect(timers).toHaveLength(1);
+    timers.shift()!();
+    for (let i = 0; i < 40; i++) await tick();
+    expect(store.getSnapshot().logs.get(stepKey("build", "a"))!.text).toBe("z".repeat(60));
+  });
 });

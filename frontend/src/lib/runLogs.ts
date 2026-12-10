@@ -7,8 +7,11 @@
 //   short is asked for again straight away. Never two requests for the same run at once: a
 //   change while one is out is handled when it's back.
 // - Late answers (to a cursor the step no longer has) change nothing.
+// - Each round works from the latest input, so a step closed meanwhile isn't asked for again.
 // - A failed request is tried again later (longer each time, up to 30 s), never while the tab
-//   is hidden.
+//   is hidden; updates in between only note the new input, so the wait holds.
+// - Steps still incomplete after MAX_ROUNDS go on after a short pause, so a finished run's logs
+//   don't stay partial.
 
 import { pollDelay } from "./data";
 import {
@@ -106,6 +109,8 @@ export class RunLogStore {
   sync(input: SyncInput): void {
     this.latest = input;
     if (this.controller.signal.aborted) return;
+    // Waiting before a retry: the retry will use this input.
+    if (this.retryTimer !== null || this.stopVisible !== null) return;
     if (this.running) {
       this.dirty = true;
       return;
@@ -132,7 +137,7 @@ export class RunLogStore {
     this.stopVisible = null;
   }
 
-  private scheduleRetry(): void {
+  private scheduleRetry(failures: number): void {
     this.clearRetry();
     const fire = () => {
       this.retryTimer = null;
@@ -146,7 +151,7 @@ export class RunLogStore {
       }
       if (this.latest) this.sync(this.latest);
     };
-    this.retryTimer = this.env.setTimeout(fire, pollDelay(RETRY_MS, this.failures));
+    this.retryTimer = this.env.setTimeout(fire, pollDelay(RETRY_MS, failures));
   }
 
   private async loop(): Promise<void> {
@@ -155,28 +160,42 @@ export class RunLogStore {
     try {
       do {
         this.dirty = false;
-        const input = this.latest!;
-        const ok = await this.load(input);
-        if (!ok) {
+        const result = await this.load();
+        if (result === "failed") {
           this.failures += 1;
-          if (!this.controller.signal.aborted) this.scheduleRetry();
+          if (!this.controller.signal.aborted) this.scheduleRetry(this.failures);
           return;
         }
         this.failures = 0;
+        if (result === "more") {
+          if (!this.controller.signal.aborted) this.scheduleRetry(0);
+          return;
+        }
       } while (this.dirty && !this.controller.signal.aborted);
     } finally {
       this.running = false;
     }
   }
 
-  /** Loads what the input needs. False when a request failed. */
-  private async load(input: SyncInput): Promise<boolean> {
-    const metas = new Map(input.steps.map((m) => [stepKey(m.jobId, m.stepId), m]));
-    let pending = [...metas.entries()]
-      .filter(([key, meta]) => needsLoad(this.snapshot.logs.get(key), meta, input.maskerTag, input.runEnded))
-      .map(([key]) => key);
-    for (let round = 0; pending.length > 0 && round < MAX_ROUNDS; round++) {
-      if (this.controller.signal.aborted) return true;
+  /** Loads what the latest input needs: "more" when steps are left after MAX_ROUNDS. */
+  private async load(): Promise<"done" | "failed" | "more"> {
+    // What needs loading is decided once, from the input at the start (a later change is the
+    // caller's next go, through `dirty`); each round drops the steps no longer shown.
+    let queue: StepKey[] | null = null;
+    for (let round = 0; ; round++) {
+      if (this.controller.signal.aborted) return "done";
+      const input = this.latest!;
+      const metas = new Map(input.steps.map((m) => [stepKey(m.jobId, m.stepId), m]));
+      queue ??= [...metas.entries()]
+        .filter(([key, meta]) => needsLoad(this.snapshot.logs.get(key), meta, input.maskerTag, input.runEnded))
+        .map(([key]) => key);
+      const pending: StepKey[] = queue.filter((key) => metas.has(key));
+      if (pending.length === 0) {
+        // Nothing shown needs loading: an old failure note no longer applies.
+        if (this.snapshot.error !== null) this.set({ error: null });
+        return "done";
+      }
+      if (round >= MAX_ROUNDS) return "more";
       const batch = pending.slice(0, MAX_STEPS_PER_REQUEST);
       const asked = new Map<StepKey, Asked>();
       const query = batch.map((key) => {
@@ -199,10 +218,11 @@ export class RunLogStore {
         data = await this.fetcher(this.runId, query, this.controller.signal);
       } catch (error) {
         if (!this.controller.signal.aborted) this.set({ loading: new Set(), error });
-        return false;
+        return "failed";
       }
-      if (this.controller.signal.aborted) return true;
+      if (this.controller.signal.aborted) return "done";
       const logs = new Map(this.snapshot.logs);
+      // Steps the server cut short (or deferred) go first next round.
       const again: StepKey[] = [];
       for (const update of data.steps ?? []) {
         const key = stepKey(update.job_id, update.step_id);
@@ -211,12 +231,10 @@ export class RunLogStore {
         const before = logs.get(key) ?? emptyStepLog(update.job_id, update.step_id);
         const after = applyLogUpdate(before, update, ask);
         if (after !== before || !logs.has(key)) logs.set(key, after);
-        if (after.cursor === ask.cursor && update.deferred) again.push(key);
-        else if (!after.complete) again.push(key);
+        if ((after.cursor === ask.cursor && update.deferred) || !after.complete) again.push(key);
       }
       this.set({ logs, loading: new Set(), error: null });
-      pending = [...again, ...pending.slice(MAX_STEPS_PER_REQUEST).filter((k) => !again.includes(k))];
+      queue = [...again, ...pending.slice(batch.length).filter((key) => !again.includes(key))];
     }
-    return true;
   }
 }
