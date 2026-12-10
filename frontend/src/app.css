@@ -336,3 +336,8 @@ body {
 .om-palette-it > span[style*="--ink-subtle"] {
   color: var(--ink-muted) !important;
 }
+
+/* In the phone menu the workspace group follows straight on (no gap down to the bottom). */
+.act-sheet-nav .om-nav-group-end {
+  margin-top: 0;
+}
