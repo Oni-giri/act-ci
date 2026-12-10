@@ -584,7 +584,7 @@ def test_needs_attention_tab_clears_superseded_failures(
     )
 
     def needs_you_tab(html: str) -> str:
-        tabs = re.findall(r'<a role="tab".*?</a>', html, re.DOTALL)
+        tabs = re.findall(r'<a href="[^"]*" class="om-stab.*?</a>', html, re.DOTALL)
         return next(t for t in tabs if "Needs you" in t)
 
     # Unresolved failure shows in /runs?status=attention with urgent mark + sidebar danger count

@@ -57,13 +57,13 @@
     </section>
 
     <section class="om-card" style="overflow:hidden" aria-label="Issue list">
-      <div class="om-tabs" role="tablist" aria-label="Filter by status">
-        <button class="om-stab om-stab-on" role="tab" aria-selected="true">All<span class="om-stab-n">9</span></button>
-        <button class="om-stab" role="tab" aria-selected="false"><span class="om-st om-st-spec" aria-hidden="true"></span>Spec'd<span class="om-stab-n">1</span></button>
-        <button class="om-stab" role="tab" aria-selected="false"><span class="om-st om-st-prog" aria-hidden="true"></span>In progress<span class="om-stab-n">3</span></button>
-        <button class="om-stab" role="tab" aria-selected="false"><span class="om-st om-st-review" aria-hidden="true"></span>In review<span class="om-stab-n">2</span></button>
-        <button class="om-stab" role="tab" aria-selected="false"><span class="om-st om-st-ret" aria-hidden="true"></span>Returned<span class="om-stab-n">1</span></button>
-        <button class="om-stab" role="tab" aria-selected="false"><span class="om-st om-st-ok" aria-hidden="true"></span>Accepted<span class="om-stab-n">2</span></button>
+      <div class="om-tabs" role="group" aria-label="Filter by status">
+        <button type="button" class="om-stab om-stab-on" aria-current="true">All<span class="om-stab-n">9</span></button>
+        <button type="button" class="om-stab"><span class="om-st om-st-spec" aria-hidden="true"></span>Spec'd<span class="om-stab-n">1</span></button>
+        <button type="button" class="om-stab"><span class="om-st om-st-prog" aria-hidden="true"></span>In progress<span class="om-stab-n">3</span></button>
+        <button type="button" class="om-stab"><span class="om-st om-st-review" aria-hidden="true"></span>In review<span class="om-stab-n">2</span></button>
+        <button type="button" class="om-stab"><span class="om-st om-st-ret" aria-hidden="true"></span>Returned<span class="om-stab-n">1</span></button>
+        <button type="button" class="om-stab"><span class="om-st om-st-ok" aria-hidden="true"></span>Accepted<span class="om-stab-n">2</span></button>
       </div>
       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line-soft)">
         <button type="button" class="om-btn om-btn-g om-btn-sm"><svg class="om-ic" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M4.5 8h7M6.5 12h3"/></svg>Filter</button>

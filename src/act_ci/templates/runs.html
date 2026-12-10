@@ -53,49 +53,49 @@
   {% endif %}
 
   <section class="om-card" aria-label="Runs list" style="overflow:hidden">
-    <div class="om-tabs" role="tablist" aria-label="Filter runs by status">
+    <nav class="om-tabs" aria-label="Filter runs by status">
       {% set repo_qs = ('repo=' ~ (selected_repo|urlencode) ~ '&') if selected_repo else '' %}
-      <a role="tab" aria-selected="{{ 'true' if not selected_status else 'false' }}" href="/runs{% if selected_repo %}?repo={{ selected_repo|urlencode }}{% endif %}" class="om-stab {% if not selected_status %}om-stab-on{% endif %}" style="text-decoration:none">
+      <a href="/runs{% if selected_repo %}?repo={{ selected_repo|urlencode }}{% endif %}" class="om-stab {% if not selected_status %}om-stab-on{% endif %}"{% if not selected_status %} aria-current="page"{% endif %}>
         All <span class="om-stab-n">{{ tab_total }}</span>
       </a>
-      <a role="tab" aria-selected="{{ 'true' if selected_status == 'attention' else 'false' }}" href="/runs?{{ repo_qs }}status=attention" class="om-stab {% if selected_status == 'attention' %}om-stab-on{% endif %}" style="text-decoration:none">
+      <a href="/runs?{{ repo_qs }}status=attention" class="om-stab {% if selected_status == 'attention' %}om-stab-on{% endif %}"{% if selected_status == 'attention' %} aria-current="page"{% endif %}>
         {% if attention_has_failed %}<span class="om-pri om-pri-urgent" aria-hidden="true"></span>{% else %}{{ icon_issues(14) }}{% endif %}Needs you <span class="om-stab-n">{{ attention_count if attention_has_failed else 0 }}</span>
       </a>
-      <a role="tab" aria-selected="{{ 'true' if selected_status == 'running' else 'false' }}" href="/runs?{{ repo_qs }}status=running" class="om-stab {% if selected_status == 'running' %}om-stab-on{% endif %}" style="text-decoration:none">
+      <a href="/runs?{{ repo_qs }}status=running" class="om-stab {% if selected_status == 'running' %}om-stab-on{% endif %}"{% if selected_status == 'running' %} aria-current="page"{% endif %}>
         <span class="om-st om-st-prog" aria-hidden="true"></span>Running <span class="om-stab-n">{{ tab_counts.get('running', 0) }}</span>
       </a>
-      <a role="tab" aria-selected="{{ 'true' if selected_status == 'queued' else 'false' }}" href="/runs?{{ repo_qs }}status=queued" class="om-stab {% if selected_status == 'queued' %}om-stab-on{% endif %}" style="text-decoration:none">
+      <a href="/runs?{{ repo_qs }}status=queued" class="om-stab {% if selected_status == 'queued' %}om-stab-on{% endif %}"{% if selected_status == 'queued' %} aria-current="page"{% endif %}>
         <span class="om-st om-st-spec" aria-hidden="true"></span>Queued <span class="om-stab-n">{{ tab_counts.get('queued', 0) }}</span>
       </a>
-      <a role="tab" aria-selected="{{ 'true' if selected_status == 'passed' else 'false' }}" href="/runs?{{ repo_qs }}status=passed" class="om-stab {% if selected_status == 'passed' %}om-stab-on{% endif %}" style="text-decoration:none">
+      <a href="/runs?{{ repo_qs }}status=passed" class="om-stab {% if selected_status == 'passed' %}om-stab-on{% endif %}"{% if selected_status == 'passed' %} aria-current="page"{% endif %}>
         <span class="om-st om-st-ok" aria-hidden="true"></span>Passed <span class="om-stab-n">{{ tab_counts.get('passed', 0) }}</span>
       </a>
-      <a role="tab" aria-selected="{{ 'true' if selected_status == 'failed' else 'false' }}" href="/runs?{{ repo_qs }}status=failed" class="om-stab {% if selected_status == 'failed' %}om-stab-on{% endif %}" style="text-decoration:none">
+      <a href="/runs?{{ repo_qs }}status=failed" class="om-stab {% if selected_status == 'failed' %}om-stab-on{% endif %}"{% if selected_status == 'failed' %} aria-current="page"{% endif %}>
         <span class="om-st om-st-ret" aria-hidden="true"></span>Failed <span class="om-stab-n">{{ tab_counts.get('failed', 0) }}</span>
       </a>
-      <a role="tab" aria-selected="{{ 'true' if selected_status == 'timed_out' else 'false' }}" href="/runs?{{ repo_qs }}status=timed_out" class="om-stab {% if selected_status == 'timed_out' %}om-stab-on{% endif %}" style="text-decoration:none">
+      <a href="/runs?{{ repo_qs }}status=timed_out" class="om-stab {% if selected_status == 'timed_out' %}om-stab-on{% endif %}"{% if selected_status == 'timed_out' %} aria-current="page"{% endif %}>
         <span class="om-st om-st-review" aria-hidden="true"></span>Timed out <span class="om-stab-n">{{ tab_counts.get('timed_out', 0) }}</span>
       </a>
-      <a role="tab" aria-selected="{{ 'true' if selected_status == 'cancelled' else 'false' }}" href="/runs?{{ repo_qs }}status=cancelled" class="om-stab {% if selected_status == 'cancelled' %}om-stab-on{% endif %}" style="text-decoration:none">
+      <a href="/runs?{{ repo_qs }}status=cancelled" class="om-stab {% if selected_status == 'cancelled' %}om-stab-on{% endif %}"{% if selected_status == 'cancelled' %} aria-current="page"{% endif %}>
         <span class="om-st om-st-open" aria-hidden="true"></span>Cancelled <span class="om-stab-n">{{ tab_counts.get('cancelled', 0) }}</span>
       </a>
-    </div>
+    </nav>
 
     <form method="get" action="/runs" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line-soft)">
       <label for="filter-repo" class="om-sr">Filter by repository</label>
-      <div class="om-select">
-        <select id="filter-repo" name="repo" class="om-fld" style="width:auto;min-width:180px;padding:5px 36px 5px 10px;font-size:13px" onchange="this.form.submit()">
+      <span class="om-select" style="width:auto;min-width:180px">
+        <select id="filter-repo" name="repo" class="om-fld" style="padding:5px 36px 5px 10px;font-size:13px" onchange="this.form.submit()">
           <option value="">All repositories</option>
           {% for r in repos %}
             <option value="{{ r.name }}" {% if selected_repo == r.name %}selected{% endif %}>{{ r.name }}</option>
           {% endfor %}
         </select>
         {{ icon_chevron_down(14) }}
-      </div>
+      </span>
 
       <label for="filter-status" class="om-sr">Filter by status</label>
-      <div class="om-select">
-        <select id="filter-status" name="status" class="om-fld" style="width:auto;min-width:150px;padding:5px 36px 5px 10px;font-size:13px" onchange="this.form.submit()">
+      <span class="om-select" style="width:auto;min-width:150px">
+        <select id="filter-status" name="status" class="om-fld" style="padding:5px 36px 5px 10px;font-size:13px" onchange="this.form.submit()">
           <option value="">All statuses</option>
           <option value="attention" {% if selected_status == 'attention' %}selected{% endif %}>Needs you</option>
           {% for st in statuses %}
@@ -103,7 +103,7 @@
           {% endfor %}
         </select>
         {{ icon_chevron_down(14) }}
-      </div>
+      </span>
 
       <button type="submit" class="om-btn om-btn-g om-btn-sm">
         {{ icon_filter(14) }}Apply filter
@@ -231,14 +231,14 @@
         <div class="om-modal-b">
           <div class="om-field-stack">
             <label for="trig-repo" class="om-label">Repository</label>
-            <div class="om-select">
+            <span class="om-select">
               <select id="trig-repo" name="repo" class="om-fld" required>
                 {% for r in repos %}
                   <option value="{{ r.name }}" {% if selected_repo == r.name %}selected{% endif %}>{{ r.name }}</option>
                 {% endfor %}
               </select>
               {{ icon_chevron_down(14) }}
-            </div>
+            </span>
           </div>
           <div class="om-form-grid">
             <div class="om-field-stack">
@@ -295,14 +295,14 @@
           </p>
           <div class="om-field-stack">
             <label for="clear-days" class="om-label">Clear logs of runs that finished more than</label>
-            <div class="om-select">
+            <span class="om-select">
               <select id="clear-days" name="days" class="om-fld" required>
                 {% for c in log_retention.choices %}
                   <option value="{{ c.days }}" {% if c.days == 30 %}selected{% endif %}>{{ c.days }} days ago · {{ c.runs }} {{ 'run' if c.runs == 1 else 'runs' }}, {{ c.bytes|filesize }}</option>
                 {% endfor %}
               </select>
               {{ icon_chevron_down(14) }}
-            </div>
+            </span>
             <span class="om-hint">This cannot be undone. The freed space goes back to the disk right away.</span>
           </div>
         </div>
