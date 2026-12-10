@@ -19,13 +19,8 @@ export const browser = {
     window.location.assign(href);
   },
 
-  /**
-   * Load an app URL as a whole new page. When the address bar already shows it (Back, Forward,
-   * or a navigation that finished), reload, so no duplicate history entry is added.
-   */
-  fullLoad(href: string): void {
-    const { pathname, search, hash } = window.location;
-    if (pathname + search + hash === href) window.location.reload();
-    else window.location.assign(href);
+  /** Loads a URL in place of the current history entry. */
+  replace(href: string): void {
+    window.location.replace(href);
   },
 };

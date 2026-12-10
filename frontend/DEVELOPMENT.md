@@ -90,6 +90,8 @@ rm -rf ../src/act_ci/static/app && cp -r dist ../src/act_ci/static/app
 - `act_ci.spa.build_id(app)` gives the build ID, for the `X-Act-CI-Build` header on `/admin/api`.
   The app compares it with its own and, after an upgrade, loads the next page in full, however
   the navigation starts (a link, Back or Forward, or `router.navigate`; see `lib/buildWatch.ts`).
+  It uses React Router's blocker, so the old code never commits the navigation. A router has one
+  active blocker: a page's own `useBlocker` (an unsaved-changes prompt) replaces it while mounted.
   A missing code file reloads the page once per build per tab, then shows an error.
 - When a login proxy (such as Umbrel's) redirects an `/admin/api` request, the app reloads the
   page so the proxy can show its login, at most once every 30 seconds per tab (never without

@@ -2,28 +2,33 @@ import { createMemoryRouter, type RouteObject } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { browser } from "./browser";
 import { noteServerBuild, resetBuildState } from "./build";
-import { reloadOnNewBuild } from "./buildWatch";
+import { reloadOnNewBuild, type BuildWatchDeps } from "./buildWatch";
 
 const Page = () => null;
 
-// "/lazy" loads its code on demand, like the app's pages; "/sync" needs nothing loaded.
-const routes: RouteObject[] = [
-  {
-    path: "/",
-    Component: Page,
-    children: [
-      { index: true, Component: Page },
-      { path: "sync", Component: Page },
-      { path: "lazy/:id", lazy: async () => ({ Component: Page }) },
-    ],
-  },
-];
-
-function setup(initial = "/") {
-  const router = createMemoryRouter(routes, { initialEntries: [initial] });
-  const fullLoad = vi.fn<(href: string) => void>();
-  const stop = reloadOnNewBuild(router, { changed: () => serverChanged, fullLoad });
-  return { router, fullLoad, stop };
+function setup() {
+  // "/lazy/:id" loads its code on demand, like the app's pages; "/sync" needs nothing loaded.
+  const lazy = vi.fn(async () => ({ Component: Page }));
+  const routes: RouteObject[] = [
+    {
+      path: "/",
+      Component: Page,
+      children: [
+        { index: true, Component: Page },
+        { path: "sync", Component: Page },
+        { path: "lazy/:id", lazy },
+      ],
+    },
+  ];
+  const router = createMemoryRouter(routes, { initialEntries: ["/"] });
+  const deps = {
+    changed: vi.fn(() => serverChanged),
+    assign: vi.fn<(href: string) => void>(),
+    replace: vi.fn<(href: string) => void>(),
+    reload: vi.fn<() => void>(),
+  } satisfies BuildWatchDeps;
+  const stop = reloadOnNewBuild(router, deps);
+  return { router, deps, lazy, stop };
 }
 
 let serverChanged = false;
@@ -32,91 +37,84 @@ afterEach(() => {
   serverChanged = false;
   resetBuildState(null);
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 describe("reloadOnNewBuild", () => {
   it("leaves navigation alone while the build is the same", async () => {
-    const { router, fullLoad } = setup();
+    const { router, deps, lazy } = setup();
     await router.navigate("/lazy/1");
     await router.navigate("/sync");
     await router.navigate(-1);
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/lazy/1"));
-    expect(fullLoad).not.toHaveBeenCalled();
+    expect(lazy).toHaveBeenCalledOnce();
+    expect(deps.assign).not.toHaveBeenCalled();
+    expect(deps.reload).not.toHaveBeenCalled();
   });
 
-  it("loads router.navigate's target as a full page after an upgrade", async () => {
-    const { router, fullLoad } = setup();
+  it("blocks router.navigate after an upgrade and loads the target instead", async () => {
+    const { router, deps, lazy } = setup();
+    const before = router.state.location;
     serverChanged = true;
-    void router.navigate("/lazy/7?tab=logs#step-3");
-    await vi.waitFor(() => expect(fullLoad).toHaveBeenCalled());
-    expect(fullLoad).toHaveBeenCalledExactlyOnceWith("/lazy/7?tab=logs#step-3");
+    await router.navigate("/lazy/7?tab=logs#step-3");
+    expect(deps.assign).toHaveBeenCalledExactlyOnceWith("/lazy/7?tab=logs#step-3");
+    // React Router did nothing: no history entry, no code loaded, still on the old page.
+    expect(router.state.location).toBe(before);
+    expect(router.state.navigation.state).toBe("idle");
+    expect(lazy).not.toHaveBeenCalled();
   });
 
-  it("also when the navigation needs nothing loaded", async () => {
-    const { router, fullLoad } = setup();
+  it("keeps a replace a replace", async () => {
+    const { router, deps } = setup();
     serverChanged = true;
-    await router.navigate("/sync");
-    expect(fullLoad).toHaveBeenCalledExactlyOnceWith("/sync");
+    await router.navigate("/sync", { replace: true });
+    expect(deps.replace).toHaveBeenCalledExactlyOnceWith("/sync");
+    expect(deps.assign).not.toHaveBeenCalled();
+    expect(router.state.location.pathname).toBe("/");
   });
 
-  it("catches Back and Forward", async () => {
-    const { router, fullLoad } = setup();
+  it("reloads on Back and Forward, without blocking (which would rewind history)", async () => {
+    const { router, deps } = setup();
     await router.navigate("/lazy/1");
     await router.navigate("/sync");
     serverChanged = true;
     await router.navigate(-1);
-    await vi.waitFor(() => expect(fullLoad).toHaveBeenCalled());
-    expect(fullLoad).toHaveBeenCalledExactlyOnceWith("/lazy/1");
+    expect(deps.reload).toHaveBeenCalledOnce();
+    expect(deps.assign).not.toHaveBeenCalled();
+    expect(deps.replace).not.toHaveBeenCalled();
   });
 
-  it("loads once, and stops when asked", async () => {
-    const first = setup();
+  it("starts one full load, then blocks everything else", async () => {
+    const { router, deps, lazy } = setup();
     serverChanged = true;
-    await first.router.navigate("/sync");
-    await first.router.navigate("/lazy/2");
-    expect(first.fullLoad).toHaveBeenCalledTimes(1);
-
-    serverChanged = false;
-    const second = setup();
-    second.stop();
-    serverChanged = true;
-    await second.router.navigate("/sync");
-    expect(second.fullLoad).not.toHaveBeenCalled();
+    await router.navigate("/sync");
+    await router.navigate("/lazy/2");
+    await router.navigate("/lazy/3", { replace: true });
+    expect(deps.assign).toHaveBeenCalledExactlyOnceWith("/sync");
+    expect(deps.replace).not.toHaveBeenCalled();
+    expect(lazy).not.toHaveBeenCalled();
+    expect(router.state.location.pathname).toBe("/");
   });
 
-  it("uses the server's X-Act-CI-Build by default", async () => {
-    const router = createMemoryRouter(routes);
-    const fullLoad = vi.spyOn(browser, "fullLoad").mockImplementation(() => undefined);
+  it("stops when asked", async () => {
+    const { router, deps, stop } = setup();
+    stop();
+    serverChanged = true;
+    await router.navigate("/sync");
+    expect(deps.changed).not.toHaveBeenCalled();
+    expect(router.state.location.pathname).toBe("/sync");
+  });
+
+  it("uses the server's X-Act-CI-Build and the browser by default", async () => {
+    const router = createMemoryRouter([{ path: "/", Component: Page, children: [{ path: "sync", Component: Page }] }]);
+    const assign = vi.spyOn(browser, "assign").mockImplementation(() => undefined);
     reloadOnNewBuild(router);
     resetBuildState("build-a");
     noteServerBuild("build-a");
     await router.navigate("/sync");
-    expect(fullLoad).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
     noteServerBuild("build-b");
-    await router.navigate("/lazy/3");
-    expect(fullLoad).toHaveBeenCalledExactlyOnceWith("/lazy/3");
-  });
-});
-
-describe("browser.fullLoad", () => {
-  function fakeWindow(pathname: string, search = "", hash = "") {
-    const location = { pathname, search, hash, reload: vi.fn(), assign: vi.fn() };
-    vi.stubGlobal("window", { location });
-    return location;
-  }
-
-  it("goes to a new URL with a new history entry", () => {
-    const location = fakeWindow("/runs");
-    browser.fullLoad("/runs/7?tab=logs");
-    expect(location.assign).toHaveBeenCalledExactlyOnceWith("/runs/7?tab=logs");
-    expect(location.reload).not.toHaveBeenCalled();
-  });
-
-  it("reloads when the address bar already shows the URL (Back, Forward)", () => {
-    const location = fakeWindow("/runs/7", "?tab=logs", "#s3");
-    browser.fullLoad("/runs/7?tab=logs#s3");
-    expect(location.reload).toHaveBeenCalledOnce();
-    expect(location.assign).not.toHaveBeenCalled();
+    await router.navigate("/");
+    expect(assign).toHaveBeenCalledExactlyOnceWith("/");
+    expect(router.state.location.pathname).toBe("/sync");
   });
 });
