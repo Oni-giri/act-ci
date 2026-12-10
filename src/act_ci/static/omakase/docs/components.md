@@ -2,7 +2,7 @@
 
 Every component exists as CSS classes (prefix `om-`, in `css/omakase.css`) and, except the phone pieces, as a typed React component in `react/`. Previews: `docs/screenshots/`, `examples/app.html`, `examples/react/DetailPage.tsx`.
 
-Also available: `TopBar`, `Container`, `Tile`, `CodeBlock`, `Sparkline`, `SearchField` (sections at the end), the icon components, and `AppRoot`, `Shell`, `Brand`, `NavGroup`, `NavItem`, `PageHeader`, `Breadcrumb`, `Panel`, `Prop`, `StatTile`, `CommandPalette`, `Checkbox`, `Menu`, `BulkBar`, `BulkAction`, `EmptyState`, `Skeleton`, `Kbd`.
+Also available: `TopBar`, `Container`, `Tile`, `CodeBlock`, `Sparkline`, `SearchField` (sections at the end), `OmakaseLinkProvider` (Links, at the end), the icon components, and `AppRoot`, `Shell`, `Brand`, `NavGroup`, `NavItem`, `PageHeader`, `Breadcrumb`, `Panel`, `Prop`, `StatTile`, `CommandPalette`, `Checkbox`, `Menu`, `BulkBar`, `BulkAction`, `EmptyState`, `Skeleton`, `Kbd`.
 
 ## StatusGlyph
 
@@ -140,13 +140,18 @@ Inputs, selects and textareas share one look: 1px `line-strong` border, 8px radi
 
 - Labels sit above the field in 13px medium, hints below in 12.5px `ink-subtle`.
 - Group related fields in a two- or three-column grid inside modals.
+- `Field` links its hint or error to the control (`aria-describedby`, `aria-invalid` on error) when the control is its only child.
+- Selects draw their own chevron 12px from the end edge (the right, or the left in right-to-left text), with room before it for the text (browsers pin their own arrow to the border and ignore padding). React's `Select` does it for you; in HTML wrap the select in `om-select` and add the `chevron-down` icon. Not for `multiple` selects.
+- The `om-select` wrapper is the select's box: full width by default, like other fields. Size and place the wrapper, not the select (in HTML, put `width`, `min-width`, `flex` or `grid-column` on the wrapper). React's `Select` moves those properties from `style` to the wrapper for you. **Sizing and layout classes** (Tailwind `w-40`, `flex-1`, `col-span-2`) go in `wrapperClassName`: in `className` they size the select inside a full-width wrapper, and the arrow stays at the wrapper's edge. `hidden` or `display: 'none'` hide the wrapper and the arrow; in HTML, `hidden` on the select or the wrapper does.
+- `Input`, `Select`, `Textarea` and `Button` take `ref` as a plain prop (React 19).
 
 ```tsx
-<Field id="t" label="Title" hint="…"><Input id="t" /></Field>
+<Field id="t" label="Title" hint="…"><Input id="t" /></Field>  <Field id="r" label="Repository"><Select id="r">…</Select></Field>
 ```
 
 ```html
 <label class="om-label" for="t">Title</label><input id="t" class="om-fld">
+<span class="om-select" style="width:auto;min-width:180px"><select id="r" class="om-fld">…</select><svg class="om-ic" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg></span>
 ```
 
 ## FilterBar
@@ -173,6 +178,7 @@ A 220px glass rail on the left: logo, main pages, projects, saved views, then wo
 - Items: `om-nav`, 36px tall, 16px icon, count on the right in `om-count`. Current page: `om-nav-on` (white with a 1px ring) and `aria-current="page"`.
 - Only alerts get a filled count bubble (`om-count-alert`).
 - Group labels: `om-overline`, uppercase 11.5px.
+- `NavItem` with an `href` renders the app's link component (see Links), so a router handles the click and Cmd/Ctrl-click still opens a new tab.
 
 ```tsx
 <Sidebar brand={<Brand … />}><NavGroup><NavItem active icon={…} count={9}>Issues</NavItem></NavGroup><NavGroup end label="Workspace">…</NavGroup></Sidebar>
@@ -189,13 +195,17 @@ The filter strip at the top of a list: white, each tab led by its status glyph, 
 - `om-tabs` (strip) with `om-stab` items; `om-stab-on` for the selected one; counts in `om-stab-n`.
 - No grey strip background and no grey pill on the selected tab: that reads as dull.
 - Hover is a faint blue wash (`accent-wash`).
+- Each tab can lead with a `status` glyph or any `icon` (an `Icon…` component), for tabs that are not a status, such as Needs you.
+- When the filter lives in the URL, give the items an `href`: they become real links in a `nav` (through the app's link component, see Links), the selected one with `aria-current="page"`, and the app derives `value` from the URL. Items without `href` are buttons in a labelled group that call `onChange`, the selected one with `aria-current="true"` (one choice of several, so not `aria-pressed` toggles). A strip can mix both. It filters the list below, so it does not use the tab roles (they need a tab panel).
 
 ```tsx
 <StatusTabs value={f} onChange={setF} items={[{ key: "all", label: "All", count: 9 }, { key: "review", label: "In review", status: "review", count: 2 }]} />
+<StatusTabs value={status} items={[{ key: "all", label: "All", href: "/runs" }, { key: "you", label: "Needs you", icon: <IconIssues size={14} />, href: "/runs?status=attention" }]} />
 ```
 
 ```html
-<div class="om-tabs" role="tablist"><button class="om-stab om-stab-on" role="tab" aria-selected="true">All<span class="om-stab-n">9</span></button></div>
+<div class="om-tabs" role="group" aria-label="Filter by status"><button type="button" class="om-stab om-stab-on" aria-current="true">All<span class="om-stab-n">9</span></button></div>
+<nav class="om-tabs" aria-label="Filter by status"><a class="om-stab om-stab-on" href="/runs" aria-current="page">All</a><a class="om-stab" href="/runs?status=failed">Failed</a></nav>
 ```
 
 ## Segmented
@@ -252,6 +262,7 @@ Centered dialog, 560px wide, 16px radius, over a 38% dark scrim. Never a side sh
 
 - `om-modal` with `om-modal-h`, `om-modal-b`, `om-modal-f` (Cancel then the primary action, right-aligned).
 - The command palette is the same shape, 620px wide, anchored at 12% from the top.
+- While open (React `Modal` and `CommandPalette`): focus moves in (the `initialFocus` ref, an element with `data-autofocus`, else the first field or button in the body, else the dialog), Tab and Shift-Tab wrap round inside and otherwise move as the browser moves them (an invisible guard at each end of the overlay does the wrap), Esc closes the topmost one, the one opened last, which also paints on top (nested dialogs close inner first), the page behind does not scroll and is `inert` (render pop-ups such as date pickers inside the dialog, not in `document.body`; toasts and elements marked `data-om-keep-active` stay usable as a whole; live regions are still announced but the controls in them are inert; an `inert` the app set itself is left alone), and on close focus returns to the element that opened it. When that is gone, focus goes along the chain of dialogs, then to the nearest remaining ancestor that takes focus, a menu trigger in it, or the control just before the opener. A dialog opened while nothing had focus (from a timer, say) leaves focus on the page body. A scrim click closes it only when the press starts on the scrim. To put dialogs above an app's own layers, set `--om-overlay-z` (default 40) rather than `z-index` on `.om-overlay`: each open dialog adds its depth to it, so the newest stays on top. Toasts sit 1000 above it. A hidden dialog (Suspense fallback, media query, `hidden="until-found"`, closed `<details>`, `content-visibility: hidden`) lets the page go until it shows again, then takes focus back; the last two are noticed at the next key or pointer press. A dialog taken out of the page and put back works again. Two copies of Omakase on one page share their dialogs through `globalThis[Symbol.for('omakase.dialogs.v1')]`: that key is permanent and its state only gains optional fields. Limits: content in a closed shadow root is only seen as its host; a dialog slotted into a shadow tree leaves the rest of that tree usable; Shift-Tab round to a cross-origin iframe that is the last control stops on the frame once. There is no animation, so nothing changes with reduced motion. In plain HTML, add this behaviour yourself.
 
 ```tsx
 <Modal open={o} title="New issue" onClose={close} footer={<><Button>Cancel</Button><Button variant="primary">Create issue</Button></>}>…</Modal>
@@ -366,7 +377,7 @@ Every label kind has a bar shape as well as a colour, so labels can be told apar
 
 ## Icons
 
-Stroke icons on a 16px grid that use `currentColor`, so they follow the text colour in both themes. React: `IconIssues`, `IconBoard`, `IconMilestone`, `IconAccess`, `IconPipeline`, `IconSearch`, `IconFilter`, `IconLock`, `IconShieldCheck`, `IconRoleAuthor`, `IconRoleImplementer`, `IconRoleReviewer` (generated from `icons/` by the build). HTML: paste the SVG markup inline with `class="om-ic"`; never use `<img>`.
+Stroke icons on a 16px grid that use `currentColor`, so they follow the text colour in both themes. React: `IconIssues`, `IconBoard`, `IconMilestone`, `IconAccess`, `IconPipeline`, `IconSearch`, `IconFilter`, `IconChevronDown`, `IconLock`, `IconShieldCheck`, `IconRoleAuthor`, `IconRoleImplementer`, `IconRoleReviewer` (generated from `icons/` by the build). HTML: paste the SVG markup inline with `class="om-ic"`; never use `<img>`.
 
 ## Tile
 
@@ -399,3 +410,16 @@ A thin accent line with the last point marked, always next to the number in text
 ## SearchField, TopBar, Container, Prose
 
 Pieces for public pages: a 52px search field (`om-search`), a glass top bar (`om-topbar` with `om-toplink` links), a 1160px centred column (`om-container`), and `om-prose` for rendered READMEs and docs (17px headings, 15px text, light code blocks). See `examples/brewhunt.html`.
+
+## Links
+
+`NavItem`, `Breadcrumb` and `StatusTabs` (with `href`s) render links through a link component: a plain `<a>` by default, or your router's link, so page changes do not reload the page. Omakase never imports a router. Set it once near the root with `OmakaseLinkProvider`, using an adapter defined outside any component (it receives `href`, `className`, `aria-current`, `children`, `ref` and the other anchor props, and must render a real `<a href>`); override it on one component with `linkComponent`.
+
+- Links stay real links: Cmd/Ctrl-click and middle-click open a new tab, the current item has `aria-current="page"`.
+- `useLinkComponent()` returns the current one, for your own components.
+
+```tsx
+import { Link } from 'react-router';
+function RouterLink({ href, ...rest }: LinkProps) { return <Link to={href} {...rest} />; }
+<OmakaseLinkProvider component={RouterLink}><App /></OmakaseLinkProvider>
+```

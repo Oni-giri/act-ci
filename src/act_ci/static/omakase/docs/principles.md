@@ -27,7 +27,7 @@
 
 ## Type
 
-Inter for everything, JetBrains Mono for machine things (IDs, agent names, branches, commits, paths, diffs, keyboard keys). Both load from Google Fonts.
+Inter for everything, JetBrains Mono for machine things (IDs, agent names, branches, commits, paths, diffs, keyboard keys). Both ship with the CSS (`fonts/`, variable WOFF2), so no page contacts a font service.
 
 - Page title 20px semibold (22px on detail pages), section 15px, card title 14px, body 13.5px, small 12.5px, caption 12px, overline 11.5px uppercase.
 - Weights: 400 and 500 for text, 600 for titles. Tight tracking (−0.01 to −0.02em) only on titles 20px and up.

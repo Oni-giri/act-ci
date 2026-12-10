@@ -713,6 +713,14 @@ The dependency cache test also needs `ACT_CI_TEST_CACHE_ADDRESS`: an IPv4 addres
 python3 scripts/level3_smoke_test.py
 ```
 
+### Design system (Omakase)
+
+The admin pages use [Omakase](https://github.com/Oni-giri/omakase-design). `src/act_ci/static/omakase/` (CSS, self-hosted fonts, docs) and `frontend/src/omakase/` (React components) are copies of one release, written by one script; don't edit them. The version is in each folder's `VERSION`. To update, run the script, then apply the "Upgrade steps" in `CHANGELOG.md` and bump `?v=` where the templates link `omakase.css`:
+
+```bash
+python3 scripts/update_omakase.py https://github.com/Oni-giri/omakase-design --ref v0.3.0
+```
+
 ### UI speed
 
 `scripts/ui_bench` measures page loads, page changes and live updates of the admin UI in Chromium, with 200 test runs and a growing 2 MiB log. It doesn't use Docker. See [scripts/ui_bench/README.md](scripts/ui_bench/README.md).
