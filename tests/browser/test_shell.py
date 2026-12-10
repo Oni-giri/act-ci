@@ -186,7 +186,7 @@ def _axe(page: Any) -> list[dict[str, Any]]:
     result = page.evaluate("""async () => {
       const r = await axe.run(document, { resultTypes: ["violations"] });
       return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help,
-        nodes: v.nodes.map((n) => n.target.join(" ")).slice(0, 5) }));
+        nodes: v.nodes.map((n) => n.target.join(" ") + " " + (n.any[0]?.message ?? "")).slice(0, 5) }));
     }""")
     return [v for v in result if v["impact"] in ("serious", "critical")]
 
