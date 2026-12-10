@@ -16,10 +16,6 @@ from act_ci.spa import HASHED_CACHE_CONTROL
 
 pytestmark = pytest.mark.browser
 
-# omakase.css still @imports Google Fonts, which the CSP blocks. ACT-42 removes the @import
-# (self-hosted fonts); delete this allowance then.
-KNOWN_UNTIL_ACT_42 = "fonts.googleapis.com"
-
 INIT_SCRIPT = """
 (() => {
   try { localStorage.setItem("om-theme", "dark"); } catch (e) {}
@@ -35,10 +31,6 @@ INIT_SCRIPT = """
   }).observe(document, { childList: true, subtree: true });
 })();
 """
-
-
-def _ours(messages: list[str]) -> list[str]:
-    return [m for m in messages if KNOWN_UNTIL_ACT_42 not in m]
 
 
 def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
@@ -101,9 +93,9 @@ def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
         assert h["vary"] == "Accept-Encoding", url
         assert h["content-type"].startswith(("text/javascript", "text/css")), url
 
-    # Nothing of ours was blocked, and the console is clean.
-    assert _ours(page.evaluate("window.__csp")) == []
-    assert _ours(errors) == []
+    # Nothing was blocked (no outside requests), and the console is clean.
+    assert page.evaluate("window.__csp") == []
+    assert errors == []
     context.close()
 
 
