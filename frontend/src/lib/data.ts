@@ -29,8 +29,15 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
 }
 
 /**
- * True when a login proxy redirected a request. The app can't continue then: queries throw it to
- * the route's error page (see queryClient.ts), which asks the user to reload and sign in.
+ * True when a login proxy redirected a request. For a query the app can't continue: it's thrown
+ * to the route's error page (see queryClient.ts), after one automatic reload at most. For an
+ * action nothing reloads; the form shows it with <ActionError>, whose "Sign in again" link the
+ * user opens when ready (in a new tab, to keep what they typed).
+ *
+ * The pattern for every form (ACT-46 onwards):
+ *
+ *   const save = useSaveRepo();                    // a useMutation hook in this file
+ *   <form onSubmit={...save.mutate(values)}> ... <ActionError error={save.error} /> </form>
  */
 export function isLoginRedirect(error: unknown): boolean {
   return error instanceof ApiError && error.code === LOGIN_REDIRECT;

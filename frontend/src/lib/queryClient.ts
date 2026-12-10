@@ -13,7 +13,9 @@ export function createQueryClient(): QueryClient {
         // A login redirect stops the app: show the full-page error rather than a stale page.
         throwOnError: (error) => isLoginRedirect(error),
       },
-      mutations: { retry: false, throwOnError: (error) => isLoginRedirect(error) },
+      // Actions keep their errors, login redirects included, for the form to show inline
+      // (components/ActionError.tsx), so nothing the user typed is lost.
+      mutations: { retry: false },
     },
   });
 }

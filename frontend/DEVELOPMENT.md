@@ -95,7 +95,10 @@ rm -rf ../src/act_ci/static/app && cp -r dist ../src/act_ci/static/app
   A missing code file reloads the page once per build per tab, then shows an error.
 - When a login proxy (such as Umbrel's) redirects an `/admin/api` request, the app reloads the
   page so the proxy can show its login, at most once every 30 seconds per tab (never without
-  `sessionStorage`). Otherwise it shows a full-page "Sign in again" error.
+  `sessionStorage`). Otherwise it shows a full-page "Sign in again" error. That's for reading
+  data only: an action (POST, PUT, DELETE) never reloads or replaces the page, so nothing typed is
+  lost. Its form shows the error with `<ActionError error={mutation.error} />`, whose "Sign in
+  again" link the user opens when ready. Every form uses `ActionError`.
 
 The theme script in `index.html` is a copy of the one in `templates/base.html` (the `om-theme`
 setting). Change both together. The CSP hash is computed from the built file, never by hand.

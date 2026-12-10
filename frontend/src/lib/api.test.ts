@@ -158,16 +158,35 @@ describe("login redirects never loop", () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
-  it("queries and actions throw it to the full-page error, and nothing else", () => {
+  it("queries throw it to the full-page error, and nothing else", () => {
     const options = createQueryClient().getDefaultOptions();
-    const redirect = new ApiError(0, "x", "login_redirect");
-    for (const throwOnError of [options.queries?.throwOnError, options.mutations?.throwOnError]) {
-      expect(typeof throwOnError).toBe("function");
-      const decide = throwOnError as (error: unknown, query?: unknown) => boolean;
-      expect(decide(redirect, undefined)).toBe(true);
-      expect(decide(new ApiError(401, "x", "login_required"), undefined)).toBe(false);
-      expect(decide(new ApiError(0, "Network error"), undefined)).toBe(false);
-      expect(decide(new Error("boom"), undefined)).toBe(false);
+    const decide = options.queries?.throwOnError as (error: unknown, query?: unknown) => boolean;
+    expect(typeof decide).toBe("function");
+    expect(decide(new ApiError(0, "x", "login_redirect"), undefined)).toBe(true);
+    expect(decide(new ApiError(401, "x", "login_required"), undefined)).toBe(false);
+    expect(decide(new ApiError(0, "Network error"), undefined)).toBe(false);
+    expect(decide(new Error("boom"), undefined)).toBe(false);
+  });
+
+  it("actions never replace the page: their errors stay with the form", () => {
+    const options = createQueryClient().getDefaultOptions();
+    expect(options.mutations?.throwOnError ?? false).toBe(false);
+  });
+
+  it("an action never reloads by itself, so what the user typed isn't lost", async () => {
+    const storage = memoryStorage();
+    vi.spyOn(browser, "sessionStorage").mockReturnValue(storage as unknown as Storage);
+    const reload = vi.spyOn(browser, "reload").mockImplementation(() => undefined);
+    vi.stubGlobal("fetch", vi.fn(async () => opaqueRedirect()));
+    for (const method of ["POST", "PUT", "DELETE"] as const) {
+      const error = await apiRequest("/runs", { method, body: { a: 1 } }).catch((e: unknown) => e);
+      expect(error).toMatchObject({ status: 0, code: "login_redirect" });
+      expect((error as Error).message).toMatch(/wasn't saved/);
     }
+    expect(reload).not.toHaveBeenCalled();
+    expect(storage.values.size).toBe(0);
+    // A GET in the same tab still reloads (once).
+    await apiRequest("/shell").catch(() => undefined);
+    expect(reload).toHaveBeenCalledOnce();
   });
 });

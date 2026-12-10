@@ -11,6 +11,11 @@ export const browser = {
     }
   },
 
+  /** This page's address within the site, for links back to it. */
+  here(): string {
+    return window.location.pathname + window.location.search + window.location.hash;
+  },
+
   reload(): void {
     window.location.reload();
   },

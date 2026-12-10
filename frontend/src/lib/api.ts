@@ -81,8 +81,9 @@ export async function apiRequest<T>(
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(init.body);
   }
+  const method = init.method ?? "GET";
   const response = await deps.fetch(API_BASE + path, {
-    method: init.method ?? "GET",
+    method,
     headers,
     body,
     credentials: "same-origin",
@@ -92,6 +93,15 @@ export async function apiRequest<T>(
     signal: init.signal,
   });
   if (response.type === "opaqueredirect") {
+    // An action (POST, PUT, DELETE) never reloads: the user would lose what they typed. Its form
+    // shows the error with a "Sign in again" link (components/ActionError.tsx).
+    if (method !== "GET") {
+      throw new ApiError(
+        0,
+        "Your login has expired, so this wasn't saved. Sign in again, then try again.",
+        LOGIN_REDIRECT,
+      );
+    }
     const reloading = deps.onLoginRedirect();
     throw new ApiError(
       0,
