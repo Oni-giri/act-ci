@@ -46,10 +46,10 @@ from act_ci.admin_auth import (
     set_csrf_cookie,
 )
 from act_ci.admin_views import shell_summary
-from act_ci.security import CsrfSigner
 from act_ci.log_cursors import CURSOR_CHARS
 from act_ci.log_reads import json_response
 from act_ci.models import ApiError
+from act_ci.security import CsrfSigner
 
 ADMIN_API_PREFIX = "/admin/api"
 
