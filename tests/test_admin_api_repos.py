@@ -148,13 +148,11 @@ def test_repos_lists_everything_the_page_shows_and_no_secret_values(api: Api) ->
     assert [s.state for s in data.slots] == ["off"] * len(data.slots) and data.slots
 
 
-def test_repos_matches_the_server_page(api: Api) -> None:
-    """The Jinja page builds its rows with the same function."""
+def test_repo_rows_list_secret_names_only(api: Api) -> None:
     _create(api, secrets_text="A=1")
-    page = api.client.get("/repos?edit=1")
-    assert page.status_code == 200 and "Edit repository · app" in page.text
     row = api.row("app")
     assert repo_view(row, api.app.state.settings, 0).secret_keys == ["A"]
+    assert api.get("/repos").json()["repos"][0]["secret_keys"] == ["A"]
 
 
 def test_slot_statuses_and_the_docker_switch_follow_the_server(test_settings: Settings) -> None:

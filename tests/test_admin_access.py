@@ -1,4 +1,5 @@
-"""Without a password, jobs and other computers can't open any admin page or form."""
+"""Without a password, jobs and other computers can't open any admin page, form or /admin/api
+request."""
 
 from __future__ import annotations
 
@@ -25,9 +26,14 @@ from act_ci.admin_access import (
     default_gateways,
     parse_login_proxies,
 )
+from act_ci.admin_api_routers import ADMIN_API_ROUTERS
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.app import create_app
+from act_ci.backup_routes import backup_router
 from act_ci.config import Settings, load_settings
+from act_ci.spa import SPA_PAGE_PATTERNS
 from act_ci.ui_routes import ui_router
+from tests.spa_build import INDEX_MARKER, serve_fake_build
 
 GATEWAY, SIDECAR, LAN = "172.18.0.1", "172.18.0.2", "192.168.1.20"
 OPEN_PATHS = ("/healthz", "/ui-assets/")
@@ -54,6 +60,13 @@ def network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return routes
 
 
+def _app(settings: Settings) -> FastAPI:
+    """The app, serving a fake React build so its page URLs return index.html."""
+    app = create_app(settings)
+    serve_fake_build(app, settings.data_dir.parent / "spa-build")
+    return app
+
+
 def _client(app: FastAPI, peer: str, host: str = "localhost:8755") -> TestClient:
     return TestClient(
         app, base_url=f"http://{host}", client=(peer, 40000), follow_redirects=False
@@ -68,8 +81,18 @@ def _status(
     proxies: str = "",
     host: str = "localhost:8755",
 ) -> int:
+    """The status of a page (``/tokens``) and of ``/admin/api/session``: always the same."""
     settings = dataclasses.replace(settings, login_proxies=parse_login_proxies(proxies))
-    return _client(create_app(settings), peer, host).get("/tokens", headers=headers).status_code
+    client = _client(_app(settings), peer, host)
+    page = client.get("/tokens", headers=headers)
+    api = client.get("/admin/api/session", headers=headers)
+    assert page.status_code == api.status_code, (page.status_code, api.status_code)
+    if page.status_code == 200:
+        assert INDEX_MARKER in page.text and "csrf_token" in api.json()
+    else:
+        assert page.json() == {"detail": REFUSED_MESSAGE}
+        assert api.json() == {"detail": REFUSED_MESSAGE, "code": "access_refused"}
+    return page.status_code
 
 
 @pytest.mark.parametrize("peer", ["127.0.0.1", "127.5.5.5", "::1", "::ffff:127.0.0.1", GATEWAY])
@@ -150,50 +173,79 @@ def test_listed_login_proxies_are_allowed_by_connection_address_only(
         assert status(peer, "gateway,10.9.0.0/24") == 403
 
 
-def _request_url(route: APIRoute) -> str:
-    return re.sub(r"\{[^}]+\}", "1", route.path)
+def _request_url(path: str) -> str:
+    return re.sub(r"\{[^}]+\}", "1", path)
 
 
-def _ui_requests() -> list[tuple[str, str]]:
-    return sorted(
-        (method, _request_url(route))
-        for route in ui_router.routes
+def _admin_requests() -> list[tuple[str, str]]:
+    """Every admin page URL, the server's own admin routes (login, logout, downloads), and every
+    /admin/api route (the forms' replacements), as (method, URL)."""
+    pages = [("GET", _request_url(p)) for p in SPA_PAGE_PATTERNS]
+    server = [
+        (method, _request_url(route.path))
+        for router in (ui_router, backup_router)
+        for route in router.routes
         if isinstance(route, APIRoute)
         for method in route.methods
-    )
+    ]
+    api = [
+        (method, _request_url(route.path))
+        for router in ADMIN_API_ROUTERS
+        for route in router.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods
+    ]
+    return sorted({*pages, *server, *api, ("GET", "/no-such-page")})
 
 
 def test_every_admin_page_and_form_is_refused_to_jobs(test_settings: Settings) -> None:
-    app = create_app(test_settings)
+    app = _app(test_settings)
     svc = app.state.service
-    requests = _ui_requests()
-    assert ("POST", "/tokens") in requests and ("GET", "/runs/1/live") in requests
-    assert len(requests) >= 20
+    requests = _admin_requests()
+    for expected in (("GET", "/tokens"), ("GET", "/runs/1"), ("POST", "/login"),
+                     ("POST", "/logout"), ("GET", "/runs/1/artifacts/1"),
+                     ("POST", "/backup/download"), ("POST", "/admin/api/tokens"),
+                     ("POST", "/admin/api/runs"), ("PUT", "/admin/api/repos/1"),
+                     ("GET", "/admin/api/runs/1/logs")):
+        assert expected in requests, expected
+    assert len(requests) >= 50
 
     # A valid CSRF cookie and token, as if a job had somehow got them.
     local = _client(app, "127.0.0.1")
-    page = local.get("/tokens").text
-    match = re.search(r'name="csrf_token" value="([^"]+)"', page)
-    assert match is not None
+    token = local.get("/admin/api/session").json()["csrf_token"]
     job = _client(app, SIDECAR)
     for name, value in local.cookies.items():
         job.cookies.set(name, value)
-    form = {"csrf_token": match.group(1), "name": "job", "role": "operator", "password": "x"}
+    form = {"csrf_token": token, "name": "job", "role": "operator", "password": "x"}
+    body = {"name": "job", "role": "operator"}
+    headers = {CSRF_HEADER: token, "Origin": "http://localhost:8755", "Accept": "text/html"}
     for method, url in requests:
-        resp = job.request(method, url, data=form if method == "POST" else None)
+        if url.startswith("/admin/api/"):
+            resp = job.request(method, url, json=None if method == "GET" else body,
+                               headers=headers)
+        else:
+            resp = job.request(method, url, data=None if method == "GET" else form,
+                               headers=headers)
         if url.startswith(OPEN_PATHS):
             assert resp.status_code in (200, 404), (method, url)
             continue
+        assert INDEX_MARKER not in resp.text
+        if url == "/no-such-page":  # the plain 404, not the app's "Page not found" page
+            assert resp.status_code == 404
+            continue
         assert resp.status_code == 403, (method, url)
-        assert resp.json() == {"detail": REFUSED_MESSAGE}
+        assert resp.json()["detail"] == REFUSED_MESSAGE, (method, url)
+        assert INDEX_MARKER not in resp.text
         assert "set-cookie" not in resp.headers
     assert svc.list_tokens() == []
-    resp = local.post("/tokens", data=form)
-    assert resp.status_code == 201  # the same form works from this computer
+    # The same request works from this computer.
+    resp = local.post("/admin/api/tokens", json=body, headers=headers)
+    assert resp.status_code == 201
+    assert [t["name"] for t in svc.list_tokens()] == ["job"]
 
 
 def test_api_and_mcp_still_work_from_anywhere_with_a_token(test_settings: Settings) -> None:
-    app = create_app(test_settings)
+    app = _app(test_settings)
     _, token = app.state.service.create_token(name="agent", role="viewer")
     bearer = {"Authorization": f"Bearer {token}"}
     for peer in (SIDECAR, LAN, GATEWAY):
@@ -205,20 +257,24 @@ def test_api_and_mcp_still_work_from_anywhere_with_a_token(test_settings: Settin
         assert client.get("/api/v1/repos").status_code == 401
         assert client.post("/mcp", json=ping).status_code == 401
         assert client.get("/tokens", headers=bearer).status_code == 403
+        assert client.get("/admin/api/session", headers=bearer).status_code == 403
 
 
 def test_with_a_password_everyone_must_log_in(test_settings: Settings) -> None:
     settings = dataclasses.replace(
         test_settings, admin_password_env="correct-horse", login_proxies=("gateway",)
     )
-    app = create_app(settings)
+    app = _app(settings)
     forwarded = {"X-Forwarded-For": LAN, "X-Forwarded-Host": "act-ci.example"}
     for peer in (SIDECAR, LAN, GATEWAY, "127.0.0.1"):
         client = _client(app, peer, "act-ci.example")
         for headers in ({}, forwarded):
             resp = client.get("/tokens", headers=headers)
             assert resp.status_code == 303 and resp.headers["location"].startswith("/login")
-            assert client.post("/tokens", headers=headers).status_code == 401
+            for method in ("GET", "POST"):
+                resp = client.request(method, "/admin/api/tokens", headers=headers)
+                assert resp.status_code == 401, method
+                assert resp.json()["code"] == "login_required"
             assert client.get("/login", headers=headers).status_code == 200
 
 
@@ -358,6 +414,8 @@ def test_compose_files_keep_every_sidecar_on_its_own_network(name: str) -> None:
 
 
 def test_refused_message_explains_what_to_do(test_settings: Settings) -> None:
-    body = _client(create_app(test_settings), LAN).get("/").json()
-    for text in ("ACT_CI_ADMIN_PASSWORD", "ACT_CI_LOGIN_PROXIES", "localhost"):
-        assert text in json.dumps(body)
+    client = _client(_app(test_settings), LAN)
+    for url in ("/", "/admin/api/session"):
+        body = client.get(url).json()
+        for text in ("ACT_CI_ADMIN_PASSWORD", "ACT_CI_LOGIN_PROXIES", "localhost"):
+            assert text in json.dumps(body), url

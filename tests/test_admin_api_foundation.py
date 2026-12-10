@@ -499,8 +499,8 @@ def test_every_admin_api_response_carries_the_build_id(test_settings: Settings, 
     check(_post(c, token, headers={"Sec-Fetch-Site": "cross-site"}), 403)
     check(_post(c, token), 200)
     check(c.get("/admin/api/runs/run_missing"), 404)
-    # Pages don't get it (index.html has its own <meta>), nor /api/v1.
-    assert "x-act-ci-build" not in c.get("/runs").headers
+    # Pages (index.html) carry it too; /api/v1 doesn't.
+    check(c.get("/runs"), 200)
     assert "x-act-ci-build" not in c.get("/api/v1/repos").headers
     # A new build is noticed without a restart.
     write_build(dist, build="feedfacefeedface")
@@ -526,7 +526,7 @@ def test_no_build_header_without_a_build(api: TestClient) -> None:
     assert "x-act-ci-build" not in api.get("/admin/api/shell").headers
 
 
-# ---- /shell: the same numbers as the pages' sidebar ----
+# ---- /shell: the same numbers as the old pages' sidebar ----
 
 
 def _old_sidebar(svc) -> dict[str, Any]:
@@ -553,42 +553,6 @@ def _old_sidebar(svc) -> dict[str, Any]:
     }
 
 
-def _jinja_sidebar(html: str) -> dict[str, Any]:
-    """The numbers the pages' sidebar shows."""
-    nav = html.split('<nav class="om-sidebar"', 1)[1].split("</nav>", 1)[0]
-
-    def count_after(label: str) -> int:
-        m = re.search(re.escape(label) + r'\s*<span class="om-count">(\d+)</span>', nav)
-        assert m, label
-        return int(m.group(1))
-
-    needs = re.search(r'om-count-danger">(\d+)<span class="om-sr"> runs needing you', nav)
-    blocked = re.search(r'om-count-danger">(\d+)<span class="om-sr"> blocked requests', nav)
-    repos = re.findall(
-        r'<span class="om-proj" style="--p:var\(--project-(\w+)\)">([^<]+)</span>\s*'
-        r'<span class="om-count">(\d+)</span>', nav)
-    return {
-        "runs": count_after("Runs"),
-        "needs_you": int(needs.group(1)) if needs else 0,
-        "repos_count": count_after("Repositories"),
-        "tokens": count_after("API tokens"),
-        "blocked": int(blocked.group(1)) if blocked else 0,
-        "repos": [(name, color, int(n)) for color, name, n in repos],
-    }
-
-
-def _json_sidebar(shell: dict[str, Any]) -> dict[str, Any]:
-    c = shell["counts"]
-    return {
-        "runs": c["runs"],
-        "needs_you": c["needs_you"] if c["needs_you_failed"] else 0,
-        "repos_count": c["repos"],
-        "tokens": c["active_tokens"],
-        "blocked": c["blocked_requests"],
-        "repos": [(r["name"], r["color"], r["run_count"]) for r in shell["repos"]],
-    }
-
-
 def _add_runs(app: FastAPI, n: int, *, repo: str, status: str, ref: str = "main",
               job_filter: str | None = None) -> None:
     db = app.state.db
@@ -608,8 +572,6 @@ def _add_runs(app: FastAPI, n: int, *, repo: str, status: str, ref: str = "main"
 def _check_sidebars_match(c: TestClient) -> dict[str, Any]:
     app = c.app
     shell = c.get("/admin/api/shell").json()
-    jinja = _jinja_sidebar(c.get("/runs").text)
-    assert _json_sidebar(shell) == jinja
     old = _old_sidebar(app.state.service)
     summary = shell_summary(app.state.db)
     assert [dataclasses.asdict(r) | {"color": f"var(--project-{r.color})"} for r in summary.repos] \
@@ -618,10 +580,18 @@ def _check_sidebars_match(c: TestClient) -> dict[str, Any]:
             summary.active_tokens, summary.blocked_requests) == (
         old["runs"], old["needs_you"], old["needs_you_failed"], old["repos_count"],
         old["tokens"], old["blocked"])
+    counts = shell["counts"]
+    assert (counts["runs"], counts["needs_you"], counts["needs_you_failed"], counts["repos"],
+            counts["active_tokens"], counts["blocked_requests"]) == (
+        old["runs"], old["needs_you"], old["needs_you_failed"], old["repos_count"],
+        old["tokens"], old["blocked"])
+    assert [(r["id"], r["name"], f"var(--project-{r['color']})", r["run_count"])
+            for r in shell["repos"]] == [
+        (r["id"], r["name"], r["color"], r["run_count"]) for r in old["repos"]]
     return shell
 
 
-def test_shell_matches_the_pages_sidebar_on_bench_data(test_settings: Settings) -> None:
+def test_shell_matches_the_old_sidebar_on_bench_data(test_settings: Settings) -> None:
     from scripts.ui_bench import seed
 
     app = _app(test_settings)

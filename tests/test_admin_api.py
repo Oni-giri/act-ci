@@ -1,5 +1,5 @@
 """``/admin/api`` uses the admin pages' access rules and answers with JSON (ACT-43), and every
-HTML page refuses to be shown in a frame."""
+HTML response (the app's pages, login, not found, not built) refuses to be shown in a frame."""
 
 from __future__ import annotations
 
@@ -27,6 +27,8 @@ from act_ci.admin_api import (
 from act_ci.app import create_app
 from act_ci.config import Settings
 from act_ci.log_reads import MAX_CONCURRENT_LOG_READS
+from act_ci.spa import SPA_PAGE_PATTERNS
+from tests.spa_build import INDEX_MARKER
 
 PASSWORD = "correct-horse-battery"
 STEPS = json.dumps([{"job_id": "build", "step_id": "s1", "cursor": None}])
@@ -221,19 +223,38 @@ def test_successful_responses_are_no_store_too(client: TestClient) -> None:
 
 
 def _has_frame_headers(resp: Any) -> bool:
-    return all(resp.headers.get(name) == value for name, value in FRAME_HEADERS)
+    """The frame headers, or a stricter policy of the response's own with frame-ancestors 'none'
+    (the app's index.html, the missing-build page)."""
+    for name, value in FRAME_HEADERS:
+        sent = resp.headers.get(name, "")
+        if name == "content-security-policy":
+            if value not in [d.strip() for d in sent.split(";")]:
+                return False
+        elif sent != value:
+            return False
+    return True
 
 
 def test_every_html_page_refuses_frames(client: TestClient, test_settings: Settings) -> None:
+    """Every HTML response left: each page URL (the app's index.html), the not-found page, the
+    login page and the page that says the app isn't built."""
     run_id = _add_run(client.app)
-    for url in ("/", "/runs", f"/runs/{run_id}", "/repos", "/tokens", "/activity", "/impact",
-                "/backup", "/github"):
+    urls = [re.sub(r"\{[^}]+\}", "1", p) for p in SPA_PAGE_PATTERNS] + [f"/runs/{run_id}"]
+    for url in urls:
         resp = client.get(url)
         assert resp.status_code == 200, url
         assert resp.headers["content-type"].startswith("text/html")
+        assert INDEX_MARKER in resp.text
         assert _has_frame_headers(resp), url
-    for url in ("/healthz", f"/runs/{run_id}/live"):
-        assert client.get(url).headers["content-type"] == "application/json"
+    for url in ("/no-such-page", f"/runs/{run_id}/live"):
+        missing = client.get(url, headers={"Accept": "text/html"})
+        assert missing.status_code == 404 and INDEX_MARKER in missing.text, url
+        assert _has_frame_headers(missing), url
+    assert client.get("/healthz").headers["content-type"] == "application/json"
+
+    unbuilt = TestClient(create_app(test_settings)).get("/runs")
+    assert unbuilt.status_code == 503 and unbuilt.headers["content-type"].startswith("text/html")
+    assert _has_frame_headers(unbuilt)
 
     app = _password_app(test_settings)
     signed_out = TestClient(app, follow_redirects=False)
@@ -288,6 +309,11 @@ async def test_log_and_report_reads_use_the_shared_pool(
     """At most MAX_CONCURRENT_LOG_READS at once, shared with the other log reads."""
     run_id = _add_run(app_instance)
     db = app_instance.state.service.db
+    # A failed step: the report then reads every log.
+    db.upsert_step_log(
+        run_id, job_id="build", job_name="Build", step_id="s1", step_name="Test",
+        status="failed", append_text="",
+    )
     release = threading.Event()
     started: list[str] = []
     real_get, real_list = db.get_step_log, db.list_run_steps
@@ -305,7 +331,9 @@ async def test_log_and_report_reads_use_the_shared_pool(
     monkeypatch.setattr(db, "get_step_log", slow_get)
     monkeypatch.setattr(db, "list_run_steps", slow_list)
     transport = httpx.ASGITransport(app=app_instance)
-    urls = [f"/admin/api/runs/{run_id}/logs?steps={STEPS}"] * 3 + [f"/runs/{run_id}/live"]
+    urls = [f"/admin/api/runs/{run_id}/logs?steps={STEPS}"] * 3 + [
+        f"/admin/api/runs/{run_id}/report"
+    ]
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
         tasks = [asyncio.create_task(http.get(url)) for url in urls]
         try:
