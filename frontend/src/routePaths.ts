@@ -27,6 +27,10 @@ export const routeTree = [
         id: "pages",
         children: [
           { id: "home", index: true },
+          // Repositories (ACT-48); ?edit=<id> opens a repository's form.
+          { id: "repos", path: "repos" },
+          { id: "repo-limits", path: "repos/:repoId/limits" },
+          { id: "repo-schedules", path: "repos/:repoId/schedules" },
           { id: "impact", path: "impact" },
           { id: "tokens", path: "tokens" },
           { id: "github", path: "github" },

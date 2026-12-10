@@ -3,7 +3,8 @@ import { isLoginRedirect, shellQuery, shouldRetry } from "./data";
 
 export function createQueryClient(): QueryClient {
   // Refresh the sidebar's counts after every action, whatever its outcome (rule 4): a failed one
-  // may still have changed something.
+  // may still have changed something. useAction (lib/action.ts), which every page uses, does this
+  // itself; this covers any useMutation still to come.
   const mutationCache = new MutationCache({
     onSettled: () => client.invalidateQueries({ queryKey: shellQuery.queryKey }),
   });

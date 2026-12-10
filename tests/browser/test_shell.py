@@ -179,7 +179,11 @@ def test_sidebar_links_load_the_server_pages(shell_app: LiveApp, open_page: Any)
     page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
     page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^Repositories")).click()
     page.wait_for_url(f"{shell_app.url}/repos")
-    assert page.locator("form[action='/repos']").count() >= 1 or "Repositories" in page.title()
+    # The server's page, or the app's once it has one (ACT-48): either way, the Repositories page.
+    # (Not wait_for_function: its polling evaluates a string, which the server page's CSP refuses.)
+    from playwright.sync_api import expect  # here, not at the top: Level 1 imports this file without Playwright
+
+    expect(page).to_have_title(re.compile(r"^Repositories"))
 
 
 def test_themes_light_dark_and_auto_without_a_flash(shell_app: LiveApp, open_page: Any) -> None:

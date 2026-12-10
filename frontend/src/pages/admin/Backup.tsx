@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { ActionButton } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminCard, AdminHeader, AdminPage } from "../../components/AdminParts";
 import { PageLoading } from "../../components/Loading";
@@ -139,6 +140,7 @@ function Download({
   // expired, and a form isn't retried.
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (busy) return;
     const form = event.currentTarget;
     setPreparing(true);
     setError(null);
@@ -179,9 +181,10 @@ function Download({
             {inProgress ? "A backup is being made." : done ? "The backup is made: your browser saves the file." : ""}
           </p>
           <div className="act-adm-actions">
-            <button type="submit" className="om-btn om-btn-p" disabled={busy}>
+            {/* Never `disabled`, so the focus stays on it while the backup is made. */}
+            <ActionButton type="submit" variant="primary" off={busy}>
               {inProgress ? "A backup is being made…" : "Download backup"}
-            </button>
+            </ActionButton>
           </div>
         </div>
       </form>
