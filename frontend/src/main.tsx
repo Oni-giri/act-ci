@@ -5,8 +5,10 @@ import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { reloadOnNewBuild } from "./lib/buildWatch";
 import { LinkProvider } from "./lib/links";
+import { AppRoutesProvider } from "./lib/nav";
 import { createPrefetcher } from "./lib/prefetch";
 import { createQueryClient } from "./lib/queryClient";
+import "./app.css";
 import { createRouterLink } from "./lib/routerLink";
 import { routes } from "./routes";
 
@@ -19,7 +21,9 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <LinkProvider component={RouterLink}>
-        <RouterProvider router={router} />
+        <AppRoutesProvider routes={routes}>
+          <RouterProvider router={router} />
+        </AppRoutesProvider>
       </LinkProvider>
     </QueryClientProvider>
   </StrictMode>,

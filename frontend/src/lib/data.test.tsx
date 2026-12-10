@@ -340,7 +340,7 @@ describe("signed out: the page and what was typed stay", () => {
   }
 
   async function type(view: HTMLElement, text: string) {
-    const input = view.querySelector("input")!;
+    const input = view.querySelector<HTMLInputElement>("input[aria-label=Name]")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -367,7 +367,7 @@ describe("signed out: the page and what was typed stay", () => {
   it("a 401 from a poll keeps the page, its data and what was typed, and shows a banner", async () => {
     const { client, view } = await signedOutByAPoll();
     expect(view.querySelector("h1")?.textContent).toBe("Page 3");
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
     expect(client.getQueryData(shellQuery.queryKey)).toBeDefined(); // the cache isn't cleared
     const alert = banner(view)!;
     expect(alert.textContent).toContain("Your login has ended");
@@ -395,7 +395,7 @@ describe("signed out: the page and what was typed stay", () => {
     await act(async () => client.prefetchQuery(getQuery("/admin/api/runs/{run_id}", { run_id: "run_1" })));
     expect(server.fetch.mock.calls.length).toBe(before);
     expect(appBlock()).toBeNull();
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
   });
 
   it("a 401 from a submit keeps the form and shows the error inline, with a new-tab link", async () => {
@@ -405,7 +405,7 @@ describe("signed out: the page and what was typed stay", () => {
     await settle();
     await type(view, "my-repo");
     server.state.signedIn = false;
-    await act(async () => view.querySelector("form")!.requestSubmit());
+    await act(async () => view.querySelector("main form")!.requestSubmit());
     await settle();
     const inline = [...view.querySelectorAll('[role="alert"]')].find((el) => el.textContent?.includes("wasn't saved"))!;
     expect(inline.textContent).toContain("Your login has ended, so this wasn't saved.");
@@ -413,7 +413,7 @@ describe("signed out: the page and what was typed stay", () => {
     expect(link.getAttribute("href")).toBe("/login?next=%2Frepos%3Fedit%3D3");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(view.querySelector("h1")?.textContent).toBe("Page 3");
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
     expect(appBlock()).toBeNull();
   });
 
@@ -427,7 +427,7 @@ describe("signed out: the page and what was typed stay", () => {
     expect(server.calls("/session")).toBe(sessions + 1);
     expect(banner(view)).toBeNull();
     expect(view.querySelector("h1")?.textContent).toBe("Page 4");
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
     // Polling again.
     const shells = server.calls("/shell");
     await act(async () => vi.advanceTimersByTimeAsync(SHELL_POLL_MS));
@@ -439,15 +439,15 @@ describe("signed out: the page and what was typed stay", () => {
     const visibility = vi.spyOn(document, "visibilityState", "get");
     visibility.mockReturnValue("hidden");
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
-    // Still out: hiding the tab checks nothing.
-    expect(server.calls("/session")).toBe(0);
+    // Still out: hiding the tab checks nothing (1: the shell's first load).
+    expect(server.calls("/session")).toBe(1);
     server.state.signedIn = true; // signed in in the other tab
     visibility.mockReturnValue("visible");
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     await settle();
-    expect(server.calls("/session")).toBe(1);
+    expect(server.calls("/session")).toBe(2);
     expect(banner(view)).toBeNull();
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
   });
 
   it("the banner's link checks once too, and focus right after shares that check", async () => {
@@ -459,7 +459,7 @@ describe("signed out: the page and what was typed stay", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await settle();
-    expect(server.calls("/session")).toBe(1);
+    expect(server.calls("/session")).toBe(2); // the shell's first load, then one check
     expect(banner(view)).not.toBeNull();
   });
 
@@ -480,7 +480,8 @@ describe("signed out: the page and what was typed stay", () => {
     await act(async () => tryAgain().click()); // straight away: a button always checks
     await settle();
     expect(view.querySelector("h1")?.textContent).toBe("Page 3");
-    expect(server.calls("/session")).toBe(2);
+    // The first load, two checks, then the session query itself (it had nothing to show).
+    expect(server.calls("/session")).toBe(4);
   });
 
   it("a full-page tab recovers by itself on focus after signing in in another tab", async () => {
@@ -513,7 +514,7 @@ describe("signed out: the page and what was typed stay", () => {
     await settle();
     expect(appBlock()).toBeNull();
     expect(view.querySelector("h1")?.textContent).toBe("Page 3");
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
     expect(view.querySelector('[data-testid="later"]')?.textContent).toBe("loading");
     expect(banner(view)).not.toBeNull();
     expect(server.fetch.mock.calls.length).toBe(before); // nothing sent while out

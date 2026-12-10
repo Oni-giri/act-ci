@@ -1,0 +1,332 @@
+/* The app shell's own styles, on top of omakase.css (loaded by index.html). The server's pages
+   keep theirs inline in templates/base.html; the app can't (its CSP allows no inline styles), so
+   they live here, bundled with the app. Phone layout below 860px, as on the server's pages. */
+
+body {
+  background-attachment: fixed;
+}
+
+.om-page-col {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+/* ---- Sidebar ---- */
+
+.act-sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100dvh;
+  align-self: flex-start;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.act-sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.act-brand {
+  text-decoration: none;
+  color: var(--ink);
+}
+
+.act-brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.om-nav .om-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.om-nav > svg {
+  flex: none;
+}
+
+.act-proj {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.act-proj-sky {
+  --p: var(--project-sky);
+}
+
+.act-proj-pink {
+  --p: var(--project-pink);
+}
+
+.act-proj-amber {
+  --p: var(--project-amber);
+}
+
+.act-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--p);
+  flex: none;
+}
+
+.act-sidebar-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 4px 0;
+  margin-top: 4px;
+  border-top: 1px solid var(--glass-line);
+}
+
+.act-theme {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.act-theme-label {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.act-theme .om-seg {
+  padding: 0 8px;
+  min-height: 28px;
+  font-size: 12.5px;
+}
+
+.act-signout-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+/* ---- Main column ---- */
+
+.act-main:focus {
+  outline: none;
+}
+
+.act-main h1[tabindex="-1"]:focus {
+  outline: none;
+}
+
+.act-main h1[tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.act-skip {
+  position: absolute;
+  left: 12px;
+  top: -48px;
+  z-index: 60;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-modal);
+}
+
+.act-skip:focus {
+  top: 12px;
+}
+
+.act-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 70;
+  background: var(--accent);
+  transform-origin: left;
+  animation: act-progress 1.2s ease-out forwards;
+}
+
+@keyframes act-progress {
+  from {
+    transform: scaleX(0.1);
+  }
+  to {
+    transform: scaleX(0.85);
+  }
+}
+
+.act-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.act-refresh-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+/* ---- Messages (lib/toasts.ts) ---- */
+
+.act-toasts {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: calc(var(--om-overlay-z, 40) + 1000);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+}
+
+.act-toast-region {
+  display: contents;
+}
+
+.act-toast {
+  pointer-events: auto;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.act-toast-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 8px 0;
+}
+
+/* ---- Phone ---- */
+
+.act-mobile-nav {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .om-shell {
+    flex-direction: column;
+  }
+
+  .act-sidebar {
+    display: none;
+  }
+
+  .om-main {
+    padding: 16px 16px 88px;
+  }
+
+  .act-mobile-nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 35;
+    background: var(--glass-strong);
+    backdrop-filter: blur(var(--blur-glass));
+    -webkit-backdrop-filter: blur(var(--blur-glass));
+    border-top: 1px solid var(--glass-line);
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+  }
+
+  .act-mnav {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
+    min-height: 52px;
+    padding: 4px 2px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 11.5px;
+    line-height: 1.2;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .act-mnav > span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .act-mnav-on {
+    color: var(--ink);
+    font-weight: 600;
+    background: var(--surface-inset);
+  }
+
+  .act-toasts {
+    bottom: calc(76px + env(safe-area-inset-bottom));
+  }
+}
+
+/* The phone menu: the whole sidebar as a sheet from the right. */
+.act-sheet-overlay {
+  justify-content: flex-end;
+  align-items: stretch;
+  padding: 0;
+}
+
+.act-sheet {
+  width: min(320px, 88vw);
+  height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+  background: var(--surface);
+  box-shadow: var(--shadow-modal);
+  padding: 16px 14px calc(16px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.act-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.act-sheet-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  flex: 1;
+}
+
+.act-sheet-nav .act-sidebar-scroll {
+  flex: none;
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .act-progress {
+    animation: none;
+    transform: scaleX(0.6);
+  }
+}

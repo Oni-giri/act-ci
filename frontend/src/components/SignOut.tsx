@@ -1,0 +1,20 @@
+import { useSession } from "../lib/data";
+import { useSignOut } from "../lib/signOut";
+
+/**
+ * Sign out: only when password login is on (a login proxy signs out on its own). A real form
+ * POST to /logout with the CSRF token, so the server keeps its own rules.
+ */
+export function SignOutButton() {
+  const session = useSession();
+  const signOut = useSignOut();
+  if (!session.data?.password_login) return null;
+  return (
+    <form method="post" action="/logout" onSubmit={signOut.onSubmit} className="act-signout">
+      <input type="hidden" name="csrf_token" value={signOut.csrfToken ?? ""} />
+      <button type="submit" className="om-btn om-btn-g act-signout-btn" disabled={!signOut.csrfToken}>
+        Sign out
+      </button>
+    </form>
+  );
+}
