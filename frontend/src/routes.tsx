@@ -9,6 +9,7 @@ import { Outlet, type RouteObject } from "react-router";
 import { AppShell } from "./components/AppShell";
 import { Loading } from "./components/Loading";
 import { RouteError } from "./components/RouteError";
+import { activityParams, activityQuery, backupQuery, githubQuery, impactDays, impactQuery, tokensQuery } from "./lib/adminQueries";
 import type { AppRouteHandle } from "./lib/prefetch";
 import { repoIdParam, repoLimitsQuery, repoSchedulesQuery, reposQuery } from "./lib/repos";
 import { routeTree, type RouteId, type RouteSpec } from "./routePaths";
@@ -32,6 +33,22 @@ const parts: Record<RouteId, RouteParts> = {
     lazy: () => import("./pages/repos/RepoSchedules"),
     handle: { prefetch: ({ params }) => repoQueries(params.repoId, repoSchedulesQuery) } satisfies AppRouteHandle,
   },
+  impact: {
+    lazy: () => import("./pages/admin/Impact"),
+    handle: { prefetch: ({ searchParams }) => [impactQuery(impactDays(searchParams))] } satisfies AppRouteHandle,
+  },
+  tokens: { lazy: () => import("./pages/admin/Tokens"), handle: { prefetch: () => [tokensQuery] } satisfies AppRouteHandle },
+  github: { lazy: () => import("./pages/admin/GitHub"), handle: { prefetch: () => [githubQuery] } satisfies AppRouteHandle },
+  activity: {
+    lazy: () => import("./pages/admin/Activity"),
+    handle: {
+      prefetch: ({ searchParams }) => {
+        const { limit, offset } = activityParams(searchParams);
+        return [activityQuery(limit, offset)];
+      },
+    } satisfies AppRouteHandle,
+  },
+  backup: { lazy: () => import("./pages/admin/Backup"), handle: { prefetch: () => [backupQuery] } satisfies AppRouteHandle },
   "not-found": { lazy: () => import("./pages/NotFound") },
 };
 

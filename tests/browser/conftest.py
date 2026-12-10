@@ -36,6 +36,12 @@ TEST_PAGES = {
     "/repos": "/repos",
     "/repos/{repo_id}/limits": "/repos/:repoId/limits",
     "/repos/{repo_id}/schedules": "/repos/:repoId/schedules",
+    # ACT-49's pages.
+    "/tokens": "/tokens",
+    "/activity": "/activity",
+    "/backup": "/backup",
+    "/github": "/github",
+    "/impact": "/impact",
 }
 
 

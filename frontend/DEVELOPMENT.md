@@ -148,6 +148,15 @@ keeps them (in React state only) when it fails. A form that's shown next to poll
 what's typed: it follows the server's changes only in fields that are unchanged, and an edit sends
 only the fields that were changed, so a change made elsewhere meanwhile isn't undone.
 
+Actions that carry a secret (a new API token's value, GitHub tokens, the webhook secret) use
+`useAction` (`lib/admin.ts`) instead of TanStack's `useMutation`: a mutation keeps its variables
+and result in the mutation cache for minutes after the page goes, while `useAction` keeps them in
+the component only. It gives `run`, `pending` and `error` (for `<ActionError>`), updates cached
+data from the server's answer before resolving, and refreshes the sidebar (and any queries it's
+given) afterwards, whatever the outcome. The admin pages use it for all their actions. A page that
+shows a secret clears it on `pagehide` (`flushSync`), so Back can't bring it back from the
+back/forward cache after a full page load.
+
 ## Build output
 
 `npm run build` writes `dist/`:

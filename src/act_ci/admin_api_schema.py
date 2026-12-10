@@ -14,6 +14,7 @@ from fastapi import FastAPI
 
 from act_ci import admin_api_repos
 from act_ci.admin_api import admin_api_router
+from act_ci.admin_api_admin import admin_pages_router
 
 # Fixed, so a release doesn't change the schema file; the app sends its version in /session.
 SCHEMA_TITLE = "Act-CI admin API"
@@ -27,6 +28,7 @@ def admin_openapi() -> dict[str, Any]:
     )
     app.include_router(admin_api_router)
     app.include_router(admin_api_repos.router)
+    app.include_router(admin_pages_router)
     return app.openapi()
 
 

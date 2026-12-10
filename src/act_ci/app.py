@@ -20,6 +20,7 @@ from act_ci import __version__
 from act_ci import admin_api
 from act_ci import admin_api_repos
 from act_ci.admin_access import AdminAccess
+from act_ci.admin_api_admin import admin_pages_router
 from act_ci.api_routes import api_router
 from act_ci.backup import BackupGate, hold_data_dir_lock
 from act_ci.backup_routes import backup_router
@@ -250,6 +251,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(backup_router)
     app.include_router(admin_api.admin_api_router)
     app.include_router(admin_api_repos.router)
+    app.include_router(admin_pages_router)
     # Now that every route is in place: no app page may take another route's URLs.
     app.state.spa.check_pages()
     return app
