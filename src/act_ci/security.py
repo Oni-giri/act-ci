@@ -8,6 +8,7 @@ import heapq
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 import urllib.parse
@@ -122,6 +123,8 @@ def hash_api_token(raw_token: str) -> str:
 
 CSRF_COOKIE_NAME = "act_ci_csrf_sid"
 CSRF_DEFAULT_TTL_SECONDS = 12 * 3600
+# A CSRF session ID: 16 random bytes as lowercase hex (CsrfSigner.generate_session_id).
+_SESSION_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class CsrfSigner:
@@ -139,13 +142,8 @@ class CsrfSigner:
 
     @staticmethod
     def is_valid_session_id(session_id: str | None) -> bool:
-        if not session_id or len(session_id) != 32:
-            return False
-        try:
-            int(session_id, 16)
-            return True
-        except ValueError:
-            return False
+        # Exactly what generate_session_id makes: int(x, 16) would also take "0x…", "-…", "_".
+        return session_id is not None and _SESSION_ID.fullmatch(session_id) is not None
 
     def issue(self, session_id: str = "", *, now: int | None = None) -> str:
         nonce = secrets.token_hex(16)
