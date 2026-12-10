@@ -18,7 +18,7 @@ Covers:
 from __future__ import annotations
 
 import base64
-import re
+import json
 import sqlite3
 import urllib.parse
 from pathlib import Path
@@ -28,6 +28,7 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.mcp_server import ALL_MCP_TOOL_NAMES
 from act_ci.models import Principal, TriggerRunRequest
 from act_ci.security import hash_api_token
@@ -124,6 +125,13 @@ def _seed_world(app_instance, tmp_path: Path) -> dict[str, Any]:
         "clone_secret": "ghp_SuperSecretCloneTokenValue998877",
         "wf_secret": "sec_UltraSensitiveWorkflowSecret_4242",
     }
+
+
+def _admin_api_headers(client: TestClient) -> dict[str, str]:
+    """What the admin app sends with a change: its CSRF token (from /admin/api/session, which
+    also sets the CSRF cookie) and its origin."""
+    token = client.get("/admin/api/session").json()["csrf_token"]
+    return {CSRF_HEADER: token, "Origin": "http://testserver"}
 
 
 def _auth_headers(token: str | None) -> dict[str, str]:
@@ -927,28 +935,23 @@ def test_tokens_shown_once_hashed_at_rest_last_used_revocation_and_admin_unreach
 ) -> None:
     db = app_instance.state.db
 
-    # Load /tokens admin page to get CSRF token
-    get_tok_page = client.get("/tokens")
-    assert get_tok_page.status_code == 200
-    m = re.search(r'name="csrf_token" value="([^"]+)"', get_tok_page.text)
-    assert m is not None
-    csrf_token = m.group(1)
+    # The admin app's CSRF token
+    assert client.get("/tokens").status_code == 200  # the page (the React app)
+    csrf = _admin_api_headers(client)
 
-    # Create token via UI POST -> shown ONCE in creation response
+    # Create a token through the admin API -> its value is shown ONCE, in the creation response
     create_resp = client.post(
-        "/tokens",
-        data={"csrf_token": csrf_token, "name": "agent-alpha", "role": "operator"},
+        "/admin/api/tokens", json={"name": "agent-alpha", "role": "operator"}, headers=csrf
     )
     assert create_resp.status_code == 201
-    tok_match = re.search(r'id="new-token-value"[^>]*>(actci_[A-Za-z0-9_-]+)</code>', create_resp.text)
-    assert tok_match is not None
-    raw_token = tok_match.group(1)
+    raw_token = create_resp.json()["value"]
+    assert raw_token.startswith("actci_")
 
-    # Subsequent GET /tokens MUST NOT contain the raw token
-    list_page = client.get("/tokens")
-    assert list_page.status_code == 200
-    assert raw_token not in list_page.text
-    assert raw_token[:12] in list_page.text
+    # The token list MUST NOT contain the raw token, only its prefix
+    list_resp = client.get("/admin/api/tokens")
+    assert list_resp.status_code == 200
+    assert raw_token not in list_resp.text
+    assert [t["token_prefix"] for t in list_resp.json()["tokens"]] == [raw_token[:12]]
 
     # Inspect raw SQLite bytes/rows: raw token is nowhere in DB; only SHA-256 hash is stored!
     with db.connection() as conn:
@@ -971,29 +974,35 @@ def test_tokens_shown_once_hashed_at_rest_last_used_revocation_and_admin_unreach
     admin_paths = [
         ("GET", "/"),
         ("GET", "/runs"),
-        ("POST", "/runs/trigger"),
         ("GET", "/repos"),
-        ("POST", "/repos"),
         ("GET", "/tokens"),
-        ("POST", "/tokens"),
         ("GET", "/activity"),
+        ("GET", "/admin/api/session"),
+        ("GET", "/admin/api/runs"),
+        ("POST", "/admin/api/runs"),
+        ("GET", "/admin/api/repos"),
+        ("POST", "/admin/api/repos"),
+        ("GET", "/admin/api/tokens"),
+        ("POST", "/admin/api/tokens"),
+        ("GET", "/admin/api/activity"),
         ("GET", "/healthz"),
         ("GET", "/ui-assets/omakase/css/omakase.css"),
     ]
     for method, path in admin_paths:
         for tok in (raw_token, viewer_raw):
-            adm_resp = client.request(method, path, headers=_auth_headers(tok))
+            # With a valid CSRF token too: the bearer token alone is refused.
+            adm_resp = client.request(method, path, headers={**csrf, **_auth_headers(tok)})
             assert adm_resp.status_code == 403, (
                 f"Admin route {method} {path} did not reject bearer token (got {adm_resp.status_code})"
             )
+    assert [t["name"] for t in app_instance.state.service.list_tokens()] == [
+        "v-test", "agent-alpha"
+    ]
 
-    # Revoke token via UI -> subsequent API and MCP calls rejected with 401
-    revoke_resp = client.post(
-        f"/tokens/{row['id']}/revoke",
-        data={"csrf_token": csrf_token},
-        follow_redirects=False,
-    )
-    assert revoke_resp.status_code == 303
+    # Revoke the token through the admin API -> subsequent API and MCP calls rejected with 401
+    revoke_resp = client.post(f"/admin/api/tokens/{row['id']}/revoke", headers=csrf)
+    assert revoke_resp.status_code == 200
+    assert revoke_resp.json()["revoked_at"] is not None
     assert client.get("/api/v1/repos", headers=_auth_headers(raw_token)).status_code == 401
     assert (
         client.post(
@@ -1097,9 +1106,21 @@ def test_secrets_encrypted_at_rest_and_never_in_api_or_logs(
             },
             headers=headers,
         ).text,
-        client.get("/repos").text,
-        client.get(f"/runs/{run.id}").text,
+        client.get("/admin/api/repos").text,
+        client.get("/admin/api/runs").text,
+        client.get(f"/admin/api/runs/{run.id}").text,
+        client.get(f"/admin/api/runs/{run.id}/report").text,
+        client.get(
+            f"/admin/api/runs/{run.id}/logs",
+            params={"steps": json.dumps([
+                {"job_id": "leak-attempt", "step_id": step, "cursor": None} for step in ("1", "2")
+            ])},
+        ).text,
     ]
+    # The admin API's run details and logs were really read.
+    details = client.get(f"/admin/api/runs/{run.id}").json()
+    assert details["run"]["id"] == run.id
+    assert "Plain=" in surfaces[-1] and "DirectDB=" in surfaces[-1]
 
     for text in surfaces:
         assert clone_cred not in text
@@ -1162,12 +1183,12 @@ def test_audit_log_records_reads_writes_and_forbids_update_or_delete(
     assert entries[0]["source"] == "mcp"
     assert entries[2]["result"] == "denied:private_run"
 
-    # Viewable in the UI
-    act_page = client.get("/activity")
-    assert act_page.status_code == 200
-    assert "ci-viewer" in act_page.text
-    assert "ci-operator" in act_page.text
-    assert "denied:private_run" in act_page.text
+    # Viewable in the admin app (/activity reads /admin/api/activity)
+    assert client.get("/activity").status_code == 200
+    activity = client.get("/admin/api/activity").json()["entries"]
+    names = {e["token_name"] for e in activity}
+    assert {"ci-viewer", "ci-operator"} <= names
+    assert "denied:private_run" in {e["result"] for e in activity}
 
     # Direct SQLite UPDATE and DELETE on audit_logs MUST fail due to append-only triggers!
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
@@ -1178,6 +1199,11 @@ def test_audit_log_records_reads_writes_and_forbids_update_or_delete(
         with db.connection(write=True) as conn:
             conn.execute("DELETE FROM audit_logs WHERE id = ?", (entries[0]["id"],))
 
-    # No HTTP method on /activity can mutate or delete rows
+    # No HTTP method on /activity or /admin/api/activity can change or delete rows
     assert client.delete("/activity").status_code == 405
     assert client.post("/activity").status_code == 405
+    csrf = _admin_api_headers(client)
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        resp = client.request(method, "/admin/api/activity", headers=csrf)
+        assert resp.status_code == 405, method
+    assert db.count_audit_logs() >= end_count
