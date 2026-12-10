@@ -73,7 +73,7 @@ function Waiting({ commits }: { commits: PrCommit[] }) {
         a new approval.
       </p>
       {commits.length ? (
-        <TableScroll label="Fork commits waiting for approval">
+        <TableScroll label="Waiting commits table">
           <table className="om-table">
             <thead>
               <tr>
@@ -178,7 +178,7 @@ function Repositories({ data }: { data: GitHubPage }) {
         result on its commit in GitHub.
       </p>
       {data.repos.length ? (
-        <TableScroll label="Repositories">
+        <TableScroll label="Repositories table">
           <table className="om-table">
             <thead>
               <tr>
@@ -472,7 +472,7 @@ function Recent({ commits }: { commits: PrCommit[] }) {
         </h2>
       </div>
       {commits.length ? (
-        <TableScroll label="Recent pull request commits">
+        <TableScroll label="Recent commits table">
           <table className="om-table">
             <thead>
               <tr>

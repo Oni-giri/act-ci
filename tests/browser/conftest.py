@@ -32,6 +32,12 @@ TEST_PAGES = {
     "/spa-smoke": "/spa-smoke",
     "/spa-smoke/{item}": "/spa-smoke/:item",
     "/spa-theme": "/spa-theme",
+    # ACT-49's pages.
+    "/tokens": "/tokens",
+    "/activity": "/activity",
+    "/backup": "/backup",
+    "/github": "/github",
+    "/impact": "/impact",
 }
 
 

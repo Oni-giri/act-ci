@@ -107,7 +107,7 @@ function Capacity({ data }: { data: ImpactPage }) {
           Queue and capacity
         </h2>
       </div>
-      <TableScroll label="Queue and capacity">
+      <TableScroll label="Queue and capacity table">
         <table className="om-table">
           <tbody>
             {rows.map(([label, value], i) => (
@@ -137,7 +137,7 @@ function Cost({ data }: { data: ImpactPage }) {
             {formatRate(cost.rate_per_minute)} per minute.
           </p>
           {cost.repos.length ? (
-            <TableScroll label="Estimate by repository">
+            <TableScroll label="Estimate by repository table">
               <table className="om-table">
                 <thead>
                   <tr>

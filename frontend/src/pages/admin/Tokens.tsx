@@ -278,7 +278,7 @@ function IssuedTokens({ data }: { data: AdminTokens }) {
         </div>
       ) : null}
       {data.tokens.length ? (
-        <TableScroll label="Issued tokens">
+        <TableScroll label="Issued tokens table">
           <table className="om-table">
             <thead>
               <tr>

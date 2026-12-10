@@ -107,8 +107,10 @@
   flex-wrap: wrap;
 }
 
-/* A table scrolls inside its own box, never the page. */
+/* A table scrolls inside its own box, never the page. Relative, so visually hidden labels
+   (position: absolute) stay inside it instead of widening the page. */
 .act-adm-scroll {
+  position: relative;
   overflow-x: auto;
   max-width: 100%;
   -webkit-overflow-scrolling: touch;

@@ -123,7 +123,7 @@ function AuditTable({ entries }: { entries: ActivityEntry[] }) {
   return (
     <section className="om-card act-adm-flush" aria-label="Audit table">
       {entries.length ? (
-        <TableScroll label="Audit table">
+        <TableScroll label="Audit log entries">
           <table className="om-table">
             <thead>
               <tr>
