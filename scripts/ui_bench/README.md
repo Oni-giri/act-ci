@@ -26,8 +26,8 @@ A full run takes about 5 minutes. It writes `results.json` (every sample) and `s
 The harness starts Act-CI inside its own process, with temporary data, on a free
 `127.0.0.1` port. The runner, scheduler and image cleanup are off, and the Docker address
 points to a socket that doesn't exist, so it never touches Docker. The browser can only reach
-`127.0.0.1`: other hosts (for example the Google Fonts that the Jinja CSS imports) fail at once,
-so results don't depend on the network.
+`127.0.0.1`: other hosts fail at once, so results don't depend on the network. The pages
+need none: the Omakase fonts are served with the CSS.
 
 Options:
 

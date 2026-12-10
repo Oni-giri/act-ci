@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import icon_chevron_down %}
 {% block title %}Impact · Act-CI{% endblock %}
 {% block page_col_class %}om-page-col-settings{% endblock %}
 
@@ -19,11 +20,14 @@
     <div style="flex:1"></div>
     <form method="get" action="/impact" style="display:inline-flex;gap:8px;align-items:center;margin:0">
       <label for="impact-days" class="om-label" style="margin:0">Last</label>
-      <select id="impact-days" name="days" class="om-fld" onchange="this.form.submit()">
-        {% for d in window_choices %}
-        <option value="{{ d }}" {% if d == summary.days %}selected{% endif %}>{{ d }} days</option>
-        {% endfor %}
-      </select>
+      <span class="om-select">
+        <select id="impact-days" name="days" class="om-fld" onchange="this.form.submit()">
+          {% for d in window_choices %}
+          <option value="{{ d }}" {% if d == summary.days %}selected{% endif %}>{{ d }} days</option>
+          {% endfor %}
+        </select>
+        {{ icon_chevron_down(14) }}
+      </span>
       <noscript><button type="submit" class="om-btn om-btn-g om-btn-sm">Show</button></noscript>
     </form>
   </header>

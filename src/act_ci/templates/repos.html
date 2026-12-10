@@ -52,14 +52,14 @@
         <div class="om-form-grid-3">
           <div class="om-field-stack">
             <label for="global-cred-type" class="om-label">Credential type</label>
-            <div class="om-select">
+            <span class="om-select">
               <select id="global-cred-type" name="git_credential_type" class="om-fld">
                 <option value="token" {% if global_credential.type != 'deploy_key' %}selected{% endif %}>HTTPS access token</option>
                 <option value="deploy_key" {% if global_credential.type == 'deploy_key' %}selected{% endif %}>SSH deploy key</option>
                 <option value="none" {% if not global_credential.configured %}hidden{% endif %}>Disconnect</option>
               </select>
               {{ icon_chevron_down(14) }}
-            </div>
+            </span>
             <span class="om-hint">A fine-grained token with read-only Contents on every repo you run.</span>
           </div>
           <div class="om-field-stack">
@@ -202,14 +202,14 @@
         {% set cur_rb = edit_repo.runner_build if edit_repo else 'off' %}
         <div class="om-field-stack">
           <label for="runner-build" class="om-label">Build the runner image from the repository</label>
-          <div class="om-select">
+          <span class="om-select">
             <select id="runner-build" name="runner_build" class="om-fld">
               <option value="off" {% if cur_rb == 'off' %}selected{% endif %}>Off</option>
               <option value="fail" {% if cur_rb == 'fail' %}selected{% endif %}>On; if the build fails, fail the run (recommended)</option>
               <option value="fallback" {% if cur_rb == 'fallback' %}selected{% endif %}>On; if the build fails, use the default runner image</option>
             </select>
             {{ icon_chevron_down(14) }}
-          </div>
+          </span>
           <span class="om-hint">
             Before each run, build <span class="om-mono">.act-ci/runner.Dockerfile</span> from the commit, with the <span class="om-mono">.act-ci</span> folder as the build context, and use it instead of the default runner image.
             It's rebuilt only when a file in that folder changes. Fork pull request runs never build: they use the default runner image.
