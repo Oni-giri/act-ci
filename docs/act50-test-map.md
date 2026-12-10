@@ -76,26 +76,26 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_admin_ui_trigger_without_group_uses_the_branch_group` | GET /repos, POST /runs/trigger |  | TODO |
-| `test_mcp_trigger_and_settings_in_ui_api_and_mcp` | GET /repos, POST /repos/{repo_id}/edit |  | TODO |
+| `test_admin_ui_trigger_without_group_uses_the_branch_group` | GET /repos, POST /runs/trigger |  | admin-api: same test (POST /admin/api/runs) |
+| `test_mcp_trigger_and_settings_in_ui_api_and_mcp` | GET /repos, POST /repos/{repo_id}/edit |  | admin-api: same test (PUT /admin/api/repos/{id}, GET /admin/api/repos); "cancels outdated" text: frontend Repos.tsx row marks |
 
 ## tests/test_default_branch_secrets.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_admin_marks_secrets_on_the_repos_page` | GET /repos, POST /repos, POST /repos/{repo_id}/edit | S | TODO |
+| `test_admin_marks_secrets_on_the_repos_page` | GET /repos, POST /repos, POST /repos/{repo_id}/edit | S | admin-api: same test (POST/PUT /admin/api/repos, GET /admin/api/repos lists names and marks, secret value in no response); "1 default branch only" text: frontend/src/pages/repos/repos.test.tsx, tests/browser/test_repos.py |
 
 ## tests/test_dep_cache.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_admins_can_see_and_clear_the_cache` | GET /repos, POST /repos/clear-cache |  | TODO |
+| `test_admins_can_see_and_clear_the_cache` | GET /repos, POST /repos/clear-cache |  | admin-api: same test (GET /admin/api/repos dependency_cache, POST /admin/api/dependency-cache/clear incl. CSRF and bearer refusal); "4.0 KB of 10.0 MB": frontend/src/pages/repos/repos.test.tsx |
 
 ## tests/test_dind_default.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_repos_page_explains_the_risk_where_docker_is_turned_on` | GET /repos |  | TODO |
+| `test_repos_page_explains_the_risk_where_docker_is_turned_on` | GET /repos |  | admin-api: renamed test_repos_page_gets_the_docker_switch_only_where_docker_is_turned_on (defaults.allow_dind_jobs); switch shown/hidden: frontend/src/pages/repos/repos.test.tsx. GAP: no frontend test checks the risk note text ("take over the server", "master key") |
 
 ## tests/test_drain_mode.py
 
@@ -115,7 +115,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_settings_in_ui_api_and_mcp` | GET /repos, POST /repos, POST /repos/{repo_id}/edit, POST /tokens, POST /tokens/{token_id}/queue |  | TODO |
+| `test_settings_in_ui_api_and_mcp` | GET /repos, POST /repos, POST /repos/{repo_id}/edit, POST /tokens, POST /tokens/{token_id}/queue |  | admin-api: same test (PUT/POST /admin/api/repos, POST /admin/api/tokens, PUT /admin/api/tokens/{id}/queue incl. CSRF refusal) |
 
 ## tests/test_feature_interactions.py
 
@@ -156,7 +156,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_admin_sets_a_repositorys_networks_on_the_repos_page` | GET /repos, POST /repos, POST /repos/{repo_id}/edit |  | TODO |
+| `test_admin_sets_a_repositorys_networks_on_the_repos_page` | GET /repos, POST /repos, POST /repos/{repo_id}/edit |  | admin-api: same test (POST/PUT /admin/api/repos, defaults.server_job_networks) |
 
 ## tests/test_level1_core_security.py
 
@@ -231,8 +231,8 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_limits_page_says_when_limits_are_not_enforced` | GET /repos/{repo_id}/limits |  | TODO |
-| `test_ui_limits_page_sets_and_clears_and_repo_edit_keeps_limits` | GET /repos, GET /repos/{repo_id}/limits, POST /repos/{repo_id}/edit, POST /repos/{repo_id}/limits |  | TODO |
+| `test_limits_page_says_when_limits_are_not_enforced` | GET /repos/{repo_id}/limits |  | admin-api: same test (GET /admin/api/repos/{id}/limits server.enforced); "Not enforced" text: tests/browser/test_repos.py::test_limits_page |
+| `test_ui_limits_page_sets_and_clears_and_repo_edit_keeps_limits` | GET /repos, GET /repos/{repo_id}/limits, POST /repos/{repo_id}/edit, POST /repos/{repo_id}/limits |  | admin-api: renamed test_admin_limits_set_and_clear_and_repo_edit_keeps_limits (PUT /admin/api/repos/{id}/limits, PUT /admin/api/repos/{id}, CSRF and bearer refusal) + page |
 
 ## tests/test_reuse_results.py
 
@@ -279,7 +279,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_runner_build_is_off_by_default_and_set_per_repository` | GET /repos, POST /repos, POST /repos/{repo_id}/edit |  | TODO |
+| `test_runner_build_is_off_by_default_and_set_per_repository` | GET /repos, POST /repos, POST /repos/{repo_id}/edit |  | admin-api: same test (POST/PUT /admin/api/repos); "builds image" text: frontend/src/pages/repos/repos.test.tsx |
 
 ## tests/test_scheduler_3c.py
 
@@ -291,17 +291,17 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_admin_ui_adds_changes_and_removes_schedules` | GET /repos, GET /repos/{repo_id}/schedules, POST /repos/{repo_id}/schedules, POST /repos/{repo_id}/schedules/{schedule_id}/delete, POST /repos/{repo_id}/schedules/{schedule_id}/edit |  | TODO |
-| `test_scheduled_runs_are_marked_in_the_runs_ui` | GET /repos/{repo_id}/schedules, GET /runs, GET /runs/{run_id} |  | TODO |
+| `test_admin_ui_adds_changes_and_removes_schedules` | GET /repos, GET /repos/{repo_id}/schedules, POST /repos/{repo_id}/schedules, POST /repos/{repo_id}/schedules/{schedule_id}/delete, POST /repos/{repo_id}/schedules/{schedule_id}/edit |  | admin-api: renamed test_admin_adds_changes_and_removes_schedules (POST/PUT/DELETE /admin/api/repos/{id}/schedules, CSRF and bearer refusal) + page |
+| `test_scheduled_runs_are_marked_in_the_runs_ui` | GET /repos/{repo_id}/schedules, GET /runs, GET /runs/{run_id} |  | admin-api: renamed test_scheduled_runs_are_marked_for_the_runs_pages (GET /admin/api/runs, /admin/api/runs/{id} triggered_by, schedules last_run_id) |
 
 ## tests/test_slot_status.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_one_ready_slot` | GET /repos |  | TODO |
-| `test_several_slots_show_their_own_state` | GET /repos |  | TODO |
-| `test_slots_show_runner_off_when_worker_is_not_running` | GET /repos |  | TODO |
-| `test_unavailable_slot_shows_reason` | GET /repos |  | TODO |
+| `test_one_ready_slot` | GET /repos |  | admin-api: same test (GET /admin/api/repos slots); display: frontend/src/pages/repos/repos.test.tsx, tests/browser/test_repos.py |
+| `test_several_slots_show_their_own_state` | GET /repos |  | admin-api: same test (GET /admin/api/repos slots); display: frontend/src/pages/repos/repos.test.tsx |
+| `test_slots_show_runner_off_when_worker_is_not_running` | GET /repos |  | admin-api: same test (GET /admin/api/repos slots); "Runner off": tests/browser/test_repos.py |
+| `test_unavailable_slot_shows_reason` | GET /repos |  | admin-api: same test (GET /admin/api/repos slots: reason sent as JSON text; React escapes it) |
 
 ## tests/test_spa.py
 

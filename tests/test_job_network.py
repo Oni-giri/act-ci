@@ -37,6 +37,7 @@ from act_ci.job_network import (
 from act_ci.models import TriggerRunRequest
 from act_ci.runner import RunnerWorker
 from act_ci.ui_routes import ADMIN_PRINCIPAL
+from tests.admin_api_client import AdminApi
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_FILES = ("docker-compose.yml", "docker-compose.vps.yml", "docker-compose.multi.yml")
@@ -357,43 +358,34 @@ def test_server_setting(monkeypatch: pytest.MonkeyPatch) -> None:
         load_settings()
 
 
-def _csrf(html: str) -> str:
-    match = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert match
-    return match.group(1)
-
-
 def test_admin_sets_a_repositorys_networks_on_the_repos_page(test_settings: Settings) -> None:
     app = create_app(dataclasses.replace(test_settings, job_allowed_networks=("10.9.0.0/16",)))
     client = TestClient(app)
+    api = AdminApi(client)
     db = app.state.db
-    page = client.get("/repos").text
-    assert "10.9.0.0/16" in page  # the server's networks are shown
-    base = {
-        "csrf_token": _csrf(page),
-        "name": "net-app",
-        "git_url": "https://github.com/example/net-app.git",
-        "credential_type": "none",
-        "default_image": "catthehacker/ubuntu:act-22.04",
-        "timeout_seconds": "600",
-    }
-    bad = client.post("/repos", data={**base, "job_allowed_networks": "intranet"})
-    assert "isn%27t+an+IP+address" in str(bad.url) or "an IP address" in bad.text
+    # The page shows the server's networks.
+    assert api.get("/repos").json()["defaults"]["server_job_networks"] == ["10.9.0.0/16"]
+    base = {"name": "net-app", "git_url": "https://github.com/example/net-app.git",
+            "credential_type": "none"}
+    bad = api.send("POST", "/repos", {**base, "job_allowed_networks": ["intranet"]})
+    assert bad.status_code == 422 and "an IP address" in bad.json()["detail"]
     assert db.get_repo_by_name("net-app") is None
 
-    client.post("/repos", data={**base, "job_allowed_networks": "192.168.1.20\n10.0.5.0/24"})
+    resp = api.send("POST", "/repos", {**base, "job_allowed_networks": ["192.168.1.20", "10.0.5.0/24"]})
+    assert resp.status_code == 200, resp.text
     repo = db.get_repo_by_name("net-app")
     assert repo["job_allowed_networks"] == "10.0.5.0/24\n192.168.1.20/32"
-    assert "192.168.1.20/32" in client.get(f"/repos?edit={repo['id']}").text
+    assert api.repo("net-app")["job_allowed_networks"] == ["10.0.5.0/24", "192.168.1.20/32"]
 
-    # An edit from a form without the field keeps them; an empty field clears them.
-    client.post(f"/repos/{repo['id']}/edit", data=base)
+    # An edit without the field keeps them; a bad one changes nothing; an empty list clears them.
+    edit = f"/repos/{repo['id']}"
+    assert api.send("PUT", edit, {"timeout_seconds": 600}).status_code == 200
     assert db.get_repo_by_id(repo["id"])["job_allowed_networks"] != ""
-    shown = {**base, "job_networks_shown": "1"}
-    client.post(f"/repos/{repo['id']}/edit", data={**shown, "job_allowed_networks": "bad"})
+    assert api.send("PUT", edit, {"job_allowed_networks": ["bad"]}).status_code == 422
     assert db.get_repo_by_id(repo["id"])["job_allowed_networks"] != ""
-    client.post(f"/repos/{repo['id']}/edit", data={**shown, "job_allowed_networks": ""})
+    assert api.send("PUT", edit, {"job_allowed_networks": []}).status_code == 200
     assert db.get_repo_by_id(repo["id"])["job_allowed_networks"] == ""
+    assert api.repo("net-app")["job_allowed_networks"] == []
 
 
 # ---- Runs ----
