@@ -953,6 +953,9 @@ def test_run_details_accessibility_and_phone_layout(site: Seeded, open_page: Any
         page, _ = open_page(f"{site.url}/runs/{site.ids[key]}", scheme=scheme, wait=re.compile("^alpha"))
         page.locator(".act-step").first.wait_for()
         page.locator("pre").first.wait_for()
+        # Step rows are laid out in a row with gaps, not run together.
+        assert page.locator(".act-step-btn").first.evaluate(
+            "el => [getComputedStyle(el).display, getComputedStyle(el).columnGap]") == ["flex", "10px"]
         _no_sideways_scroll(page)
         assert _axe(page) == []
         _shot(page, f"run-{key}-desktop-{scheme}")
