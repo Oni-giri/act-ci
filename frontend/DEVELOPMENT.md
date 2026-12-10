@@ -248,8 +248,9 @@ asked for earlier:
   because both engines run async and module scripts only around the end of parsing, after the
   app's code. It starts each read with the app's exact request (`src/early.test.ts` checks), and
   `lib/api.ts` takes the response for the first request to that URL instead of sending its own
-  (`lib/earlyReads.ts`). Once the first load's work has settled, what's left is dropped, so no
-  later request gets an old answer. `index.html` varies on `User-Agent`, and its ETag says which
+  (`lib/earlyReads.ts`), with the `auth.ts` ticket it reserved as the app's code loaded (the
+  reads went out before any of the app's own). Once the first load's work has settled, or after
+  10 s, what's left is dropped, so no later request gets an old answer. `index.html` varies on `User-Agent`, and its ETag says which
   variant it is.
 - Reads that depend on the data come from a server-side provider
   (`app.state.spa.add_preload_provider(route, provider)`). Run details has one

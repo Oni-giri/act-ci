@@ -1010,6 +1010,7 @@ def test_first_loads_use_every_preload_and_read_each_thing_once(site: Seeded, br
             started = [site.url + read for read in early[0].split(" ")]
             # Started by the early script, then taken by the app: each sent once.
             assert set(started) <= set(reads), url
+            # The app claimed them as its code loaded (lib/earlyReads.ts).
             assert page.evaluate("() => '__actCiEarlyReads' in window") is False, url
             hinted = started
         else:

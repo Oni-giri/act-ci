@@ -323,6 +323,19 @@ def test_the_early_script_goes_before_the_first_stylesheet(test_settings, tmp_pa
     assert text.index("</script>") < text.index("early-Ee12Rr34.js")
 
 
+def test_the_early_script_never_goes_into_a_comment(test_settings, tmp_path: Path) -> None:
+    dist = write_preload_build(tmp_path / "dist")
+    index = dist / "index.html"
+    html = index.read_text(encoding="utf-8")
+    comment = '<!-- <link rel="stylesheet" href="x.css"> </head> -->'
+    index.write_text(html.replace("<script>", comment + "<script>", 1), encoding="utf-8")
+    with TestClient(make_app(test_settings, dist), headers={"User-Agent": FIREFOX_UA}) as c:
+        text = c.get("/spa-test").text
+    assert comment in text
+    assert text.index("-->") < text.index("early-Ee12Rr34.js") < text.index("index-AbCd1234.js")
+    assert text.index("unhashed.js") > text.index("index-AbCd1234.js")
+
+
 def test_no_reads_no_early_script(test_settings, tmp_path: Path) -> None:
     preload = {
         "/spa-test": {**PRELOAD["/spa-test"], "data": [], "layout_data": []},

@@ -95,6 +95,7 @@ BUILD_ID = re.compile(r"[0-9a-f]{8,64}")
 SHA256_BASE64 = re.compile(r"[A-Za-z0-9+/]{43}=")
 INLINE_SCRIPT = re.compile(r"<script\b([^>]*)>([\s\S]*?)</script\s*>", re.IGNORECASE)
 SCRIPT_SRC = re.compile(r"\bsrc\s*=", re.IGNORECASE)
+HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
 BUILD_META = re.compile(r'<meta\s+name="act-ci-build"\s+content="([^"]*)"\s*/?>', re.IGNORECASE)
 # An /admin/api read the manifest may ask to preload (the path after /admin/api): plain text and
 # ":name" parts, and an optional fixed query string. The same rule as frontend/scripts/buildinfo.mjs.
@@ -401,9 +402,11 @@ def _read_build(dist_dir: Path, page_patterns: Sequence[str]) -> SpaBuild | None
     early = manifest.get("early")
     if not isinstance(early, str) or early not in manifest["first_load_js"] or early == manifest["entry"]:
         raise BuildError("the build manifest has no valid early script")
-    hints_at = html.find("</head>")
+    # Positions in the markup, not inside a comment (blanked out, same length).
+    markup = HTML_COMMENT.sub(lambda m: " " * len(m.group()), html)
+    hints_at = markup.find("</head>")
     early_at = min(
-        (i for i in (html.find("<link rel=\"stylesheet\""), html.find("<script type=\"module\"")) if i >= 0),
+        (i for i in (markup.find('<link rel="stylesheet"'), markup.find('<script type="module"')) if i >= 0),
         default=hints_at,
     )
     early_at = min(early_at, hints_at)

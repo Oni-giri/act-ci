@@ -3,9 +3,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EARLY_READ_INIT, EARLY_READS_ATTRIBUTE, EARLY_READS_KEY, startEarlyReads } from "./earlyStart";
 import { apiRequest, resetCsrfState, setCsrfToken, type ApiDeps } from "./lib/api";
-import { resetAppBlock } from "./lib/auth";
+import { isSignedOut, resetAppBlock } from "./lib/auth";
 import { resetBuildState } from "./lib/build";
-import { dropEarlyReads, takeEarlyRead, untilAborted } from "./lib/earlyReads";
+import { claimEarlyReads, dropEarlyReads, EARLY_READS_MAX_AGE_MS, takeEarlyRead, untilAborted } from "./lib/earlyReads";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" }, status });
@@ -24,6 +24,12 @@ function appDeps(): ApiDeps & { fetch: ReturnType<typeof vi.fn> } {
 }
 
 const globals = globalThis as Record<string, unknown>;
+
+/** early.ts runs, then the app's code loads (lib/earlyReads.ts claims the reads as it loads). */
+function startThenLoadApp(reads: string, fetchFn: (url: RequestInfo | URL) => Promise<Response>) {
+  startEarlyReads(page(reads), globals, fetchFn as typeof fetch);
+  claimEarlyReads();
+}
 
 afterEach(() => {
   dropEarlyReads();
@@ -83,7 +89,7 @@ describe("the app takes the early reads", () => {
   });
 
   it("uses each read once, instead of sending its own request", async () => {
-    startEarlyReads(page("/admin/api/session"), globals, async () => json({ from: "early" }));
+    startThenLoadApp("/admin/api/session", async () => json({ from: "early" }));
     const d = appDeps();
     await expect(apiRequest("/session", {}, d)).resolves.toEqual({ from: "early" });
     expect(d.fetch).not.toHaveBeenCalled();
@@ -93,21 +99,21 @@ describe("the app takes the early reads", () => {
   });
 
   it("only for the exact URL", async () => {
-    startEarlyReads(page("/admin/api/runs?limit=5"), globals, async () => json({ from: "early" }));
+    startThenLoadApp("/admin/api/runs?limit=5", async () => json({ from: "early" }));
     const d = appDeps();
     await expect(apiRequest("/runs?limit=50", {}, d)).resolves.toEqual({ from: "app" });
     await expect(apiRequest("/runs", {}, d)).resolves.toEqual({ from: "app" });
   });
 
   it("never for an action", async () => {
-    startEarlyReads(page("/admin/api/runs"), globals, async () => json({ from: "early" }));
+    startThenLoadApp("/admin/api/runs", async () => json({ from: "early" }));
     setCsrfToken("token-1");
     const d = appDeps();
     await expect(apiRequest("/runs", { method: "POST", body: {} }, d)).resolves.toEqual({ from: "app" });
   });
 
   it("handles its answer as its own: errors and login redirects", async () => {
-    startEarlyReads(page("/admin/api/shell /admin/api/session"), globals, async (url) =>
+    startThenLoadApp("/admin/api/shell /admin/api/session", async (url) =>
       String(url).endsWith("/shell")
         ? json({ detail: "Boom", code: "x" }, 500)
         : ({ type: "opaqueredirect", headers: new Headers(), ok: false, status: 0 }) as Response,
@@ -119,19 +125,54 @@ describe("the app takes the early reads", () => {
     expect(d.fetch).not.toHaveBeenCalled();
   });
 
-  it("is forgotten once the first render is in", async () => {
-    startEarlyReads(page("/admin/api/shell"), globals, async () => json({ from: "early" }));
-    dropEarlyReads();
+  it("is forgotten once dropped (the first load is done)", async () => {
+    startThenLoadApp("/admin/api/shell", async () => json({ from: "early" }));
     expect(globals[EARLY_READS_KEY]).toBeUndefined();
+    dropEarlyReads();
     await expect(apiRequest("/shell", {}, appDeps())).resolves.toEqual({ from: "app" });
+  });
+
+  it("is forgotten after EARLY_READS_MAX_AGE_MS anyway", async () => {
+    vi.useFakeTimers();
+    try {
+      startThenLoadApp("/admin/api/shell /admin/api/session", async () => json({ from: "early" }));
+      await expect(apiRequest("/session", {}, appDeps())).resolves.toEqual({ from: "early" });
+      vi.advanceTimersByTime(EARLY_READS_MAX_AGE_MS - 1);
+      expect(takeEarlyRead("/admin/api/shell")).toBeDefined();
+      startThenLoadApp("/admin/api/shell", async () => json({ from: "early" }));
+      vi.advanceTimersByTime(EARLY_READS_MAX_AGE_MS);
+      expect(takeEarlyRead("/admin/api/shell")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("uses the key early.ts leaves them under", () => {
     const target: Record<string, unknown> = {};
     const read = Promise.resolve(json({}));
     target[EARLY_READS_KEY] = new Map([["/admin/api/x", read]]);
-    expect(takeEarlyRead("/admin/api/x", target)).toBe(read);
-    expect(takeEarlyRead("/admin/api/x", target)).toBeUndefined();
+    claimEarlyReads(target);
+    expect(target[EARLY_READS_KEY]).toBeUndefined();
+    expect(takeEarlyRead("/admin/api/x")?.response).toBe(read);
+    expect(takeEarlyRead("/admin/api/x")).toBeUndefined();
+  });
+
+  it("an early read counts as sent before every app request (auth.ts tickets)", async () => {
+    // The early /session answers 200 only after an app request, sent later, got 401: the tab
+    // stays signed out, as when the app sent both itself in that order.
+    let answer!: (response: Response) => void;
+    startThenLoadApp("/admin/api/session", () => new Promise<Response>((resolve) => (answer = resolve)));
+    const d: ApiDeps = {
+      fetch: vi.fn(async () => json({ detail: "Admin login required", code: "login_required" }, 401)),
+      onLoginRedirect: vi.fn(() => false),
+    };
+    await expect(apiRequest("/shell", {}, d)).rejects.toMatchObject({ status: 401 });
+    expect(isSignedOut()).toBe(true);
+    const session = apiRequest("/session", { probe: true }, d);
+    answer(json({ csrf_token: "t" }));
+    await session;
+    expect(isSignedOut()).toBe(true);
+    expect(d.fetch).toHaveBeenCalledOnce();
   });
 });
 

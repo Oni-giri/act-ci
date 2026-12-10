@@ -195,12 +195,12 @@ async function send(
     body = JSON.stringify(init.body);
   }
   if (token !== null) headers[CSRF_HEADER] = token;
-  const ticket = requestTicket();
   // A plain read src/early.ts already started (Firefox and WebKit's first load): the same request,
-  // sent while the app's code loaded (lib/earlyReads.ts).
+  // sent while the app's code loaded, with the ticket it got then (lib/earlyReads.ts).
   const early = method === "GET" && token === null && body === undefined ? takeEarlyRead(API_BASE + path) : undefined;
+  const ticket = early ? early.ticket : requestTicket();
   const response = await (early
-    ? untilAborted(early, init.signal)
+    ? untilAborted(early.response, init.signal)
     : deps.fetch(API_BASE + path, {
         method,
         headers,
