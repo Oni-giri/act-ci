@@ -142,8 +142,13 @@ def test_the_app_doesnt_bundle_its_own_copy() -> None:
     src = REPO_ROOT / "frontend" / "src"
     css_imports = set()
     for path in [*src.rglob("*.ts"), *src.rglob("*.tsx")]:
-        css_imports |= set(re.findall(r"""^\s*import\s+["']([^"']+\.css)["']""", path.read_text(encoding="utf-8"), re.M))
-    assert css_imports == {"./app.css"}
+        for name in re.findall(r"""^\s*import\s+["']([^"']+\.css)["']""", path.read_text(encoding="utf-8"), re.M):
+            css_imports.add((path.parent / name).resolve())
+    # app.css for the shell, plus a page's own CSS next to it (loaded with the page's chunk).
+    assert (src / "app.css").resolve() in css_imports
+    for css in css_imports - {(src / "app.css").resolve()}:
+        assert css.is_relative_to((src / "pages").resolve()), css
+        assert "@import" not in css.read_text(encoding="utf-8") and "om-" not in css.stem, css
     for path in src.rglob("*.css"):
         assert "@font-face" not in path.read_text(encoding="utf-8"), path
     assert "static/omakase" not in (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
