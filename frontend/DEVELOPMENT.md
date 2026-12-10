@@ -16,7 +16,7 @@ when a change needs it, and never one that injects `<style>` tags (the CSP forbi
 
 ```text
 index.html          the page, with the inline theme script (the only inline script allowed)
-vite.config.ts      build (base /ui-assets/app/, vendor chunk) and dev-server proxy
+vite.config.ts      build (base /ui-assets/app/, one first-load chunk) and dev-server proxy
 scripts/            postbuild.mjs (gzip copies, build manifest), check-size.mjs, tests
 src/main.tsx        router, QueryClient, LinkProvider; imports Omakase's CSS and app.css
 src/app.css         the shell's styles (sidebar, phone bar and menu, messages); no inline styles
@@ -233,8 +233,10 @@ From the plan's quality gates, checked by `npm run size` in CI:
   CSS, 50 KB gzipped at most. A chunk shared by two pages counts for both.
 - Each lazily loaded chunk on its own: 50 KB gzipped at most.
 
-React, React Router and TanStack Query go in the `vendor` chunk, which changes rarely and stays
-cached. Don't raise a limit without asking.
+Everything but the page modules goes in one entry chunk (React, React Router, TanStack Query, the
+shell and the components pages share): on a first load each extra file waits for one of the
+browser's six connections, which measured slower than what a separate `vendor` chunk saved after
+upgrades (ACT-51). Don't raise a limit without asking.
 
 ## Dev server
 

@@ -8,8 +8,15 @@
       "via": "run",
       "link": "a.om-nav[href=\"/runs\"]",
       "ready": {
-        "selectors": ["table.act-runs-table tbody tr a[href=\"/runs/{featured_run}\"]"],
-        "text": [["h1.om-page-t", "Workflow runs"]]
+        "selectors": [
+          "table.act-runs-table tbody tr a[href=\"/runs/{featured_run}\"]"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "Workflow runs"
+          ]
+        ]
       }
     },
     {
@@ -19,8 +26,16 @@
       "via": "runs",
       "link": "a[href=\"/runs/{featured_run}\"]",
       "ready": {
-        "selectors": ["#run-failures-t", ".act-step .act-step-body pre.act-log-pre:not(.act-log-loading)"],
-        "text": [["h1.om-page-t", "{featured_repo}"]]
+        "selectors": [
+          "#run-failures-t",
+          ".act-step .act-step-body pre.act-log-pre:not(.act-log-loading)"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "{featured_repo}"
+          ]
+        ]
       }
     },
     {
@@ -30,10 +45,157 @@
       "via": "runs",
       "link": "a[href=\"/runs/{live_run}\"]",
       "ready": {
-        "selectors": [".act-step[data-step-id=\"5\"] .act-log-box .act-log-line"],
-        "text": [["h1.om-page-t", "{live_repo}"]]
+        "selectors": [
+          ".act-step[data-step-id=\"5\"] .act-log-box .act-log-line"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "{live_repo}"
+          ]
+        ]
       },
-      "poll": ["^/admin/api/runs/[^/]+/logs$", "^/admin/api/runs/[^/]+$"]
+      "poll": [
+        "^/admin/api/runs/[^/]+/logs$",
+        "^/admin/api/runs/[^/]+$"
+      ]
+    },
+    {
+      "name": "repos",
+      "url": "/repos",
+      "via": "runs",
+      "link": "a.om-nav[href=\"/repos\"]",
+      "ready": {
+        "selectors": [
+          "a[href=\"/repos/{repo_id}/limits\"]"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "Repositories"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "repo-limits",
+      "url": "/repos/{repo_id}/limits",
+      "via": "repos",
+      "link": "a[href=\"/repos/{repo_id}/limits\"]",
+      "ready": {
+        "selectors": [
+          ".act-rp form input"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "Limits · "
+          ]
+        ]
+      }
+    },
+    {
+      "name": "repo-schedules",
+      "url": "/repos/{repo_id}/schedules",
+      "via": "repos",
+      "link": "a[href=\"/repos/{repo_id}/schedules\"]",
+      "ready": {
+        "selectors": [
+          "section[aria-label=\"How schedules work\"]"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "Schedules · "
+          ]
+        ]
+      }
+    },
+    {
+      "name": "impact",
+      "url": "/impact",
+      "via": "runs",
+      "link": "a.om-nav[href=\"/impact\"]",
+      "ready": {
+        "selectors": [
+          "#impact-capacity-title"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "Impact"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "tokens",
+      "url": "/tokens",
+      "via": "runs",
+      "link": "a.om-nav[href=\"/tokens\"]",
+      "ready": {
+        "selectors": [
+          "#issued-title",
+          "table.om-table tbody tr"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "API tokens"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "activity",
+      "url": "/activity",
+      "via": "runs",
+      "link": "a.om-nav[href=\"/activity\"]",
+      "ready": {
+        "selectors": [
+          "section[aria-label=\"Audit table\"] table.om-table tbody tr"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "Activity log"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "github",
+      "url": "/github",
+      "via": "runs",
+      "link": "a.om-nav[href=\"/github\"]",
+      "ready": {
+        "selectors": [
+          "#gh-read-token"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "GitHub"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "backup",
+      "url": "/backup",
+      "via": "runs",
+      "link": "a.om-nav[href=\"/backup\"]",
+      "ready": {
+        "selectors": [
+          "#backup-download-title"
+        ],
+        "text": [
+          [
+            "h1.om-page-t",
+            "Backup"
+          ]
+        ]
+      }
     }
   ]
 }

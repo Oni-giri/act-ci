@@ -177,6 +177,73 @@ function checkServable(path) {
 }
 
 /**
+ * A route with what the first load needs (routePaths.ts): its page module and /admin/api reads.
+ * @typedef {{ readonly path?: string, readonly index?: boolean, readonly page?: string, readonly data?: readonly string[], readonly children?: readonly PreloadRoute[] }} PreloadRoute
+ */
+
+/**
+ * @typedef {{ js: string[], css: string[], data: string[], layout_data: string[] }} PagePreload
+ */
+
+// An /admin/api read the server may preload: a path after /admin/api, with plain text and ":name"
+// parts, and an optional fixed query string.
+const DATA_PATH = /^\/(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)(?:\/(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*))*(?:\?[A-Za-z0-9._~=&-]+)?$/;
+
+/**
+ * For each page URL (the same as pagePaths), what the server asks the browser to preload in
+ * index.html (src/act_ci/spa.py): the page module's files (from chunkGraph's `pages`, keyed by
+ * Vite's "src/<module>.tsx"), its own /admin/api reads, and its layouts' reads.
+ * @param {readonly PreloadRoute[]} routes
+ * @param {Record<string, { js: string[], css: string[] }>} pageFiles
+ * @param {Readonly<Record<string, string>>} paramPatterns
+ * @returns {Record<string, PagePreload>}
+ */
+export function preloadMap(routes, pageFiles, paramPatterns) {
+  /** @type {Record<string, PagePreload>} */
+  const out = {};
+  /**
+   * @param {readonly PreloadRoute[]} list
+   * @param {string} parent
+   * @param {string[]} layoutData
+   */
+  const walk = (list, parent, layoutData) => {
+    for (const route of list) {
+      if (route.path === "*") continue;
+      const path = route.index || route.path === undefined ? parent : joinPath(parent, route.path);
+      const data = [...(route.data ?? [])];
+      for (const item of data) checkDataPath(item, path, paramPatterns);
+      if (route.children?.length) {
+        if (route.page) throw new Error(`Route ${path} has children and a page module`);
+        // A layout's reads come with every page under it.
+        walk(route.children, path, [...layoutData, ...data]);
+        continue;
+      }
+      if (!route.page) throw new Error(`The page ${path} has no page module`);
+      const files = pageFiles[`src/${route.page}.tsx`];
+      if (!files) throw new Error(`The build has no chunk for ${route.page} (page ${path})`);
+      if (out[path]) throw new Error(`Two pages have the URL ${path}`);
+      out[path] = { js: [...files.js], css: [...files.css], data, layout_data: [...layoutData] };
+    }
+  };
+  walk(routes, "/", []);
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/**
+ * @param {string} item
+ * @param {string} path
+ * @param {Readonly<Record<string, string>>} paramPatterns
+ */
+function checkDataPath(item, path, paramPatterns) {
+  if (!DATA_PATH.test(item)) throw new Error(`Bad /admin/api read ${JSON.stringify(item)} for ${path}`);
+  const routeParams = new Set(path.split("/").filter((p) => p.startsWith(":")).map((p) => p.slice(1)));
+  for (const name of (item.split("?")[0] ?? "").split("/").filter((p) => p.startsWith(":")).map((p) => p.slice(1))) {
+    if (!routeParams.has(name)) throw new Error(`${JSON.stringify(item)} uses :${name}, which ${path} doesn't have`);
+    if (!paramPatterns[name]) throw new Error(`:${name} has no PARAM_PATTERNS entry`);
+  }
+}
+
+/**
  * @param {string} parent
  * @param {string} path
  */

@@ -12,6 +12,11 @@ export interface PrefetchArgs {
 export interface AppRouteHandle {
   /** Queries to warm when a link to this route is hovered or focused. */
   prefetch?: (args: PrefetchArgs) => FetchQueryOptions<any, any, any, any>[];
+  /**
+   * First load only (lib/boot.ts), once `prefetch`'s queries are done: start the rest of what the
+   * page asks for as soon as it shows (for Run details, its logs), and resolve when it's loaded.
+   */
+  firstLoad?: (args: PrefetchArgs & { queryClient: QueryClient }) => Promise<unknown>;
 }
 
 /** Splits an app-relative link ("/runs?status=failed") into path and query. */
@@ -32,6 +37,26 @@ export function matchAppPage(routes: RouteObject[], href: string, basename = "/"
 }
 
 export type Prefetch = (href: string) => Promise<void>;
+
+/** Runs the `firstLoad` of each route a link matches (after its prefetch). */
+export async function runFirstLoad(options: {
+  routes: RouteObject[];
+  queryClient: QueryClient;
+  href: string;
+  basename?: string;
+}): Promise<void> {
+  const found = matchAppPage(options.routes, options.href, options.basename);
+  if (!found) return;
+  await Promise.all(
+    found.matches.map(({ route, params }) =>
+      (route.handle as AppRouteHandle | undefined)?.firstLoad?.({
+        params,
+        searchParams: found.searchParams,
+        queryClient: options.queryClient,
+      }),
+    ),
+  );
+}
 
 export function createPrefetcher(options: {
   routes: RouteObject[];

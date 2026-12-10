@@ -15,6 +15,7 @@ import { SignedOutBanner } from "./SignInAgain";
 import { Toaster } from "./Toaster";
 
 export function AppShell() {
+  useEffect(() => { performance.mark("act:shell-effect"); }, []);
   const auth = useAuthState();
   useSessionRecovery();
   // Loads the CSRF token and whether password login is on (for Sign out) once, early.

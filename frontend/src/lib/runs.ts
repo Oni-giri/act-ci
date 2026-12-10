@@ -3,6 +3,7 @@
 // Run details every 1.5 s while the run is active; both pause in hidden tabs.
 
 import {
+  keepPreviousData,
   queryOptions,
   useQuery,
   useQueryClient,
@@ -209,31 +210,80 @@ export function reportPhase(details: RunDetails | undefined): "final" | "failed"
 }
 
 /** Failed tests and artifacts: it reads every log, so it's fetched once per phase, never polled. */
-export function useRunReport(runId: string, details: RunDetails | undefined) {
+export function runReportQuery(runId: string, details: RunDetails | undefined) {
   const phase = reportPhase(details);
   const path = `/runs/${encodeURIComponent(runId)}/report`;
-  return useQuery<RunReport>({
+  return queryOptions({
     queryKey: ["admin-api", path, phase] as const,
-    queryFn: whileSignedIn(({ signal }) => apiRequest<RunReport>(path, { signal })),
+    queryFn: whileSignedIn<RunReport>(({ signal }) => apiRequest<RunReport>(path, { signal })),
     enabled: phase !== null,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
-    placeholderData: (previous) => previous,
+    placeholderData: keepPreviousData,
   });
 }
 
+export function useRunReport(runId: string, details: RunDetails | undefined) {
+  return useQuery(runReportQuery(runId, details));
+}
+
 /** Re-run commit and Rerun failed jobs: fetched once, and again when the run ends. */
-export function useRunActions(runId: string, details: RunDetails | undefined) {
+export function runActionsQuery(runId: string, details: RunDetails | undefined) {
   const ended = details ? !isActive(details.run.status) : null;
   const path = `/runs/${encodeURIComponent(runId)}/actions`;
-  return useQuery<RunActions>({
+  return queryOptions({
     queryKey: ["admin-api", path, ended] as const,
-    queryFn: whileSignedIn(({ signal }) => apiRequest<RunActions>(path, { signal })),
+    queryFn: whileSignedIn<RunActions>(({ signal }) => apiRequest<RunActions>(path, { signal })),
     enabled: ended !== null,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
-    placeholderData: (previous) => previous,
+    placeholderData: keepPreviousData,
   });
+}
+
+export function useRunActions(runId: string, details: RunDetails | undefined) {
+  return useQuery(runActionsQuery(runId, details));
+}
+
+/** Failed, running and last steps start open. */
+export function defaultOpen(status: string, isLast: boolean): boolean {
+  return status === "failed" || status === "running" || isLast;
+}
+
+/** The open steps: each step's default, unless the user chose (`chosen`). */
+export function openSteps(details: RunDetails | undefined, chosen: ReadonlyMap<StepKey, boolean>): Set<StepKey> {
+  const open = new Set<StepKey>();
+  for (const job of details?.jobs ?? []) {
+    job.steps.forEach((step, i) => {
+      const key = stepKey(step.job_id, step.step_id);
+      if (chosen.get(key) ?? defaultOpen(step.status, i === job.steps.length - 1)) open.add(key);
+    });
+  }
+  return open;
+}
+
+/**
+ * First load of Run details (lib/boot.ts), once its details are in the cache: start what the page
+ * asks for as soon as it shows (the report, the actions, and the logs of the steps open by
+ * default) and resolve when they're done, so the first render shows them. The page's own hooks
+ * then find them loaded and send nothing more.
+ */
+export async function loadRunPage(client: QueryClient, runId: string): Promise<void> {
+  const details = client.getQueryData<RunDetails>(runQuery(runId).queryKey);
+  if (!details) return;
+  const work: Promise<unknown>[] = [];
+  const report = runReportQuery(runId, details);
+  if (report.enabled) work.push(client.prefetchQuery(report));
+  work.push(client.prefetchQuery(runActionsQuery(runId, details)));
+  const open = openSteps(details, new Map());
+  const store = runLogStore(client, runId);
+  store.sync({
+    steps: stepMetas(details, (key) => open.has(key)),
+    maskerTag: details.masker_tag,
+    runEnded: !isActive(details.run.status),
+  });
+  work.push(store.settled());
+  await Promise.all(work);
 }
 
 /**

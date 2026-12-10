@@ -32,8 +32,9 @@ const toBackend: ProxyOptions = {
   },
 };
 
-// Libraries every page needs. They change rarely, so they get their own long-cached chunk.
-const VENDOR = /[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|cookie-es|@remix-run[\\/]route-pattern|@tanstack[\\/](react-query|query-core))[\\/]/;
+// Page modules (src/pages/), each loaded on demand. Everything else is in the entry chunk.
+const PAGES = /[\\/]src[\\/]pages[\\/]/;
+const REACT = /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/;
 
 export default defineConfig(({ command }) => ({
   // Built files are served by FastAPI under /ui-assets/app/. The dev server serves from /.
@@ -51,7 +52,16 @@ export default defineConfig(({ command }) => ({
     rolldownOptions: {
       output: {
         codeSplitting: {
-          groups: [{ name: "vendor", test: VENDOR }],
+          // One chunk for the first load: the libraries, the shell and the parts pages share (ACT-51).
+          // Every extra file on a first load waits its turn on the browser's six connections and
+          // costs the server a request, and measured, that was slower than the separate vendor
+          // chunk's caching across upgrades was worth. A page then needs its own chunk and the
+          // chunks its family shares (src/pages/runs, repos), with their CSS.
+          groups: [
+            { name: "react", test: REACT, priority: 3 },
+            { name: "libs", test: /[\\/]node_modules[\\/]/, priority: 2 },
+            { name: "app", test: (id: string) => !PAGES.test(id), priority: 1 },
+          ],
         },
       },
     },

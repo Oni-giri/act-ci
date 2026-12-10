@@ -82,6 +82,8 @@ def manifest_for(
         "lazy_js": ["assets/unhashed.js"],
         "css": ["assets/index-Zz_9-xYw.css"],
         "routes": list(ROUTES if routes is None else routes),
+        "preload": {},
+        "param_patterns": {},
     }
 
 

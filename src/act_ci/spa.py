@@ -14,12 +14,18 @@ which the Content Security Policy allows by hash.
   A damaged build (unreadable, inconsistent, missing files, or routes that don't match the
   server's page URLs) gets its own ``503`` and is logged at startup.
 - Page patterns may never shadow another route: each is checked against the app's real routes.
+- First load (ACT-51): for the page asked for, index.html gets preload hints from the manifest's
+  ``preload`` map: the page's code and CSS, and the ``/admin/api`` reads the app makes as soon as
+  it starts (the session, the sidebar, and the page's own data when the address has no query
+  string). Hints only: no data goes into index.html. The app's first requests reuse them.
 """
 
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hashlib
+import html as html_lib
 import json
 import logging
 import os
@@ -27,7 +33,8 @@ import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
+from urllib.parse import quote
 
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
@@ -79,6 +86,15 @@ SHA256_BASE64 = re.compile(r"[A-Za-z0-9+/]{43}=")
 INLINE_SCRIPT = re.compile(r"<script\b([^>]*)>([\s\S]*?)</script\s*>", re.IGNORECASE)
 SCRIPT_SRC = re.compile(r"\bsrc\s*=", re.IGNORECASE)
 BUILD_META = re.compile(r'<meta\s+name="act-ci-build"\s+content="([^"]*)"\s*/?>', re.IGNORECASE)
+# An /admin/api read the manifest may ask to preload (the path after /admin/api): plain text and
+# ":name" parts, and an optional fixed query string. The same rule as frontend/scripts/buildinfo.mjs.
+_DATA_PART = r"(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)"
+PRELOAD_DATA = re.compile(rf"/{_DATA_PART}(?:/{_DATA_PART})*(?:\?[A-Za-z0-9._~=&-]+)?")
+PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+ADMIN_API = "/admin/api"
+APP_URL = "/ui-assets/app/"
+# encodeURIComponent's unescaped characters, so a filled-in URL is the one the app asks for.
+URI_COMPONENT_SAFE = "-_.!~*'()"
 
 COMPRESSED_TYPES = {".js": "text/javascript", ".css": "text/css"}
 OTHER_TYPES = {
@@ -181,14 +197,77 @@ class BuildError(Exception):
 
 
 @dataclass(frozen=True)
+class PagePreload:
+    """What index.html preloads for one of the app's pages."""
+
+    route: str  # React Router syntax: "/runs/:runId"
+    regex: re.Pattern[str]
+    js: tuple[str, ...]
+    css: tuple[str, ...]
+    data: tuple[str, ...]  # the page's own reads: only for an address without a query string
+    layout_data: tuple[str, ...]  # the shell's reads: always
+
+
+@dataclass(frozen=True)
 class SpaBuild:
     build_id: str
     index_html: bytes
     csp: str
+    preloads: tuple[PagePreload, ...] = ()
+    param_patterns: Mapping[str, re.Pattern[str]] = dataclasses.field(default_factory=dict)
+    # Where the hints go in index.html: at the end of <head>, after the app's own files, so the
+    # browser asks for code first (it runs first) and data last (it's needed only after that).
+    hints_at: int = 0
 
     @property
     def etag(self) -> str:
         return f'"{self.build_id}"'
+
+    def index_for(self, path: str, query: bool) -> bytes:
+        """index.html for this page URL (decoded path), with its preload hints.
+
+        ``query``: the address has a query string, so the page's own reads depend on it and
+        aren't preloaded. The body depends only on the build, the path and ``query``, so the
+        build's ETag still holds for each URL.
+        """
+        hints = self.preload_hints(path, query)
+        if not hints:
+            return self.index_html
+        return self.index_html[: self.hints_at] + hints.encode("utf-8") + self.index_html[self.hints_at :]
+
+    def preload_hints(self, path: str, query: bool) -> str:
+        for page in self.preloads:
+            match = page.regex.fullmatch(path)
+            if match is None:
+                continue
+            params = match.groupdict()
+            links = [f'<link rel="modulepreload" crossorigin href="{_attr(APP_URL + f)}">' for f in page.js]
+            links.extend(f'<link rel="stylesheet" crossorigin href="{_attr(APP_URL + f)}">' for f in page.css)
+            for item in (*page.layout_data, *(() if query else page.data)):
+                url = self._fill(item, params)
+                if url is not None:
+                    links.append(f'<link rel="preload" as="fetch" crossorigin href="{_attr(ADMIN_API + url)}">')
+            return "".join(links)
+        return ""
+
+    def _fill(self, item: str, params: Mapping[str, str]) -> str | None:
+        """The read's URL with the route's parameters, or None when one isn't a value the app
+        always loads (then the app may not ask for it, and an unused preload is an error)."""
+        path, sep, query = item.partition("?")
+        parts: list[str] = []
+        for part in path[1:].split("/"):
+            if part.startswith(":"):
+                value = params.get(part[1:])
+                pattern = self.param_patterns.get(part[1:])
+                if value is None or pattern is None or pattern.fullmatch(value) is None:
+                    return None
+                part = quote(value, safe=URI_COMPONENT_SAFE)
+            parts.append(part)
+        return "/" + "/".join(parts) + sep + query
+
+
+def _attr(value: str) -> str:
+    return html_lib.escape(value, quote=True)
 
 
 def load_build(dist_dir: Path, page_patterns: Sequence[str] | None = None) -> SpaBuild | None:
@@ -241,7 +320,87 @@ def _read_build(dist_dir: Path, page_patterns: Sequence[str]) -> SpaBuild | None
     if not isinstance(routes, list) or not all(isinstance(r, str) for r in routes):
         raise BuildError("the build manifest has no list of routes")
     check_routes(page_patterns, routes)
-    return SpaBuild(build_id=build_id, index_html=index_html, csp=content_security_policy(theme_hash))
+    param_patterns = _read_param_patterns(manifest)
+    preloads = _read_preloads(manifest, routes, param_patterns)
+    hints_at = html.find("</head>")
+    if hints_at < 0 or html.find(f'src="{APP_URL}{manifest["entry"]}"') > hints_at:
+        raise BuildError("index.html doesn't load its entry in <head>")
+    return SpaBuild(
+        build_id=build_id,
+        index_html=index_html,
+        csp=content_security_policy(theme_hash),
+        preloads=preloads,
+        param_patterns=param_patterns,
+        hints_at=len(html[:hints_at].encode("utf-8")),
+    )
+
+
+def _read_param_patterns(manifest: dict) -> dict[str, re.Pattern[str]]:
+    raw = manifest.get("param_patterns")
+    if not isinstance(raw, dict):
+        raise BuildError("the build manifest has no param_patterns")
+    out: dict[str, re.Pattern[str]] = {}
+    for name, pattern in raw.items():
+        if not isinstance(name, str) or not PARAM_NAME.fullmatch(name) or not isinstance(pattern, str):
+            raise BuildError(f"the build manifest has a bad parameter pattern: {name!r}")
+        try:
+            out[name] = re.compile(f"(?:{pattern})")
+        except re.error as exc:
+            raise BuildError(f"the build manifest's pattern for :{name} isn't valid: {exc}") from exc
+    return out
+
+
+def _read_preloads(
+    manifest: dict, routes: Sequence[str], param_patterns: Mapping[str, re.Pattern[str]]
+) -> tuple[PagePreload, ...]:
+    """The manifest's ``preload`` map, checked: known pages, listed files, safe reads."""
+    raw = manifest.get("preload")
+    if not isinstance(raw, dict):
+        raise BuildError("the build manifest has no preload map")
+    lazy_js = set(manifest["lazy_js"])
+    css_files = set(manifest["css"])
+    out: list[PagePreload] = []
+    for route, entry in raw.items():
+        if route not in routes:
+            raise BuildError(f"the build manifest preloads for a page it doesn't have: {route!r}")
+        if not isinstance(entry, dict):
+            raise BuildError(f"the build manifest's preload for {route} isn't an object")
+        lists: dict[str, tuple[str, ...]] = {}
+        for key in ("js", "css", "data", "layout_data"):
+            value = entry.get(key)
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise BuildError(f"the build manifest's preload for {route} has no valid {key} list")
+            lists[key] = tuple(value)
+        for name in lists["js"]:
+            if name not in lazy_js:
+                raise BuildError(f"the build manifest preloads {name!r}, which isn't one of its files")
+        for name in lists["css"]:
+            if name not in css_files:
+                raise BuildError(f"the build manifest preloads {name!r}, which isn't one of its files")
+        route_params = {part[1:] for part in route.split("/") if part.startswith(":")}
+        for item in (*lists["data"], *lists["layout_data"]):
+            if not PRELOAD_DATA.fullmatch(item):
+                raise BuildError(f"the build manifest preloads a bad /admin/api read: {item!r}")
+            for part in item.partition("?")[0].split("/"):
+                if part.startswith(":") and (part[1:] not in route_params or part[1:] not in param_patterns):
+                    raise BuildError(f"the build manifest's read {item!r} for {route} uses an unknown {part}")
+        out.append(PagePreload(route=route, regex=_client_route_regex(route), **lists))
+    return tuple(out)
+
+
+def _client_route_regex(route: str) -> re.Pattern[str]:
+    """A regex for one of the app's routes ("/runs/:runId"), matching decoded paths."""
+    if route == "/":
+        return re.compile("/")
+    parts = []
+    for part in route[1:].split("/"):
+        if CLIENT_PARAM.fullmatch(part):
+            parts.append(f"(?P<{part[1:]}>[^/]+)")
+        elif PAGE_LITERAL.fullmatch(part):
+            parts.append(re.escape(part))
+        else:
+            raise BuildError(f"the build manifest has a route the server can't serve: {route!r}")
+    return re.compile("/" + "/".join(parts))
 
 
 def _check_listed_files(dist_dir: Path, manifest: dict, html: str) -> None:
@@ -581,7 +740,8 @@ class SpaServer:
         }
         if _etag_matches(request.headers.get("if-none-match"), build.etag):
             return Response(status_code=304, headers=headers)
-        return Response(build.index_html, media_type="text/html", headers=headers)
+        body = build.index_for(request.scope["path"], bool(request.scope.get("query_string")))
+        return Response(body, media_type="text/html", headers=headers)
 
     async def asset(self, request: Request) -> Response:
         # Assets need no login, like the rest of /ui-assets, but bearer tokens are still refused.

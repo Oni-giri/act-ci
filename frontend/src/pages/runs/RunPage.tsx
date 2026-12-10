@@ -9,11 +9,12 @@ import { ActionError } from "../../components/ActionError";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { PageLoading } from "../../components/Loading";
 import { useRefreshError } from "../../lib/data";
-import { stepKey, type StepKey } from "../../lib/logMerge";
+import type { StepKey } from "../../lib/logMerge";
 import { useGo } from "../../lib/nav";
 import { usePageTitle } from "../../lib/page";
 import { isActive, statusLabel } from "../../lib/runFormat";
 import {
+  openSteps,
   rerunCommitBody,
   runHref,
   runsHref,
@@ -48,22 +49,6 @@ import {
 import "./runs.css";
 
 type View = "steps" | "raw";
-
-/** Failed, running and last steps start open; after a click, the user's choice wins. */
-export function defaultOpen(status: string, isLast: boolean): boolean {
-  return status === "failed" || status === "running" || isLast;
-}
-
-export function openSteps(details: RunDetails | undefined, chosen: ReadonlyMap<StepKey, boolean>): Set<StepKey> {
-  const open = new Set<StepKey>();
-  for (const job of details?.jobs ?? []) {
-    job.steps.forEach((step, i) => {
-      const key = stepKey(step.job_id, step.step_id);
-      if (chosen.get(key) ?? defaultOpen(step.status, i === job.steps.length - 1)) open.add(key);
-    });
-  }
-  return open;
-}
 
 export function Component() {
   const { runId = "" } = useParams();
