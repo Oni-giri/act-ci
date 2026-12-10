@@ -95,6 +95,9 @@ export function repoFormBody(
     whole[field] = value;
   }
   if (whole.timeout_seconds === null) return { problem: "Enter a run timeout in seconds" };
+  if (form.credential_value.trim() && form.credential_type !== "token" && form.credential_type !== "deploy_key") {
+    return { problem: "Only a per-repo token or deploy key saves a credential: choose one, or clear the credential secret" };
+  }
   const common = {
     name: form.name,
     git_url: form.git_url,

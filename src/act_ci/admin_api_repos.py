@@ -191,7 +191,15 @@ def _networks_text(networks: list[str] | None) -> str:
 def _check_credential(
     credential_type: str, value: str, saved_type: str | None, has_saved: bool
 ) -> None:
-    if credential_type not in PER_REPO_CREDENTIALS or value:
+    if credential_type not in PER_REPO_CREDENTIALS:
+        if value:
+            # The service would drop it, and the caller would think it was saved.
+            raise ValidationApiError(
+                "Only a per-repo token or deploy key saves a credential (credential_type "
+                "token or deploy_key): choose one, or leave the credential blank"
+            )
+        return
+    if value:
         return
     if has_saved and saved_type == credential_type:
         return

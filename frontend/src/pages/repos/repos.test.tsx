@@ -337,6 +337,19 @@ describe("the repository form's body", () => {
     });
   });
 
+  it("refuses a credential for the account connection or a public repository, instead of dropping it", () => {
+    for (const credential_type of ["global", "none"] as const) {
+      const form = { ...initialRepoForm(repos(), null), name: "n", git_url: "https://x/y.git", credential_type, credential_value: TOKEN };
+      const result = repoFormBody(form, initialRepoForm(repos(), null), null, false);
+      expect(result).toEqual({ problem: "Only a per-repo token or deploy key saves a credential: choose one, or clear the credential secret" });
+      const edit = repoFormBody({ ...initialRepoForm(repos(), REPO), credential_type, credential_value: TOKEN }, initialRepoForm(repos(), REPO), REPO, false);
+      expect("problem" in edit).toBe(true);
+      expect(JSON.stringify(edit)).not.toContain(TOKEN);
+    }
+    const blank = repoFormBody({ ...initialRepoForm(repos(), REPO), credential_type: "none", credential_value: "  " }, initialRepoForm(repos(), REPO), REPO, false);
+    expect(blank).toEqual({ body: { credential_type: "none" } });
+  });
+
   it("sends null to clear, and refuses what isn't a whole number", () => {
     const repo = { ...REPO, max_active_runs: 3 };
     const base = initialRepoForm(data, repo);

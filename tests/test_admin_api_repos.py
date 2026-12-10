@@ -244,6 +244,24 @@ def test_switching_credential_type_needs_the_new_value(api: Api) -> None:
     assert resp.status_code == 422
 
 
+def test_a_credential_for_a_type_that_has_none_is_refused_not_dropped(api: Api) -> None:
+    repo = _create(api)  # the account connection ("global")
+    for body in ({"credential_value": TOKEN}, {"credential_type": "none", "credential_value": TOKEN},
+                 {"credential_type": "global", "credential_value": TOKEN}):
+        resp = api.send("PUT", f"/repos/{repo['id']}", body)
+        assert resp.status_code == 422, body
+        assert "token or deploy_key" in resp.json()["detail"] and TOKEN not in resp.text
+    row = api.row("app")
+    assert row["credential_type"] == "global" and api.credential("app") == ""
+    for kind in ("none", "global"):
+        resp = api.send("POST", "/repos", {"name": f"n{kind}", "git_url": "https://x/y.git",
+                                           "credential_type": kind, "credential_value": KEY})
+        assert resp.status_code == 422 and "PRIVATE KEY" not in resp.text
+    # Blank still goes through, as do blanks of spaces.
+    resp = api.send("PUT", f"/repos/{repo['id']}", {"credential_type": "none", "credential_value": "  "})
+    assert resp.status_code == 200 and resp.json()["credential_type"] == "none"
+
+
 def test_git_connection_connect_keep_replace_disconnect(api: Api) -> None:
     # Blank the first time: refused, nothing echoed.
     resp = api.send("PUT", "/git-credential", {"type": "token", "value": ""})
