@@ -263,8 +263,8 @@ def set_csrf_cookie(response: Response, request: Request, session_id: str) -> No
 def require_admin_api_csrf(request: Request) -> None:
     """The CSRF and origin checks for every ``/admin/api`` request that may change data.
 
-    A router dependency, so it runs before body validation (and the ``422`` handler runs it too,
-    for bodies FastAPI rejects before any dependency). The origin check comes first:
+    ``admin_api.SecurityHeadersMiddleware`` runs it before any of the body is read, and the router
+    again as a dependency. The origin check comes first:
 
     - ``403 origin_rejected``: another site sent it (``Sec-Fetch-Site``, ``Origin`` or
       ``Referer``), with the Safari ``Origin: null`` allowance of ``verify_same_origin_headers``.

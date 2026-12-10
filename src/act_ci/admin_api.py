@@ -1,11 +1,12 @@
 """The admin JSON API (``/admin/api``), for the admin pages' scripts.
 
-Every route uses the admin pages' access rules (``require_admin_api``) and, for methods that change
-data, the CSRF and origin checks (``require_admin_api_csrf``), as router dependencies so no route
-can forget them. Errors are ``{"detail", "code"}`` (plus ``fields`` for validation errors, never
-with the submitted values). Signed-out and refused clients get ``401``/``403`` before anything
-else, including validation errors and unknown URLs; requests from other sites get
-``origin_rejected`` before validation too. Every response is ``Cache-Control: no-store`` and
+Every request gets the admin pages' access rules (``require_admin_api``) and, for methods that
+change data, the CSRF and origin checks (``require_admin_api_csrf``) in ``SecurityHeadersMiddleware``,
+before the app sees it or any of its body is read; the router runs them again as dependencies, so
+no route can forget them. Bodies are capped at ``MAX_BODY_BYTES`` (``413 too_large``). Errors are
+``{"detail", "code"}`` (plus ``fields`` for validation errors, never with the submitted values).
+Signed-out and refused clients get ``401``/``403`` before anything else, including body parsing,
+validation errors and unknown URLs and methods. Every response is ``Cache-Control: no-store`` and
 carries the web interface's build ID (``X-Act-CI-Build``). ``/api/v1`` errors don't change.
 
 Every route declares its ``response_model`` (``admin_api_models``): the React app's types are
@@ -23,6 +24,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -204,15 +206,6 @@ ADMIN_API_HEADERS = (
 )
 
 
-def _trailing_slash_response(request: Request) -> JSONResponse:
-    """No ``/admin/api`` URL ends with "/". The router would redirect such a URL (to the request's
-    own Host) before any access check: check access, then answer ``404``."""
-    refused = _access_problem(request)
-    if refused is not None:
-        return refused
-    return error_response(404, "Not Found", "not_found")
-
-
 def _build_id(scope: Scope) -> str | None:
     app = scope.get("app")
     if app is None:
@@ -223,6 +216,46 @@ def _build_id(scope: Scope) -> str | None:
         return None
 
 
+TOO_LARGE_MESSAGE = f"The request is too large: {MAX_BODY_BYTES // (1024 * 1024)} MiB at most"
+
+
+class BodyTooLarge(StarletteHTTPException):
+    """Raised while reading an ``/admin/api`` body that grows past ``MAX_BODY_BYTES``. FastAPI
+    passes ``HTTPException`` on as it is, so its handler answers ``413 too_large``."""
+
+    def __init__(self) -> None:
+        super().__init__(413, TOO_LARGE_MESSAGE)
+
+
+def _declared_length(scope: Scope) -> int | None:
+    for name, value in scope.get("headers", ()):
+        if name == b"content-length":
+            try:
+                return int(value)
+            except ValueError:
+                return None
+    return None
+
+
+def _refusal(request: Request) -> JSONResponse | None:
+    """Access, then for a change the origin and CSRF token: the answer if one refuses."""
+    try:
+        require_admin_api(request)
+        require_admin_api_csrf(request)
+    except ApiError as denied:
+        return api_error_response(denied)
+    return None
+
+
+async def _admin_api_refusal(scope: Scope) -> JSONResponse | None:
+    """``_refusal`` for a request whose body hasn't been read (and won't be, if it's refused)."""
+    request = Request(scope)
+    if "authorization" in request.headers:
+        # A bearer token is recorded in the audit log: the database, off the event loop.
+        return await run_in_threadpool(_refusal, request)
+    return _refusal(request)
+
+
 class SecurityHeadersMiddleware:
     """``no-store``, ``nosniff`` and same-origin on every ``/admin/api`` response, and frame
     protection on every HTML page.
@@ -230,6 +263,12 @@ class SecurityHeadersMiddleware:
     Pure ASGI, so it sees the error responses of exception handlers, and streams pass through.
     ``/admin/api`` responses also get ``X-Act-CI-Build`` when the server has a build.
     Headers a response already sets (such as an artifact download's own CSP) are kept.
+
+    It also checks every ``/admin/api`` request before the app sees it: access, then for a change
+    the origin and CSRF token, then the body's size (``MAX_BODY_BYTES``, from ``Content-Length``
+    and again as the body arrives). A refused request's body is never read, so a client that may
+    not send it can't make the server parse it (or learn how it's wrong) or hold it in memory.
+    The router's dependencies run the same checks again, as a second line.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -241,38 +280,84 @@ class SecurityHeadersMiddleware:
             return
         admin_api = is_admin_api_path(scope.get("path", ""))
         started = False
+        too_large = False
+        replaced = False
 
-        async def send_with_headers(message: Message) -> None:
-            nonlocal started
-            if message["type"] == "http.response.start":
-                started = True
-                headers = MutableHeaders(scope=message)
-                if admin_api:
-                    for name, value in ADMIN_API_HEADERS:
+        def add_headers(message: Message) -> None:
+            headers = MutableHeaders(scope=message)
+            if admin_api:
+                for name, value in ADMIN_API_HEADERS:
+                    headers[name] = value
+                # Errors too (401, 403, 404, 500): an old tab learns about an upgrade from
+                # any answer, and loads the new app at its next navigation.
+                build = _build_id(scope)
+                if build is not None:
+                    headers[spa.BUILD_HEADER] = build
+            if headers.get("content-type", "").lower().startswith("text/html"):
+                for name, value in FRAME_HEADERS:
+                    if name not in headers:
                         headers[name] = value
-                    # Errors too (401, 403, 404, 500): an old tab learns about an upgrade from
-                    # any answer, and loads the new app at its next navigation.
-                    build = _build_id(scope)
-                    if build is not None:
-                        headers[spa.BUILD_HEADER] = build
-                if headers.get("content-type", "").lower().startswith("text/html"):
-                    for name, value in FRAME_HEADERS:
-                        if name not in headers:
-                            headers[name] = value
+
+        async def send_own(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                add_headers(message)
             await send(message)
 
-        if admin_api and scope["path"].endswith("/"):
-            response = _trailing_slash_response(Request(scope, receive))
-            await response(scope, receive, send_with_headers)
-            return
-        try:
+        async def send_with_headers(message: Message) -> None:
+            nonlocal started, replaced
+            if replaced:
+                return
+            if message["type"] == "http.response.start":
+                started = True
+                if too_large and message["status"] != 413:
+                    # Whatever the app made of a cut-off body, the answer is 413.
+                    replaced = True
+                    await _too_large()(scope, receive, send_own)
+                    return
+            await send_own(message)
+
+        if not admin_api:
             await self.app(scope, receive, send_with_headers)
+            return
+
+        refused = await _admin_api_refusal(scope)
+        if refused is None and scope["path"].endswith("/"):
+            # No URL here ends with "/": the router would redirect it, to the request's own Host.
+            refused = error_response(404, "Not Found", "not_found")
+        if refused is None and (_declared_length(scope) or 0) > MAX_BODY_BYTES:
+            refused = _too_large()
+        if refused is not None:
+            await refused(scope, receive, send_own)
+            return
+
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received, too_large
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > MAX_BODY_BYTES:
+                    too_large = True
+                    raise BodyTooLarge()
+            return message
+
+        try:
+            await self.app(scope, limited_receive, send_with_headers)
         except Exception:
-            # An unexpected error: answer /admin/api with JSON too, then let the server log it.
-            if admin_api and not started:
-                response = error_response(500, "Internal server error", "internal_error")
-                await response(scope, receive, send_with_headers)
+            if not started:
+                if too_large:
+                    await _too_large()(scope, receive, send_own)
+                    return
+                # An unexpected error: answer with JSON too, then let the server log it.
+                await error_response(500, "Internal server error", "internal_error")(
+                    scope, receive, send_own
+                )
             raise
+
+
+def _too_large() -> JSONResponse:
+    return error_response(413, TOO_LARGE_MESSAGE, "too_large")
 
 
 def new_admin_api_router() -> APIRouter:

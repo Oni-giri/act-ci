@@ -11,13 +11,18 @@ from pathlib import Path
 from typing import Any, Iterator, get_args
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 from starlette.responses import PlainTextResponse
 from starlette.routing import BaseRoute, Mount, Route
 
-from act_ci.admin_api import ADMIN_API_PREFIX, MAX_BODY_BYTES, is_admin_api_path
+from act_ci.admin_api import (
+    ADMIN_API_PREFIX,
+    MAX_BODY_BYTES,
+    is_admin_api_path,
+    new_admin_api_router,
+)
 from act_ci.admin_api_models import StepStatus
 from act_ci.admin_api_schema import admin_openapi
 from act_ci.admin_auth import CSRF_HEADER
@@ -321,3 +326,37 @@ def test_bearer_tokens_are_recorded_once(api: TestClient) -> None:
         assert _error(resp) == (403, "bearer_rejected")
     results = [a["result"] for a in svc.db.list_audit_logs(limit=50)]
     assert results.count("denied:admin_route_forbids_bearer") == 2
+
+
+async def test_a_route_that_swallows_the_cut_off_body_still_answers_413(
+        echo_app: FastAPI) -> None:
+    router = new_admin_api_router()
+
+    @router.post("/test/careless")
+    async def careless(request: Request) -> dict[str, str]:
+        try:
+            await request.body()
+        except Exception:  # noqa: BLE001 - the careless part
+            pass
+        return {"ok": "yes"}
+
+    echo_app.include_router(router)
+    scope = {**_scope(_csrf_headers(echo_app)), "path": "/admin/api/test/careless",
+             "raw_path": b"/admin/api/test/careless"}
+    status, body, _ = await _stream(echo_app, scope, iter(lambda: b" " * 65536, None))
+    assert (status, body["code"]) == (413, "too_large")
+
+
+def test_a_valid_change_with_a_body_too_deep_to_parse_is_a_json_error(api: TestClient) -> None:
+    resp = _post(api, _token(api), content="[" * 100_000)
+    assert resp.status_code in (400, 422) and resp.json()["code"] in ("bad_request",
+                                                                       "invalid_request")
+
+
+def test_a_trailing_slash_change_is_checked_before_its_404(api: TestClient) -> None:
+    resp = api.post("/admin/api/test/echo/", json={"items": []},
+                    headers={"Sec-Fetch-Site": "cross-site"})
+    assert _error(resp) == (403, "origin_rejected")
+    resp = api.post("/admin/api/test/echo/", json={"items": []},
+                    headers={"Origin": ORIGIN, CSRF_HEADER: _token(api)})
+    assert _error(resp) == (404, "not_found")

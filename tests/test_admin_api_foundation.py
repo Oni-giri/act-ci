@@ -491,7 +491,9 @@ def test_every_admin_api_response_carries_the_build_id(test_settings: Settings, 
     check(c.get("/admin/api/shell"), 200)
     check(c.get("/admin/api/nope"), 404)
     check(c.get("/admin/api/shell/"), 404)
-    check(c.put("/admin/api/shell"), 405)
+    # A change is checked (origin, CSRF) before the router looks for its method.
+    check(c.put("/admin/api/shell"), 403)
+    check(c.put("/admin/api/shell", headers={"Origin": ORIGIN, CSRF_HEADER: token}), 405)
     check(_post(c, token, content="{"), 422)
     check(_post(c, None), 403)
     check(_post(c, token, headers={"Sec-Fetch-Site": "cross-site"}), 403)

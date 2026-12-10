@@ -119,7 +119,10 @@ def test_signed_out_gets_json_401_even_for_get(test_settings: Settings) -> None:
     ][0]["text"] == "output\n"
     nope = client.get("/admin/api/nope")
     assert (nope.status_code, nope.json()) == (404, {"detail": "Not Found", "code": "not_found"})
-    wrong = client.post(f"/admin/api/runs/{run_id}")
+    # A change is checked (origin, CSRF) before the router looks for its method.
+    assert client.post(f"/admin/api/runs/{run_id}").json()["code"] == "csrf_invalid"
+    token = client.get("/admin/api/session").json()["csrf_token"]
+    wrong = client.post(f"/admin/api/runs/{run_id}", headers={"X-CSRF-Token": token})
     assert wrong.status_code == 405 and wrong.json()["code"] == "method_not_allowed"
     assert wrong.headers["allow"] == "GET"
     for url in (f"/admin/api/runs/{run_id}/", "/admin/api/"):
