@@ -23,7 +23,15 @@ export function AppShell() {
   if (auth.block) return <BlockedPage block={auth.block} />;
   return (
     <>
-      <a className="act-skip" href="#main">
+      <a
+        className="act-skip"
+        href="#main"
+        onClick={(event) => {
+          // Focus only: changing the address's #hash would be a navigation for the router.
+          event.preventDefault();
+          document.getElementById("main")?.focus();
+        }}
+      >
         Skip to content
       </a>
       <NavProgress />

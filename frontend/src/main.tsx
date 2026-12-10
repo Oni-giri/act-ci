@@ -8,6 +8,9 @@ import { LinkProvider } from "./lib/links";
 import { AppRoutesProvider } from "./lib/nav";
 import { createPrefetcher } from "./lib/prefetch";
 import { createQueryClient } from "./lib/queryClient";
+// Omakase's stylesheet from the server's copy (src/act_ci/static/omakase), bundled so it's
+// hashed, gzipped and cached for a year like the app's own files; then the shell's.
+import "../../src/act_ci/static/omakase/css/omakase.css";
 import "./app.css";
 import { createRouterLink } from "./lib/routerLink";
 import { routes } from "./routes";

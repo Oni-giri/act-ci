@@ -330,3 +330,9 @@ body {
     transform: scaleX(0.6);
   }
 }
+
+/* Omakase 0.3.0's palette hints use --ink-subtle at 12px, under 4.5:1 on the selected row in the
+   dark theme (axe color-contrast). Until Omakase fixes it, use the muted ink, which passes. */
+.om-palette-it > span[style*="--ink-subtle"] {
+  color: var(--ink-muted) !important;
+}

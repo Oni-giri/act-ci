@@ -44,7 +44,7 @@ jobs:
           retention-days: 3
 
   browser:
-    name: "Frontend: browser smoke tests"
+    name: "Frontend: browser tests (shell, smoke, axe)"
     needs: frontend
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -57,6 +57,14 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install axe-core (the version package.json pins) for the accessibility checks
+        working-directory: frontend
+        run: npm ci
       - name: Install Act-CI, test dependencies and Playwright
         run: |
           python -m pip install --upgrade pip

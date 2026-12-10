@@ -14,6 +14,7 @@ import socket
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
@@ -93,8 +94,11 @@ class LiveApp:
     build_dir: Path
 
 
-@pytest.fixture(scope="module")
-def live_app() -> Iterator[LiveApp]:
+BROWSER_TEST_PASSWORD = "browser-test-password-0123456789"
+
+
+@contextmanager
+def start_live_app(*, password: bool = False) -> Iterator[LiveApp]:
     """Act-CI on 127.0.0.1 in this process, serving the built app. No worker, no Docker."""
     import uvicorn
 
@@ -116,6 +120,7 @@ def live_app() -> Iterator[LiveApp]:
             docker_binary="docker",
             master_key_env="browser-test-master-key-0123456789abcdef0123",
             csrf_secret_env="browser-test-csrf-secret-0123456789abcdef01",
+            admin_password_env=BROWSER_TEST_PASSWORD if password else None,
             allow_local_repos=True,
             prune_interval_seconds=0,
             prune_until="168h",
@@ -141,6 +146,13 @@ def live_app() -> Iterator[LiveApp]:
         finally:
             server.should_exit = True
             thread.join(timeout=10)
+
+
+@pytest.fixture(scope="module")
+def live_app() -> Iterator[LiveApp]:
+    """Act-CI on 127.0.0.1 in this process, serving the built app. No worker, no Docker."""
+    with start_live_app() as app:
+        yield app
 
 
 @pytest.fixture(scope="module")

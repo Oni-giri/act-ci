@@ -89,9 +89,14 @@ def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
         h = response.all_headers()
         assert response.status == 200, url
         assert h["cache-control"] == HASHED_CACHE_CONTROL, url
+        if url.endswith(".woff2"):
+            # Omakase's fonts (bundled with its CSS) are compressed already.
+            assert h["content-type"] == "font/woff2", url
+            continue
         assert h.get("content-encoding") == "gzip", url
         assert h["vary"] == "Accept-Encoding", url
         assert h["content-type"].startswith(("text/javascript", "text/css")), url
+    assert any(u.endswith(".css") for u in assets), sorted(assets)
 
     # Nothing was blocked (no outside requests), and the console is clean.
     assert page.evaluate("window.__csp") == []
