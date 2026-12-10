@@ -495,12 +495,23 @@ def test_the_new_token_is_gone_after_a_full_page_load_and_back(admin_app: LiveAp
     page.get_by_role("button", name="Create token").click()
     value = page.locator("#new-token-value").inner_text().strip()
     assert value.startswith("actci_")
-    # Runs is still a server page: a full page load, then Back (the back/forward cache).
-    page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^Runs")).click()
-    page.wait_for_url(f"{admin_app.url}/runs")
+    # A full page load (every sidebar page is an app page now, so load one by URL), then Back
+    # (the back/forward cache).
+    page.goto(f"{admin_app.url}/runs")
+    page.get_by_role("heading", name="Workflow runs").wait_for()
     page.go_back()
     page.get_by_role("heading", name="API tokens", exact=True).wait_for()
     page.get_by_role("row", name=re.compile("bfcache-agent")).wait_for()
+    assert page.locator("#new-token-value").count() == 0
+    assert value not in page.content()
+    # In-app: once another page shows, Back doesn't bring the token back either.
+    page.get_by_label("Token name").fill("in-app-agent")
+    page.get_by_role("button", name="Create token").click()
+    value = page.locator("#new-token-value").inner_text().strip()
+    page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^Runs")).click()
+    page.get_by_role("heading", name="Workflow runs").wait_for()
+    page.go_back()
+    page.get_by_role("row", name=re.compile("in-app-agent")).wait_for()
     assert page.locator("#new-token-value").count() == 0
     assert value not in page.content()
 
