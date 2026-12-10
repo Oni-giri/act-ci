@@ -92,7 +92,7 @@ class Watch:
         page.add_init_script("""
           window.__csp = [];
           document.addEventListener("securitypolicyviolation", (e) => {
-            window.__csp.push(e.violatedDirective + " " + e.blockedURI);
+            window.__csp.push(e.violatedDirective + " " + e.blockedURI + " " + e.sourceFile + ":" + e.lineNumber + " " + (e.sample || ""));
           });
         """)
         self.page = page

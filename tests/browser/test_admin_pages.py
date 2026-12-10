@@ -141,9 +141,6 @@ def test_page_is_accessible_and_fits(admin_app: LiveApp, open_page: Any, name: s
         assert _axe(page) == []
     page.evaluate("window.scrollTo(0, 0)")
     _shot(page, f"{name}-{width}-{scheme}")
-    if width == "desktop" and scheme == "light":
-        # caret="initial": hiding the caret adds a <style>, which WebKit's CSP check reports.
-        page.screenshot(full_page=True, caret="initial")
 
 
 def test_sidebar_links_open_the_pages_in_the_app_with_prefetch(admin_app: LiveApp,

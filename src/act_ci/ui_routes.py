@@ -25,7 +25,7 @@ from act_ci.admin_auth import require_csrf as _require_csrf
 from act_ci.admin_auth import safe_next_path as _safe_next_path
 from act_ci.admin_auth import set_csrf_cookie as _set_csrf_cookie
 from act_ci.artifacts import download_response
-from act_ci.models import ApiError, Principal
+from act_ci.models import Principal
 from act_ci.omakase_assets import omakase_asset_response
 from act_ci.security import (
     ADMIN_SESSION_COOKIE_NAME,
@@ -72,59 +72,6 @@ def _render_login_template(
     if needs_cookie:
         _set_csrf_cookie(resp, request, session_id)
     return resp
-
-
-def _unquote_dotenv_value(raw_val: str) -> str:
-    val = raw_val.strip()
-    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
-        quote = val[0]
-        inner = val[1:-1]
-        if quote == "'":
-            return inner
-        # Unescape standard double-quoted dotenv sequences
-        out_chars: list[str] = []
-        i = 0
-        while i < len(inner):
-            ch = inner[i]
-            if ch == "\\" and i + 1 < len(inner):
-                nxt = inner[i + 1]
-                if nxt == "n":
-                    out_chars.append("\n")
-                elif nxt == "r":
-                    out_chars.append("\r")
-                elif nxt == "t":
-                    out_chars.append("\t")
-                elif nxt in ('"', "\\", "$"):
-                    out_chars.append(nxt)
-                else:
-                    out_chars.append(ch)
-                    out_chars.append(nxt)
-                i += 2
-            else:
-                out_chars.append(ch)
-                i += 1
-        return "".join(out_chars)
-    return val
-
-
-def _parse_dotenv_secrets(raw_text: str) -> dict[str, str]:
-    """Parse KEY=VALUE lines submitted from the repo secrets textarea."""
-    out: dict[str, str] = {}
-    for idx, line in enumerate(raw_text.splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped.startswith("export "):
-            line = stripped[len("export ") :]
-        if "=" not in line:
-            raise ApiError(
-                422,
-                f"Invalid secret entry on line {idx}: expected KEY=VALUE",
-                "invalid_request",
-            )
-        key, val = line.split("=", 1)
-        out[key.strip()] = _unquote_dotenv_value(val)
-    return out
 
 
 # ---- Static Assets & Health Check (Admin/Internal, behind Umbrel login) ----

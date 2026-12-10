@@ -158,6 +158,8 @@ def test_an_old_activity_link_with_paging_opens_that_page_and_a_refresh_keeps_it
 
 
 def test_an_unknown_url_shows_page_not_found_in_the_shell(urls_app: LiveApp, fresh_page: Any) -> None:
+    from playwright.sync_api import expect  # here: Level 1 imports this file without Playwright
+
     page = fresh_page
     for path in ("/no-such-page", "/runs/abc/def", "/repos/1/nothing?x=1"):
         response = page.goto(f"{urls_app.url}{path}")

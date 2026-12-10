@@ -146,11 +146,42 @@ def _repo_by_id_view(svc: CiService, repo_id: int) -> AdminRepo:
 # ---- Secrets (.env text) ----
 
 
+def unquote_dotenv_value(raw_val: str) -> str:
+    val = raw_val.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        quote = val[0]
+        inner = val[1:-1]
+        if quote == "'":
+            return inner
+        # Unescape standard double-quoted dotenv sequences
+        out_chars: list[str] = []
+        i = 0
+        while i < len(inner):
+            ch = inner[i]
+            if ch == "\\" and i + 1 < len(inner):
+                nxt = inner[i + 1]
+                if nxt == "n":
+                    out_chars.append("\n")
+                elif nxt == "r":
+                    out_chars.append("\r")
+                elif nxt == "t":
+                    out_chars.append("\t")
+                elif nxt in ('"', "\\", "$"):
+                    out_chars.append(nxt)
+                else:
+                    out_chars.append(ch)
+                    out_chars.append(nxt)
+                i += 2
+            else:
+                out_chars.append(ch)
+                i += 1
+        return "".join(out_chars)
+    return val
+
+
 def parse_secret_lines(text: str, what: str) -> dict[str, str]:
     """``KEY=VALUE`` lines, as the server's page reads them (``export``, quotes, comments), but
     errors name the line, never its text: a value pasted alone must not come back in a message."""
-    from act_ci.ui_routes import _unquote_dotenv_value
-
     out: dict[str, str] = {}
     for idx, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
@@ -169,7 +200,7 @@ def parse_secret_lines(text: str, what: str) -> dict[str, str]:
                 f"{what}, line {idx}: a name has letters, digits and _ only, "
                 "doesn't start with a digit, and has 128 characters at most"
             )
-        out[key] = _unquote_dotenv_value(val)
+        out[key] = unquote_dotenv_value(val)
     return out
 
 

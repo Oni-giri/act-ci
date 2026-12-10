@@ -26,7 +26,8 @@ from act_ci.service import (
     MAX_REPLACEMENT_WORKFLOW_BYTES,
     validate_callback_url,
 )
-from act_ci.ui_routes import ADMIN_PRINCIPAL, _parse_dotenv_secrets
+from act_ci.admin_api_repos import parse_secret_lines
+from act_ci.ui_routes import ADMIN_PRINCIPAL
 from tests.conftest import init_local_git_fixture
 from tests.spa_build import serve_fake_build
 
@@ -359,12 +360,13 @@ def test_overlay_and_replacement_workflow_size_limits_and_step_log_cap(
 
 
 def test_dotenv_secrets_parser_unquotes_single_double_and_export_lines() -> None:
-    parsed = _parse_dotenv_secrets(
+    parsed = parse_secret_lines(
         '# Comment\n'
         'PLAIN=alpha123\n'
         'DOUBLE="hello\\nworld \\"quoted\\""\n'
         "SINGLE='raw\\nliteral'\n"
-        'export EXPORTED="tok_xyz"\n'
+        'export EXPORTED="tok_xyz"\n',
+        "Workflow secrets",
     )
     assert parsed == {
         "PLAIN": "alpha123",
