@@ -5,12 +5,14 @@ import {
   apiRequest,
   currentCsrfToken,
   loadSession,
+  probeSession,
+  PROBE_MIN_INTERVAL_MS,
   resetCsrfState,
   setCsrfToken,
   type ApiDeps,
   type ApiOk,
 } from "./api";
-import { appBlock, resetAppBlock } from "./auth";
+import { appBlock, isSignedOut, noteSignedOut, resetAppBlock } from "./auth";
 import { buildChanged, resetBuildState } from "./build";
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
@@ -156,39 +158,113 @@ describe("CSRF tokens on actions", () => {
   });
 });
 
-describe("errors that stop the app", () => {
-  it("401 login_required blocks the app, forgets the token, and sends nothing more", async () => {
+describe("signed out (401) and refused (403)", () => {
+  it("401 login_required signs the tab out softly, forgets the token, and sends no more reads", async () => {
     setCsrfToken("token-0");
     const s = server(() => apiError(401, "login_required", "Admin login required"));
     await expect(apiRequest("/shell", {}, s.deps)).rejects.toMatchObject({ status: 401, code: "login_required" });
-    expect(appBlock()).toEqual({ code: "login_required", message: "Admin login required" });
+    expect(isSignedOut()).toBe(true);
+    expect(appBlock()).toBeNull(); // not the full-page message: the page and its data stay
     expect(currentCsrfToken()).toBeNull();
     const before = s.log.length;
     await expect(apiRequest("/shell", {}, s.deps)).rejects.toMatchObject({ status: 401, code: "login_required" });
-    await expect(apiRequest("/runs", { method: "POST" }, s.deps)).rejects.toMatchObject({ code: "login_required" });
+    await expect(apiRequest("/runs/r1", {}, s.deps)).rejects.toMatchObject({ code: "login_required" });
     expect(s.log.length).toBe(before);
   });
 
-  it("an action's 401 blocks the app too, without a retry", async () => {
+  it("an action's 401 fails with login_required, without blocking the app or a retry", async () => {
     setCsrfToken("token-0");
     const s = server(() => apiError(401, "login_required"));
-    await expect(apiRequest("/runs", { method: "POST" }, s.deps)).rejects.toMatchObject({ code: "login_required" });
+    const error = await apiRequest("/runs", { method: "POST" }, s.deps).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 401, code: "login_required" });
     expect(s.log).toHaveLength(1);
-    expect(appBlock()?.code).toBe("login_required");
+    expect(appBlock()).toBeNull();
   });
 
-  it("403 access_refused blocks the app with the server's message", async () => {
+  it("an action's token request (/session) failing with 401 is the action's error, without blocking", async () => {
+    const fetch = vi.fn(async () => apiError(401, "login_required"));
+    const deps: ApiDeps = { fetch: fetch as unknown as typeof globalThis.fetch, onLoginRedirect: vi.fn(() => true) };
+    await expect(apiRequest("/runs", { method: "POST" }, deps)).rejects.toMatchObject({ status: 401, code: "login_required" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(appBlock()).toBeNull();
+    expect(deps.onLoginRedirect).not.toHaveBeenCalled();
+  });
+
+  it("actions still reach the server while signed out, and one that works signs the tab back in", async () => {
+    noteSignedOut();
+    const s = server(() => json({ ok: true }));
+    await expect(apiRequest("/runs", { method: "POST" }, s.deps)).resolves.toEqual({ ok: true });
+    expect(s.log.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /admin/api/session", "POST /admin/api/runs"]);
+    expect(isSignedOut()).toBe(false);
+  });
+
+  it("the probe reaches /session while signed out, and leaves that state when it works", async () => {
+    let signedIn = false;
+    const s = server(() => json({}));
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      signedIn ? s.fetch(input, init) : apiError(401, "login_required"),
+    );
+    const deps: ApiDeps = { ...s.deps, fetch: fetch as unknown as typeof globalThis.fetch };
+    noteSignedOut();
+    await expect(probeSession({ now: 0 }, deps)).resolves.toBe(false);
+    expect(isSignedOut()).toBe(true);
+    signedIn = true;
+    await expect(probeSession({ now: 10_000 }, deps)).resolves.toBe(true);
+    expect(isSignedOut()).toBe(false);
+    expect(currentCsrfToken()).toBe("token-1");
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(["/admin/api/session", "/admin/api/session"]);
+  });
+
+  it("probes that come together (focus and visibilitychange) share one request", async () => {
+    noteSignedOut();
+    const s = server(() => json({}));
+    const both = await Promise.all([probeSession({ now: 0 }, s.deps), probeSession({ now: 1 }, s.deps)]);
+    expect(both).toEqual([true, true]);
+    await probeSession({ now: PROBE_MIN_INTERVAL_MS - 1 }, s.deps); // just after: no request
+    expect(s.sessions()).toBe(1);
+    noteSignedOut();
+    await probeSession({ now: PROBE_MIN_INTERVAL_MS - 1, force: true }, s.deps); // "Try again"
+    await probeSession({ now: 3 * PROBE_MIN_INTERVAL_MS }, s.deps);
+    expect(s.sessions()).toBe(3);
+  });
+
+  it("a probe never reloads the page for a login proxy's redirect", async () => {
+    noteSignedOut();
+    const onLoginRedirect = vi.fn(() => true);
+    const fetch = vi.fn(async () => ({ type: "opaqueredirect", headers: new Headers(), ok: false, status: 0 }) as Response);
+    await expect(probeSession({ now: 0 }, { fetch, onLoginRedirect })).resolves.toBe(false);
+    expect(onLoginRedirect).not.toHaveBeenCalled();
+    expect(isSignedOut()).toBe(true);
+  });
+
+  it("403 access_refused blocks the app with the server's message, and only the probe gets through", async () => {
+    let refused = true;
     const s = server(() => apiError(403, "access_refused", "Set ACT_CI_ADMIN_PASSWORD"));
     await expect(apiRequest("/shell", {}, s.deps)).rejects.toMatchObject({ status: 403, code: "access_refused" });
     expect(appBlock()).toEqual({ code: "access_refused", message: "Set ACT_CI_ADMIN_PASSWORD" });
+    const before = s.log.length;
+    await expect(apiRequest("/runs", { method: "POST" }, s.deps)).rejects.toMatchObject({ code: "access_refused" });
+    await expect(apiRequest("/shell", {}, s.deps)).rejects.toMatchObject({ code: "access_refused" });
+    expect(s.log.length).toBe(before);
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      refused ? apiError(403, "access_refused") : s.fetch(input, init),
+    );
+    const deps: ApiDeps = { ...s.deps, fetch: fetch as unknown as typeof globalThis.fetch };
+    await expect(probeSession({ now: 0 }, deps)).resolves.toBe(false);
+    expect(appBlock()?.code).toBe("access_refused");
+    refused = false;
+    await expect(probeSession({ now: 10_000 }, deps)).resolves.toBe(true);
+    expect(appBlock()).toBeNull();
   });
 
-  it("other errors don't block it", async () => {
+  it("other errors don't sign out or block", async () => {
     for (const [status, code] of [[403, "bearer_rejected"], [404, "not_found"], [401, "other"], [500, "internal_error"]] as const) {
       const s = server(() => apiError(status, code));
       await apiRequest("/shell", {}, s.deps).catch(() => undefined);
     }
     expect(appBlock()).toBeNull();
+    expect(isSignedOut()).toBe(false);
   });
 });
 

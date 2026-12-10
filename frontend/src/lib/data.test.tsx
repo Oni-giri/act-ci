@@ -1,17 +1,20 @@
 // @vitest-environment jsdom
-import { focusManager, QueryClient, QueryClientProvider, QueryObserver, queryOptions } from "@tanstack/react-query";
-import { act } from "react";
+import { focusManager, QueryClient, QueryClientProvider, QueryObserver, queryOptions, useMutation } from "@tanstack/react-query";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { ActionError } from "../components/ActionError";
 import { AppShell } from "../components/AppShell";
-import { currentCsrfToken, resetCsrfState, setCsrfToken } from "./api";
-import { resetAppBlock } from "./auth";
+import { apiRequest, currentCsrfToken, resetCsrfState, setCsrfToken } from "./api";
+import { appBlock, resetAppBlock, signedInWaiterCount } from "./auth";
 import { browser } from "./browser";
 import {
+  getQuery,
   MAX_POLL_BACKOFF_MS,
   pollDelay,
   pollFailureCount,
+  pollFailureEntries,
   polling,
   refreshError,
   sessionQuery,
@@ -162,6 +165,33 @@ describe("polling", () => {
     unsubscribe();
   });
 
+  it("forgets a query's failures when the query leaves the cache", async () => {
+    const client = testClient();
+    const failing = (key: string) =>
+      polling(
+        queryOptions({
+          queryKey: ["gone", key],
+          queryFn: async (): Promise<string> => {
+            throw new Error("down");
+          },
+          gcTime: 1_000,
+        }),
+        1_000,
+      );
+    const start = pollFailureEntries();
+    await client.fetchQuery(failing("a")).catch(() => undefined);
+    await client.fetchQuery(failing("b")).catch(() => undefined);
+    expect(pollFailureCount(["gone", "a"])).toBe(1);
+    expect(pollFailureEntries()).toBe(start + 2);
+    client.removeQueries({ queryKey: ["gone", "a"] });
+    expect(pollFailureCount(["gone", "a"])).toBe(0);
+    expect(pollFailureEntries()).toBe(start + 1);
+    // Garbage collection of an unused query too.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(client.getQueryCache().find({ queryKey: ["gone", "b"] })).toBeUndefined();
+    expect(pollFailureEntries()).toBe(start);
+  });
+
   it("doesn't count a cancelled fetch as a failure", async () => {
     const client = testClient();
     const options = polling(
@@ -236,11 +266,39 @@ describe("session and shell queries", () => {
   });
 });
 
-describe("signed out or refused: the whole app stops", () => {
+describe("signed out: the page and what was typed stay", () => {
+  /** A fake server whose login can end and come back. */
+  function fakeServer() {
+    const state = { signedIn: true, runs: 3 };
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (!state.signedIn) return json({ detail: "Admin login required", code: "login_required" }, 401);
+      if (url.endsWith("/session")) return json(SESSION);
+      if (init?.method === "POST") return json({ ok: true });
+      return json({ ...SHELL, counts: { ...SHELL.counts, runs: state.runs } });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const calls = (path: string) => fetch.mock.calls.filter(([url]) => url === `/admin/api${path}`).length;
+    return { state, fetch, calls };
+  }
+
   function app(client: QueryClient) {
     function Page() {
       const shell = useShell();
-      return <h1>Page {shell.data?.counts.runs}</h1>;
+      const [name, setName] = useState("");
+      const save = useMutation({ mutationFn: (body: { name: string }) => apiRequest("/repos", { method: "POST", body }) });
+      return (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate({ name });
+          }}
+        >
+          <h1>Page {shell.data?.counts.runs}</h1>
+          <input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+          <button type="submit">Save</button>
+          <ActionError error={save.error} />
+        </form>
+      );
     }
     const router = createMemoryRouter([{ path: "/", Component: AppShell, children: [{ index: true, Component: Page }] }]);
     return (
@@ -250,35 +308,176 @@ describe("signed out or refused: the whole app stops", () => {
     );
   }
 
-  it("401 login_required shows Sign in again, clears the cache and stops polling", async () => {
-    let signedIn = true;
-    const fetch = vi.fn(async () =>
-      signedIn ? json(SHELL) : json({ detail: "Admin login required", code: "login_required" }, 401),
-    );
-    vi.stubGlobal("fetch", fetch);
+  async function type(view: HTMLElement, text: string) {
+    const input = view.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  const banner = (view: HTMLElement) =>
+    [...view.querySelectorAll('[role="alert"]')].find((el) => el.textContent?.includes("stopped refreshing")) ?? null;
+  const settle = () => act(async () => vi.advanceTimersByTimeAsync(0));
+
+  /** A page showing its data, with "my-repo" typed, whose login then ends at the next poll. */
+  async function signedOutByAPoll() {
+    const server = fakeServer();
     vi.spyOn(browser, "here").mockReturnValue("/runs?status=failed");
     const client = testClient();
     const view = await render(app(client));
-    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await settle();
     expect(view.querySelector("h1")?.textContent).toBe("Page 3");
-    signedIn = false;
+    await type(view, "my-repo");
+    server.state.signedIn = false;
     await act(async () => vi.advanceTimersByTimeAsync(SHELL_POLL_MS));
-    expect(view.querySelector("h1")?.textContent).toBe("Sign in again");
-    expect(view.querySelector("a")?.getAttribute("href")).toBe("/login?next=%2Fruns%3Fstatus%3Dfailed");
-    expect(client.getQueryCache().getAll()).toEqual([]);
-    const calls = fetch.mock.calls.length;
-    await act(async () => vi.advanceTimersByTimeAsync(10 * SHELL_POLL_MS));
-    expect(fetch.mock.calls.length).toBe(calls);
+    return { server, client, view };
+  }
+
+  it("a 401 from a poll keeps the page, its data and what was typed, and shows a banner", async () => {
+    const { client, view } = await signedOutByAPoll();
+    expect(view.querySelector("h1")?.textContent).toBe("Page 3");
+    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(client.getQueryData(shellQuery.queryKey)).toBeDefined(); // the cache isn't cleared
+    const alert = banner(view)!;
+    expect(alert.textContent).toContain("Your login has ended");
+    const link = alert.querySelector("a")!;
+    expect(link.textContent).toBe("Sign in again");
+    expect(link.getAttribute("href")).toBe("/login?next=%2Fruns%3Fstatus%3Dfailed");
+    expect(link.getAttribute("target")).toBe("_blank"); // a new tab: this one keeps everything
+    expect(view.querySelectorAll('[role="alert"]')).toHaveLength(1);
   });
 
-  it("403 access_refused shows the server's message instead of any page", async () => {
+  it("sends nothing while signed out: no polls and no probes without a reason", async () => {
+    const { server, view } = await signedOutByAPoll();
+    const before = server.fetch.mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(20 * SHELL_POLL_MS));
+    expect(server.fetch.mock.calls.length).toBe(before);
+    expect(banner(view)).not.toBeNull();
+    // The shell poll waits (paused, one waiter, nothing piling up) instead of failing again.
+    expect(signedInWaiterCount()).toBe(1);
+    expect(pollFailureCount(shellQuery.queryKey)).toBe(1); // the 401 itself, then nothing more
+  });
+
+  it("prefetching a page while signed out sends nothing and keeps this page", async () => {
+    const { server, client, view } = await signedOutByAPoll();
+    const before = server.fetch.mock.calls.length;
+    await act(async () => client.prefetchQuery(getQuery("/admin/api/runs/{run_id}", { run_id: "run_1" })));
+    expect(server.fetch.mock.calls.length).toBe(before);
+    expect(appBlock()).toBeNull();
+    expect(view.querySelector("input")!.value).toBe("my-repo");
+  });
+
+  it("a 401 from a submit keeps the form and shows the error inline, with a new-tab link", async () => {
+    const server = fakeServer();
+    vi.spyOn(browser, "here").mockReturnValue("/repos?edit=3");
+    const view = await render(app(testClient()));
+    await settle();
+    await type(view, "my-repo");
+    server.state.signedIn = false;
+    await act(async () => view.querySelector("form")!.requestSubmit());
+    await settle();
+    const inline = [...view.querySelectorAll('[role="alert"]')].find((el) => el.textContent?.includes("wasn't saved"))!;
+    expect(inline.textContent).toContain("Your login has ended, so this wasn't saved.");
+    const link = inline.querySelector("a")!;
+    expect(link.getAttribute("href")).toBe("/login?next=%2Frepos%3Fedit%3D3");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(view.querySelector("h1")?.textContent).toBe("Page 3");
+    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(appBlock()).toBeNull();
+  });
+
+  it("recovers when the tab is focused after signing in: refreshes, and the form keeps its text", async () => {
+    const { server, view } = await signedOutByAPoll();
+    server.state.signedIn = true;
+    server.state.runs = 4;
+    const sessions = server.calls("/session");
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(server.calls("/session")).toBe(sessions + 1);
+    expect(banner(view)).toBeNull();
+    expect(view.querySelector("h1")?.textContent).toBe("Page 4");
+    expect(view.querySelector("input")!.value).toBe("my-repo");
+    // Polling again.
+    const shells = server.calls("/shell");
+    await act(async () => vi.advanceTimersByTimeAsync(SHELL_POLL_MS));
+    expect(server.calls("/shell")).toBe(shells + 1);
+  });
+
+  it("recovers when the tab is shown again after signing in in another tab", async () => {
+    const { server, view } = await signedOutByAPoll();
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    visibility.mockReturnValue("hidden");
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    // Still out: hiding the tab checks nothing.
+    expect(server.calls("/session")).toBe(0);
+    server.state.signedIn = true; // signed in in the other tab
+    visibility.mockReturnValue("visible");
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await settle();
+    expect(server.calls("/session")).toBe(1);
+    expect(banner(view)).toBeNull();
+    expect(view.querySelector("input")!.value).toBe("my-repo");
+  });
+
+  it("the banner's link checks once too, and focus right after shares that check", async () => {
+    const { server, view } = await signedOutByAPoll();
+    await act(async () => {
+      banner(view)!.querySelector("a")!.addEventListener("click", (e) => e.preventDefault());
+      banner(view)!.querySelector("a")!.click();
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await settle();
+    expect(server.calls("/session")).toBe(1);
+    expect(banner(view)).not.toBeNull();
+  });
+
+  it("a 401 on a page's first load shows the full page, and Try again gets back", async () => {
+    const server = fakeServer();
+    server.state.signedIn = false;
+    vi.spyOn(browser, "here").mockReturnValue("/runs");
+    const view = await render(app(testClient()));
+    await settle();
+    expect(view.querySelector("h1")?.textContent).toBe("Sign in again");
+    const signIn = view.querySelector<HTMLAnchorElement>("a.om-btn")!;
+    expect(signIn.getAttribute("href")).toBe("/login?next=%2Fruns");
+    const tryAgain = () => [...view.querySelectorAll("button")].find((b) => b.textContent === "Try again")!;
+    await act(async () => tryAgain().click());
+    await settle();
+    expect(view.querySelector('[role="status"]')?.textContent).toBe("You're still signed out. Sign in, then try again.");
+    server.state.signedIn = true;
+    await act(async () => tryAgain().click()); // straight away: a button always checks
+    await settle();
+    expect(view.querySelector("h1")?.textContent).toBe("Page 3");
+    expect(server.calls("/session")).toBe(2);
+  });
+
+  it("a full-page tab recovers by itself on focus after signing in in another tab", async () => {
+    const server = fakeServer();
+    server.state.signedIn = false;
+    const view = await render(app(testClient()));
+    await settle();
+    expect(view.querySelector("h1")?.textContent).toBe("Sign in again");
+    const before = server.fetch.mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(20 * SHELL_POLL_MS));
+    expect(server.fetch.mock.calls.length).toBe(before);
+    server.state.signedIn = true;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(view.querySelector("h1")?.textContent).toBe("Page 3");
+  });
+
+  it("403 access_refused shows the server's message instead of any page, and clears the cache", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ detail: "Set a password first.", code: "access_refused" }, 403)));
     const client = testClient();
+    client.setQueryData(["x"], 1);
     const view = await render(app(client));
-    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await settle();
     expect(view.querySelector("h1")?.textContent).toBe("Act-CI refused this connection");
     expect(view.textContent).toContain("Set a password first.");
     expect(view.querySelector('[role="alert"]')).not.toBeNull();
+    expect(client.getQueryData(["x"])).toBeUndefined();
   });
 });
 

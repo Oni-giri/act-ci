@@ -52,7 +52,7 @@ Anyone who can use the admin pages controls Act-CI, including every repository's
 
 The API and MCP always need a bearer token.
 
-The admin pages' own JSON endpoints, under `/admin/api`, follow the same rules as the pages and refuse bearer tokens. They're for the admin pages only: agents and scripts should use `/api/v1` or MCP. Requests there that change something also need the page's CSRF token and must come from the same site, like the pages' forms. The admin pages can't be shown inside another website (frame protection), so their buttons can't be clicked through a hidden frame.
+The admin pages' own JSON endpoints, under `/admin/api`, follow the same rules as the pages and refuse bearer tokens. They're for the admin pages only: agents and scripts should use `/api/v1` or MCP. Requests there that change something also need the page's CSRF token and must come from the same site, like the pages' forms, and their bodies are limited to 1 MiB. These checks run before Act-CI reads the request body. The admin pages can't be shown inside another website (frame protection), so their buttons can't be clicked through a hidden frame.
 
 While a run is active, its page updates every 1.5 seconds and receives only new log output, not the whole log again. Each update still masks secrets across the step's whole log, and a secret added during the run is hidden in steps already shown too. If the run is deleted, access is refused, or you're signed out again within a minute, the page stops updating and says why.
 

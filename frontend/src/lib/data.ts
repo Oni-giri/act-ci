@@ -9,6 +9,7 @@
 
 import {
   hashKey,
+  type QueryCache,
   queryOptions,
   useQuery,
   type QueryFunctionContext,
@@ -21,13 +22,14 @@ import {
   apiRequest,
   loadSession,
   LOGIN_REDIRECT,
+  LOGIN_REQUIRED_MESSAGE,
   type AdminSession,
   type ApiOk,
   type ApiParams,
   type ApiPath,
   type ApiSchema,
 } from "./api";
-import { ACCESS_REFUSED, LOGIN_REQUIRED } from "./auth";
+import { ACCESS_REFUSED, appBlock, blockApp, isSignedOut, LOGIN_REQUIRED, whenSignedIn } from "./auth";
 
 export { useCsrfToken } from "./api";
 export type { ApiSchema } from "./api";
@@ -35,12 +37,38 @@ export type { ApiSchema } from "./api";
 export function apiQuery<T>(path: string) {
   return queryOptions({
     queryKey: ["admin-api", path] as const,
-    queryFn: ({ signal }) => apiRequest<T>(path, { signal }),
+    queryFn: whileSignedIn(({ signal }) => apiRequest<T>(path, { signal })),
   });
 }
 
-export function useApiQuery<T>(path: string) {
-  return useQuery(apiQuery<T>(path));
+/**
+ * A queryFn that sends nothing while the tab is signed out (auth.ts). A query that already shows
+ * data waits, keeping it, until the login is back. One that a page needs (it has an observer)
+ * but has nothing to show yet stops the app with the full-page message instead (and so does its
+ * own 401): there's nothing to keep. A prefetch (no observer) just fails quietly.
+ */
+export function whileSignedIn<T>(queryFn: (context: QueryFunctionContext) => Promise<T>) {
+  return async (context: QueryFunctionContext): Promise<T> => {
+    const hasData = context.client.getQueryData(context.queryKey) !== undefined;
+    const shown = () =>
+      (context.client.getQueryCache().find({ queryKey: context.queryKey, exact: true })?.getObserversCount() ?? 0) > 0;
+    if (isSignedOut()) {
+      if (!hasData) {
+        const block = appBlock() ?? { code: LOGIN_REQUIRED, message: LOGIN_REQUIRED_MESSAGE };
+        if (shown()) blockApp(block);
+        throw new ApiError(block.code === LOGIN_REQUIRED ? 401 : 403, block.message, block.code);
+      }
+      await whenSignedIn(context.signal);
+    }
+    try {
+      return await queryFn(context);
+    } catch (error) {
+      if (!hasData && isLoginRequired(error) && shown()) {
+        blockApp({ code: LOGIN_REQUIRED, message: (error as Error).message });
+      }
+      throw error;
+    }
+  };
 }
 
 /** A GET route's query, typed from the server's schema: getQuery("/admin/api/runs/{run_id}", { run_id }). */
@@ -60,8 +88,22 @@ export function pollDelay(everyMs: number, failures: number, maxMs: number = MAX
 }
 
 // Failed fetches in a row, per query. Kept outside the query because TanStack resets its own
-// count at each fetch.
+// count at each fetch. An entry goes when its query leaves the cache.
 const pollFailures = new Map<string, number>();
+const prunedCaches = new WeakSet<QueryCache>();
+
+function prunePollFailures(cache: QueryCache): void {
+  if (prunedCaches.has(cache)) return;
+  prunedCaches.add(cache);
+  cache.subscribe((event) => {
+    if (event.type === "removed") pollFailures.delete(hashKey(event.query.queryKey));
+  });
+}
+
+/** For tests: how many queries have failures counted. */
+export function pollFailureEntries(): number {
+  return pollFailures.size;
+}
 
 /** For tests. */
 export function pollFailureCount(queryKey: QueryKey): number {
@@ -81,6 +123,7 @@ export function polling<TOptions extends { queryKey: QueryKey; queryFn?: unknown
   const queryFn = options.queryFn;
   if (typeof queryFn !== "function") throw new Error("polling() needs a query with a queryFn");
   const counted = async (context: QueryFunctionContext) => {
+    prunePollFailures(context.client.getQueryCache());
     const key = hashKey(context.queryKey);
     try {
       const data = await (queryFn as (c: QueryFunctionContext) => unknown)(context);
@@ -125,10 +168,10 @@ export type Shell = ApiSchema<"AdminShell">;
 
 export const sessionQuery = queryOptions({
   queryKey: ["admin-api", "/session"] as const,
-  queryFn: async ({ signal }): Promise<AppSession> => {
+  queryFn: whileSignedIn(async ({ signal }): Promise<AppSession> => {
     const { csrf_token: _token, ...session } = await loadSession(undefined, { signal });
     return session;
-  },
+  }),
   // It changes only with an upgrade, which reloads the app (buildWatch.ts).
   staleTime: Infinity,
 });
@@ -169,7 +212,12 @@ export function isLoginRedirect(error: unknown): boolean {
   return error instanceof ApiError && error.code === LOGIN_REDIRECT;
 }
 
-/** True for the errors that stop the whole app (auth.ts): the login ended, or access refused. */
+/** True when the login has ended (401): an action's form shows it with a "Sign in again" link. */
+export function isLoginRequired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401 && error.code === LOGIN_REQUIRED;
+}
+
+/** True for the errors that stop the app or sign it out (auth.ts): the login ended, or access refused. */
 export function isAppBlocking(error: unknown): boolean {
   return error instanceof ApiError && (error.code === LOGIN_REQUIRED || error.code === ACCESS_REFUSED);
 }

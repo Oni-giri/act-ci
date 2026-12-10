@@ -4,11 +4,13 @@ is read, a body size cap, error sanitising, the CSRF cookie, the runs index and 
 from __future__ import annotations
 
 import json
+import re
 import resource
 import sqlite3
 import tracemalloc
 from pathlib import Path
 from typing import Any, Iterator, get_args
+from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI, Request
@@ -26,7 +28,7 @@ from act_ci.admin_api import (
 )
 from act_ci.admin_api_models import SafeValueError, StepStatus
 from act_ci.admin_api_schema import admin_openapi
-from act_ci.admin_auth import CSRF_HEADER
+from act_ci.admin_auth import CSRF_HEADER, safe_next_path
 from act_ci.admin_views import SIDEBAR_RUN_LIMIT
 from act_ci.app import create_app
 from act_ci.config import Settings
@@ -35,6 +37,7 @@ from act_ci.security import CSRF_COOKIE_NAME, CsrfSigner
 from act_ci.service import job_status
 from tests.test_admin_api_foundation import (
     ORIGIN,
+    PASSWORD,
     _app,
     _error,
     _post,
@@ -475,3 +478,23 @@ def test_declared_names_and_indexes_stay_in_locations(careless: TestClient) -> N
     assert ("body", "rules", "0", "a") not in fields  # "a" is a key the client chose
     assert ("body", "rules", "0", "[hidden]") in fields
     assert ("body", "count") in fields
+
+
+# ---- "Sign in again" returns to the page (the React app's /login?next=<path> links) ----
+
+APP_PATHS = ["/", "/runs", "/runs?status=failed&repo=api", "/runs/run_1#job-2",
+             "/repos?edit=3", "/runs/run_1/jobs/j%2F1?step=2"]
+
+
+@pytest.mark.parametrize("path", APP_PATHS)
+def test_the_apps_sign_in_links_return_to_the_page(test_settings: Settings, path: str) -> None:
+    assert safe_next_path(path) == path
+    c = TestClient(_app(test_settings, password=True), follow_redirects=False)
+    page = c.get(f"/login?next={quote(path, safe='')}")
+    assert page.status_code == 200
+    token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+    resp = c.post("/login", data={"csrf_token": token, "password": PASSWORD, "next": path})
+    assert (resp.status_code, resp.headers["location"]) == (303, path)
+    # Already signed in (another tab got there first): straight back.
+    again = c.get(f"/login?next={quote(path, safe='')}")
+    assert (again.status_code, again.headers["location"]) == (303, path)

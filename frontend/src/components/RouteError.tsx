@@ -5,6 +5,7 @@ import { browser } from "../lib/browser";
 import { isChunkLoadError, reloadOnceForMissingChunk } from "../lib/build";
 import { isLoginRedirect } from "../lib/data";
 import { AppLink } from "../lib/links";
+import { SessionRecovery } from "../lib/session";
 import { BlockedPage } from "./BlockedPage";
 
 export function RouteError() {
@@ -23,8 +24,16 @@ export function RouteError() {
     setDecision({ error, reloading: reloadOnceForMissingChunk(browser.sessionStorage(), () => browser.reload()) });
   }, [error, chunkError]);
 
-  // Signed out or refused while loading a page: the same full-page message as AppShell's.
-  if (block) return <BlockedPage block={block} />;
+  // Signed out or refused while loading a page: the same full-page message as AppShell's, which
+  // checks again on focus too (AppShell isn't there to do it).
+  if (block) {
+    return (
+      <>
+        <SessionRecovery />
+        <BlockedPage block={block} />
+      </>
+    );
+  }
 
   const gaveUp = decision !== null && decision.error === error && !decision.reloading;
   if (chunkError && !gaveUp) {

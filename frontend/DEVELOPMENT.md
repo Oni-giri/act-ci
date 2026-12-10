@@ -79,10 +79,20 @@ How the client talks to it (`lib/api.ts`, `lib/auth.ts`):
   new token and sends the action once more: the server refused it before doing anything. Actions
   failing together share one `/session` request. Nothing else is ever retried, and
   `403 origin_rejected` (another site sent it) never is.
-- `401 login_required` and `403 access_refused` stop the app: `AppShell` shows one full-page
-  message ("Sign in again", linking to `/login?next=<this page>`, or the refusal message) instead
-  of any page, then clears the query cache. After that, requests fail without reaching the
-  server, until a full page load.
+- `401 login_required` never throws away what's on screen. Queries that show data pause (they
+  wait without sending anything) and keep it, and `AppShell` shows a banner whose "Sign in again"
+  link opens `/login?next=<this page>` in a new tab. An action fails with that error, and
+  `<ActionError>` shows the same link, so the form keeps what was typed. The tab asks
+  `/session` again when it's shown or focused, or the link is used (once, never on a timer);
+  when that works, every query refreshes. A query with nothing to show yet (a page's first
+  load) gets the full-page "Sign in again" instead, with a "Try again" button.
+- `403 access_refused` shows the refusal message instead of any page and clears the query
+  cache; it checks again the same way.
+- The query cache is cleared only on sign-out and refusal: Act-CI has one admin, so whoever
+  signs in again may see what the tab already showed.
+- Request validators on `/admin/api` must never put a submitted value in an error message: the
+  API replaces `ValueError` and `AssertionError` messages with a fixed one, unless the validator
+  raises `SafeValueError`. Request bodies are capped at 1 MiB (`413 too_large`).
 - Signing out stays a form POST to `/logout`; `useSignOut()` in `lib/signOut.ts` gives the form
   its token and clears the cache and token as the form leaves.
 - Every response's `X-Act-CI-Build` (errors too) is noted for `lib/buildWatch.ts`.

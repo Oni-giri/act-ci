@@ -7,11 +7,14 @@
 //   in memory only (never in the query cache). When the server answers 403 csrf_invalid (the token
 //   or its cookie expired), the action gets a new token and is sent once more: the server refused
 //   it before doing anything. No other error is ever retried.
-// - 401 login_required and 403 access_refused stop the whole app (auth.ts).
+// - 401 login_required signs the tab out softly (auth.ts): queries stop sending anything and keep
+//   their data, and an action fails with that error, so its form keeps what was typed. Only
+//   probeSession (and an action the user sends) reaches the server until /session works again.
+// - 403 access_refused stops the whole app (auth.ts).
 
 import { useSyncExternalStore } from "react";
 import type { components, paths } from "../api/types";
-import { ACCESS_REFUSED, appBlock, blockApp, LOGIN_REQUIRED } from "./auth";
+import { ACCESS_REFUSED, appBlock, blockApp, isSignedOut, LOGIN_REQUIRED, noteSignedIn, noteSignedOut } from "./auth";
 import { browser } from "./browser";
 import { BUILD_HEADER, noteServerBuild } from "./build";
 
@@ -77,6 +80,8 @@ export interface ApiRequestInit {
    * like an action's, without reloading the page.
    */
   forAction?: boolean;
+  /** probeSession's /session request, the one GET sent while signed out or blocked. */
+  probe?: boolean;
 }
 
 export interface ApiDeps {
@@ -89,6 +94,7 @@ export interface ApiDeps {
 }
 
 export const LOGIN_REDIRECT = "login_redirect";
+export const LOGIN_REQUIRED_MESSAGE = "Admin login required";
 export const LOGIN_RELOAD_KEY = "act-ci:login-redirect-reload";
 export const LOGIN_RELOAD_INTERVAL_MS = 30_000;
 
@@ -128,10 +134,16 @@ export async function apiRequest<T>(
   if (!path.startsWith("/") || path.startsWith("//")) {
     throw new Error(`API paths start with one "/": ${path}`);
   }
-  // Nothing more to send once the login has ended or access was refused (auth.ts).
-  const blocked = appBlock();
-  if (blocked) throw new ApiError(blocked.code === LOGIN_REQUIRED ? 401 : 403, blocked.message, blocked.code);
   const method = init.method ?? "GET";
+  // Nothing more to send once access was refused, and no reads once the login has ended
+  // (auth.ts): only the probe and what the user asks for (an action) go out.
+  if (!init.probe) {
+    const blocked = appBlock();
+    if (blocked?.code === ACCESS_REFUSED) throw new ApiError(403, blocked.message, blocked.code);
+    if (method === "GET" && !init.forAction && isSignedOut()) {
+      throw new ApiError(401, blocked?.message ?? LOGIN_REQUIRED_MESSAGE, LOGIN_REQUIRED);
+    }
+  }
   if (method === "GET") return readResponse<T>(await send(path, method, init, deps, null), method, init, deps);
   let token = await csrfToken(deps, init.signal);
   let response = await send(path, method, init, deps, token);
@@ -194,17 +206,53 @@ async function readResponse<T>(response: Response, method: string, init: ApiRequ
     );
   }
   if (!response.ok) throw handleError(await toApiError(response));
+  // The server took this tab's login: an action, its CSRF token or the probe worked.
+  if (method !== "GET" || init.forAction || init.probe) noteSignedIn();
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
-/** Stops the app for the errors that mean it can't go on (auth.ts). */
+/** Signs the tab out for 401 login_required, and stops the app for 403 access_refused (auth.ts). */
 function handleError(error: ApiError): ApiError {
-  if ((error.status === 401 && error.code === LOGIN_REQUIRED) || (error.status === 403 && error.code === ACCESS_REFUSED)) {
+  if (error.status === 401 && error.code === LOGIN_REQUIRED) {
     setCsrfToken(null);
-    blockApp({ code: error.code, message: error.message });
+    noteSignedOut();
+  } else if (error.status === 403 && error.code === ACCESS_REFUSED) {
+    setCsrfToken(null);
+    blockApp({ code: ACCESS_REFUSED, message: error.message });
   }
   return error;
+}
+
+// ---- Checking whether the login is back (auth.ts) ----
+
+/** Events that come together (focus and visibilitychange) share one probe. */
+export const PROBE_MIN_INTERVAL_MS = 2_000;
+let probing: Promise<boolean> | null = null;
+let lastProbe = Number.NEGATIVE_INFINITY;
+
+/**
+ * GET /session once, even while signed out or blocked: true when it worked, which leaves that
+ * state (and keeps its new CSRF token). Calls within 2 s of the last one, or during one, share
+ * its answer, unless `force` (a button the user pressed). Never reloads the page.
+ */
+export function probeSession(
+  options: { force?: boolean; now?: number } = {},
+  deps: ApiDeps = browserDeps(),
+): Promise<boolean> {
+  const now = options.now ?? Date.now();
+  if (probing) return probing;
+  if (!options.force && Math.abs(now - lastProbe) < PROBE_MIN_INTERVAL_MS) return Promise.resolve(!isSignedOut());
+  lastProbe = now;
+  probing = loadSession(deps, { forAction: true, probe: true })
+    .then(
+      () => true,
+      () => false,
+    )
+    .finally(() => {
+      probing = null;
+    });
+  return probing;
 }
 
 // ---- The CSRF token (memory only) ----
@@ -240,7 +288,7 @@ export function useCsrfToken(): string | null {
 /** GET /session, keeping its CSRF token. */
 export async function loadSession(
   deps: ApiDeps = browserDeps(),
-  init: { signal?: AbortSignal; forAction?: boolean } = {},
+  init: { signal?: AbortSignal; forAction?: boolean; probe?: boolean } = {},
 ): Promise<AdminSession> {
   const session = await apiRequest<AdminSession>("/session", init, deps);
   setCsrfToken(session.csrf_token);
@@ -270,6 +318,8 @@ function freshCsrfToken(deps: ApiDeps, stale: string | null): Promise<string> {
 export function resetCsrfState(): void {
   csrf = null;
   csrfLoading = null;
+  probing = null;
+  lastProbe = Number.NEGATIVE_INFINITY;
 }
 
 async function toApiError(response: Response): Promise<ApiError> {
