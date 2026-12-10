@@ -17,7 +17,9 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/ui-assets/omakase/css/omakase.css">
+  <!-- Omakase's one stylesheet, shared with the server's pages (src/act_ci/omakase_assets.py
+       caches it and its fonts for a year at this version). Bump ?v= with Omakase. -->
+  <link rel="stylesheet" href="/ui-assets/omakase/css/omakase.css?v=0.3.0">
 </head>
 <body class="om-app om-canvas">
   <div id="root"></div>

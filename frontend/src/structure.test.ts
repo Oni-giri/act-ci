@@ -45,6 +45,29 @@ describe("pages and components (rule 6)", () => {
     }
   });
 
+  it("every page, and every page shown in a page's place, sets its title (rule 5)", () => {
+    const pages = sourceFiles("pages");
+    expect(pages.length).toBeGreaterThan(0);
+    const inPlace = ["RouteError.tsx", "BlockedPage.tsx"].map((name) => join(SRC, "components", name));
+    for (const file of [...pages, ...inPlace]) expect(readFileSync(file, "utf8"), file).toMatch(/\busePageTitle\(/);
+  });
+
+  it("no inline <style> or style attributes in markup (the CSP allows only bundled CSS)", () => {
+    for (const file of [...sourceFiles("pages"), ...sourceFiles("components"), ...sourceFiles("lib")]) {
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/<style[\s>]|dangerouslySetInnerHTML/);
+    }
+    expect(readFileSync(join(SRC, "..", "index.html"), "utf8")).not.toMatch(/<style[\s>]|\sstyle=/);
+  });
+
+  it("style every link: an Omakase class, never the browser's default blue", () => {
+    for (const file of [...sourceFiles("pages"), ...sourceFiles("components")]) {
+      const text = readFileSync(file, "utf8");
+      for (const tag of text.matchAll(/<(a|AppLink)\s[^>]*>/g)) {
+        expect(tag[0], file).toMatch(/\bclassName=/);
+      }
+    }
+  });
+
   it("never import page modules statically", () => {
     for (const file of sourceFiles(".").filter((f) => !f.includes("/pages/"))) {
       expect(readFileSync(file, "utf8"), file).not.toMatch(/^import[^;]*from\s+["']\.{1,2}\/(?:\.\.\/)*pages\//m);

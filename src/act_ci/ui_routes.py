@@ -29,6 +29,7 @@ from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Setting
 from act_ci.db import VALID_RUN_STATUSES
 from act_ci.failed_tests import failures_text
 from act_ci.log_reads import encode_pieces, json_response, text_pieces
+from act_ci.omakase_assets import omakase_asset_response
 from act_ci.models import (
     ApiError,
     NotFoundError,
@@ -218,7 +219,7 @@ async def ui_static_asset(asset_path: str, request: Request) -> Response:
         or not candidate.is_file()
     ):
         return Response(status_code=404)
-    return FileResponse(candidate)
+    return omakase_asset_response(asset_path, candidate, request) or FileResponse(candidate)
 
 
 @ui_router.get("/healthz")

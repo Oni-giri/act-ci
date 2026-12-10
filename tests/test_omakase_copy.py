@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from act_ci.omakase_assets import omakase_version, versioned_css
 from tests.conftest import init_local_git_fixture
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -127,11 +128,78 @@ def test_fonts_in_the_css_exist_with_their_licences_and_hashes() -> None:
 
 
 def test_pages_link_the_css_with_the_copied_version() -> None:
+    """One copy for every page: the Jinja pages, the login page and the React app."""
     links = []
-    for tpl in TEMPLATES.glob("*.html"):
-        links += re.findall(r'href="(/ui-assets/omakase/css/omakase\.css[^"]*)"', tpl.read_text(encoding="utf-8"))
-    assert len(links) == 2  # base.html and login.html
+    for page in [*TEMPLATES.glob("*.html"), REPO_ROOT / "frontend" / "index.html"]:
+        links += re.findall(r'href="(/ui-assets/omakase/css/omakase\.css[^"]*)"', page.read_text(encoding="utf-8"))
+    assert len(links) == 3  # base.html, login.html and the app's index.html
     assert set(links) == {f"/ui-assets/omakase/css/omakase.css?v={_version()}"}
+    assert omakase_version() == _version()
+
+
+def test_the_app_doesnt_bundle_its_own_copy() -> None:
+    """The app's only bundled CSS is its own app.css: no second Omakase stylesheet or fonts."""
+    src = REPO_ROOT / "frontend" / "src"
+    css_imports = set()
+    for path in [*src.rglob("*.ts"), *src.rglob("*.tsx")]:
+        css_imports |= set(re.findall(r"""^\s*import\s+["']([^"']+\.css)["']""", path.read_text(encoding="utf-8"), re.M))
+    assert css_imports == {"./app.css"}
+    for path in src.rglob("*.css"):
+        assert "@font-face" not in path.read_text(encoding="utf-8"), path
+    assert "static/omakase" not in (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+
+# ---- Caching (omakase_assets.py) ----
+
+
+def test_every_url_in_the_css_is_a_font_that_gets_the_version() -> None:
+    css = CSS.read_text(encoding="utf-8")
+    urls = _css_urls(css)
+    assert len(urls) == 4
+    rewritten = _css_urls(versioned_css(css, "9.9.9"))
+    assert rewritten == [f"{url}?v=9.9.9" for url in urls]
+    for url in urls:
+        assert url.startswith("../fonts/") and (OMAKASE / "fonts" / url.removeprefix("../fonts/")).is_file()
+
+
+def test_the_versioned_css_is_cached_for_a_year_and_gzipped(client: TestClient) -> None:
+    v = _version()
+    resp = client.get(f"/ui-assets/omakase/css/omakase.css?v={v}", headers={"Accept-Encoding": "gzip"})
+    assert resp.status_code == 200
+    assert resp.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert resp.headers["content-encoding"] == "gzip"
+    assert resp.headers["content-type"].startswith("text/css")
+    assert resp.headers["vary"] == "Accept-Encoding"
+    assert int(resp.headers["content-length"]) < 12_000  # 38 KB uncompressed
+    assert resp.text == versioned_css(CSS.read_text(encoding="utf-8"), v)
+    for url in _css_urls(resp.text):
+        assert url.endswith(f".woff2?v={v}")
+    plain = client.get(f"/ui-assets/omakase/css/omakase.css?v={v}", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers
+    assert plain.content == resp.text.encode("utf-8")
+    assert plain.headers["etag"] == resp.headers["etag"]
+
+
+def test_the_css_without_the_current_version_is_checked_each_time(client: TestClient) -> None:
+    for url in ["/ui-assets/omakase/css/omakase.css", "/ui-assets/omakase/css/omakase.css?v=0.0.1"]:
+        resp = client.get(url)
+        assert resp.status_code == 200
+        assert resp.headers["cache-control"] == "no-cache"
+        again = client.get(url, headers={"If-None-Match": resp.headers["etag"]})
+        assert again.status_code == 304
+        assert again.content == b""
+
+
+def test_fonts_at_the_css_version_are_cached_for_a_year(client: TestClient) -> None:
+    name = "inter-latin-wght-normal.woff2"
+    font = client.get(f"/ui-assets/omakase/fonts/{name}?v={_version()}")
+    assert font.status_code == 200
+    assert font.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert font.content == (OMAKASE / "fonts" / name).read_bytes()
+    for url in [f"/ui-assets/omakase/fonts/{name}", f"/ui-assets/omakase/fonts/{name}?v=0.0.1"]:
+        assert client.get(url).headers["cache-control"] == "no-cache"
+    # Other files keep their old headers.
+    assert "cache-control" not in client.get("/ui-assets/omakase/icons/search.svg").headers
 
 
 def test_every_select_uses_omakases_wrapper() -> None:
@@ -267,3 +335,14 @@ def test_copy_script_fails_when_omakase_moves_a_file(tmp_path: Path, missing: st
     root = tmp_path / "app"
     assert update_omakase.main([str(src), "--ref", "HEAD", "--root", str(root)]) == 1
     assert not root.exists() or not list(root.rglob("*"))
+
+
+def test_each_sidebar_page_has_its_own_icon(client: TestClient) -> None:
+    html = client.get("/runs").text
+    icons = {}
+    for m in re.finditer(r'<a class="om-nav[^"]*" href="(/[a-z]+(?:\?status=attention)?)"[^>]*>\s*(<svg.*?</svg>)', html, re.S):
+        icons[m.group(1)] = m.group(2)
+    assert set(icons) == {"/runs", "/runs?status=attention", "/repos", "/impact", "/tokens", "/github", "/activity", "/backup"}
+    assert len(set(icons.values())) == len(icons)
+    for svg in icons.values():
+        assert 'stroke="currentColor"' in svg

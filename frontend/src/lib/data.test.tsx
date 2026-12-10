@@ -1,15 +1,24 @@
 // @vitest-environment jsdom
-import { focusManager, QueryClient, QueryClientProvider, QueryObserver, queryOptions, useMutation } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+  queryOptions,
+  useMutation,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { ActionError } from "../components/ActionError";
 import { AppShell } from "../components/AppShell";
-import { apiRequest, currentCsrfToken, resetCsrfState, setCsrfToken } from "./api";
-import { appBlock, resetAppBlock, signedInWaiterCount } from "./auth";
+import { apiRequest, currentCsrfToken, loadSession, probeSession, resetCsrfState, setCsrfToken } from "./api";
+import { appBlock, authState, blockApp, isSigningOut, noteSignedOut, resetAppBlock, signedInWaiterCount } from "./auth";
 import { browser } from "./browser";
 import {
+  apiQuery,
   getQuery,
   MAX_POLL_BACKOFF_MS,
   pollDelay,
@@ -20,12 +29,13 @@ import {
   sessionQuery,
   shellQuery,
   SHELL_POLL_MS,
+  useRefreshError,
   useSession,
   useShell,
   type AppSession,
   type Shell,
 } from "./data";
-import { clearOnSignOut, useSignOut } from "./signOut";
+import { startSignOut, useSignOut } from "./signOut";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -267,6 +277,11 @@ describe("session and shell queries", () => {
 });
 
 describe("signed out: the page and what was typed stay", () => {
+  const routers: ReturnType<typeof createMemoryRouter>[] = [];
+  afterEach(() => {
+    routers.length = 0;
+  });
+
   /** A fake server whose login can end and come back. */
   function fakeServer() {
     const state = { signedIn: true, runs: 3 };
@@ -274,6 +289,7 @@ describe("signed out: the page and what was typed stay", () => {
       if (!state.signedIn) return json({ detail: "Admin login required", code: "login_required" }, 401);
       if (url.endsWith("/session")) return json(SESSION);
       if (init?.method === "POST") return json({ ok: true });
+      if (url.includes("/runs/")) return json({ id: "run_1" });
       return json({ ...SHELL, counts: { ...SHELL.counts, runs: state.runs } });
     });
     vi.stubGlobal("fetch", fetch);
@@ -281,9 +297,16 @@ describe("signed out: the page and what was typed stay", () => {
     return { state, fetch, calls };
   }
 
-  function app(client: QueryClient) {
+  function Later() {
+    const run = useQuery(getQuery("/admin/api/runs/{run_id}", { run_id: "run_1" }));
+    return <p data-testid="later">{run.isPending ? "loading" : run.isError ? "error" : "loaded"}</p>;
+  }
+
+  function app(client: QueryClient, initialEntries = ["/runs?status=failed"]) {
     function Page() {
       const shell = useShell();
+      const [later, setLater] = useState(false);
+      const note = useRefreshError(shell);
       const [name, setName] = useState("");
       const save = useMutation({ mutationFn: (body: { name: string }) => apiRequest("/repos", { method: "POST", body }) });
       return (
@@ -296,11 +319,20 @@ describe("signed out: the page and what was typed stay", () => {
           <h1>Page {shell.data?.counts.runs}</h1>
           <input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           <button type="submit">Save</button>
+          <button type="button" onClick={() => setLater(true)}>
+            More
+          </button>
+          {later ? <Later /> : null}
+          {note ? <p data-testid="note">Couldn't refresh</p> : null}
           <ActionError error={save.error} />
         </form>
       );
     }
-    const router = createMemoryRouter([{ path: "/", Component: AppShell, children: [{ index: true, Component: Page }] }]);
+    const router = createMemoryRouter(
+      [{ path: "/", Component: AppShell, children: [{ index: true, Component: Page }, { path: "*", Component: Page }] }],
+      { initialEntries },
+    );
+    routers.push(router);
     return (
       <QueryClientProvider client={client}>
         <RouterProvider router={router} />
@@ -309,7 +341,7 @@ describe("signed out: the page and what was typed stay", () => {
   }
 
   async function type(view: HTMLElement, text: string) {
-    const input = view.querySelector("input")!;
+    const input = view.querySelector<HTMLInputElement>("input[aria-label=Name]")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -323,7 +355,6 @@ describe("signed out: the page and what was typed stay", () => {
   /** A page showing its data, with "my-repo" typed, whose login then ends at the next poll. */
   async function signedOutByAPoll() {
     const server = fakeServer();
-    vi.spyOn(browser, "here").mockReturnValue("/runs?status=failed");
     const client = testClient();
     const view = await render(app(client));
     await settle();
@@ -337,7 +368,7 @@ describe("signed out: the page and what was typed stay", () => {
   it("a 401 from a poll keeps the page, its data and what was typed, and shows a banner", async () => {
     const { client, view } = await signedOutByAPoll();
     expect(view.querySelector("h1")?.textContent).toBe("Page 3");
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
     expect(client.getQueryData(shellQuery.queryKey)).toBeDefined(); // the cache isn't cleared
     const alert = banner(view)!;
     expect(alert.textContent).toContain("Your login has ended");
@@ -365,7 +396,7 @@ describe("signed out: the page and what was typed stay", () => {
     await act(async () => client.prefetchQuery(getQuery("/admin/api/runs/{run_id}", { run_id: "run_1" })));
     expect(server.fetch.mock.calls.length).toBe(before);
     expect(appBlock()).toBeNull();
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
   });
 
   it("a 401 from a submit keeps the form and shows the error inline, with a new-tab link", async () => {
@@ -375,7 +406,7 @@ describe("signed out: the page and what was typed stay", () => {
     await settle();
     await type(view, "my-repo");
     server.state.signedIn = false;
-    await act(async () => view.querySelector("form")!.requestSubmit());
+    await act(async () => view.querySelector<HTMLFormElement>("main form")!.requestSubmit());
     await settle();
     const inline = [...view.querySelectorAll('[role="alert"]')].find((el) => el.textContent?.includes("wasn't saved"))!;
     expect(inline.textContent).toContain("Your login has ended, so this wasn't saved.");
@@ -383,7 +414,7 @@ describe("signed out: the page and what was typed stay", () => {
     expect(link.getAttribute("href")).toBe("/login?next=%2Frepos%3Fedit%3D3");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(view.querySelector("h1")?.textContent).toBe("Page 3");
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
     expect(appBlock()).toBeNull();
   });
 
@@ -397,7 +428,7 @@ describe("signed out: the page and what was typed stay", () => {
     expect(server.calls("/session")).toBe(sessions + 1);
     expect(banner(view)).toBeNull();
     expect(view.querySelector("h1")?.textContent).toBe("Page 4");
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
     // Polling again.
     const shells = server.calls("/shell");
     await act(async () => vi.advanceTimersByTimeAsync(SHELL_POLL_MS));
@@ -409,15 +440,15 @@ describe("signed out: the page and what was typed stay", () => {
     const visibility = vi.spyOn(document, "visibilityState", "get");
     visibility.mockReturnValue("hidden");
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
-    // Still out: hiding the tab checks nothing.
-    expect(server.calls("/session")).toBe(0);
+    // Still out: hiding the tab checks nothing (1: the shell's first load).
+    expect(server.calls("/session")).toBe(1);
     server.state.signedIn = true; // signed in in the other tab
     visibility.mockReturnValue("visible");
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     await settle();
-    expect(server.calls("/session")).toBe(1);
+    expect(server.calls("/session")).toBe(2);
     expect(banner(view)).toBeNull();
-    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
   });
 
   it("the banner's link checks once too, and focus right after shares that check", async () => {
@@ -429,7 +460,7 @@ describe("signed out: the page and what was typed stay", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await settle();
-    expect(server.calls("/session")).toBe(1);
+    expect(server.calls("/session")).toBe(2); // the shell's first load, then one check
     expect(banner(view)).not.toBeNull();
   });
 
@@ -450,7 +481,8 @@ describe("signed out: the page and what was typed stay", () => {
     await act(async () => tryAgain().click()); // straight away: a button always checks
     await settle();
     expect(view.querySelector("h1")?.textContent).toBe("Page 3");
-    expect(server.calls("/session")).toBe(2);
+    // The first load, two checks, then the session query itself (it had nothing to show).
+    expect(server.calls("/session")).toBe(4);
   });
 
   it("a full-page tab recovers by itself on focus after signing in in another tab", async () => {
@@ -468,6 +500,114 @@ describe("signed out: the page and what was typed stay", () => {
     expect(view.querySelector("h1")?.textContent).toBe("Page 3");
   });
 
+  it("the banner's link follows the page shown, and there's no couldn't-refresh note under it", async () => {
+    const { view } = await signedOutByAPoll();
+    expect(view.querySelector('[data-testid="note"]')).toBeNull();
+    await act(async () => routers[0]!.navigate("/repos?edit=3#x"));
+    expect(banner(view)!.querySelector("a")!.getAttribute("href")).toBe("/login?next=%2Frepos%3Fedit%3D3%23x");
+  });
+
+  it("a section mounted while signed out waits with the page and the banner, then loads", async () => {
+    const { server, view } = await signedOutByAPoll();
+    const before = server.fetch.mock.calls.length;
+    const more = [...view.querySelectorAll("button")].find((b) => b.textContent === "More")!;
+    await act(async () => more.click());
+    await settle();
+    expect(appBlock()).toBeNull();
+    expect(view.querySelector("h1")?.textContent).toBe("Page 3");
+    expect(view.querySelector<HTMLInputElement>("input[aria-label=Name]")!.value).toBe("my-repo");
+    expect(view.querySelector('[data-testid="later"]')?.textContent).toBe("loading");
+    expect(banner(view)).not.toBeNull();
+    expect(server.fetch.mock.calls.length).toBe(before); // nothing sent while out
+    server.state.signedIn = true;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(banner(view)).toBeNull();
+    expect(view.querySelector('[data-testid="later"]')?.textContent).toBe("loaded");
+  });
+
+  it("a section whose own first load gets a 401 waits with the page too", async () => {
+    const server = fakeServer();
+    const view = await render(app(testClient()));
+    await settle();
+    server.state.signedIn = false;
+    const more = [...view.querySelectorAll("button")].find((b) => b.textContent === "More")!;
+    await act(async () => more.click());
+    await settle();
+    expect(appBlock()).toBeNull();
+    expect(banner(view)).not.toBeNull();
+    expect(view.querySelector("h1")?.textContent).toBe("Page 3");
+    expect(view.querySelector('[data-testid="later"]')?.textContent).toBe("loading");
+    server.state.signedIn = true;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(view.querySelector('[data-testid="later"]')?.textContent).toBe("loaded");
+  });
+
+  it("an old 401 answering after a newer /session worked doesn't sign the tab out again", async () => {
+    const releases: (() => void)[] = [];
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith("/session")) return json(SESSION);
+      // The shell request is slow, and its login had ended when the server read it.
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return json({ detail: "Admin login required", code: "login_required" }, 401);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const shell = apiRequest("/shell").catch((e: unknown) => e);
+    await act(async () => probeSession({ force: true }));
+    expect(currentCsrfToken()).toBe("token-1");
+    releases.forEach((release) => release());
+    expect(await shell).toMatchObject({ status: 401 });
+    expect(authState().signedOut).toBe(false);
+    expect(currentCsrfToken()).toBe("token-1");
+  });
+
+  it("a page's first load answering 401 after a newer request worked doesn't block the app", async () => {
+    let release!: () => void;
+    const fetch = vi.fn(async (url: string) => {
+      if (url.includes("/runs/")) {
+        // Sent while the login had ended; answers after the user signed in again.
+        await new Promise<void>((resolve) => (release = resolve));
+        return json({ detail: "Admin login required", code: "login_required" }, 401);
+      }
+      if (url.endsWith("/session")) return json(SESSION);
+      return json(SHELL);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const client = testClient();
+    const observer = new QueryObserver(client, getQuery("/admin/api/runs/{run_id}", { run_id: "run_1" }));
+    const unsubscribe = observer.subscribe(() => {});
+    await settle();
+    await act(async () => probeSession({ force: true })); // a newer request worked
+    release();
+    await settle();
+    expect(appBlock()).toBeNull();
+    expect(authState().signedOut).toBe(false);
+    unsubscribe();
+  });
+
+  it("an old /session answering after a newer one never replaces its answer", async () => {
+    const answers: ((r: Response) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => answers.push(resolve))));
+    const older = loadSession().catch((e: unknown) => e);
+    const newer = loadSession({ fetch: globalThis.fetch, onLoginRedirect: () => false }).catch((e: unknown) => e);
+    answers[1]!(json({ ...SESSION, csrf_token: "token-new" }));
+    await newer;
+    answers[0]!(json({ detail: "Admin login required", code: "login_required" }, 401));
+    await older;
+    expect(authState().signedOut).toBe(false);
+    expect(currentCsrfToken()).toBe("token-new");
+    // And the other way round: a newer 401, then an old success.
+    const old2 = loadSession().catch((e: unknown) => e);
+    const new2 = loadSession().catch((e: unknown) => e);
+    answers[3]!(json({ detail: "Admin login required", code: "login_required" }, 401));
+    await new2;
+    answers[2]!(json({ ...SESSION, csrf_token: "token-old" }));
+    await old2;
+    expect(authState().signedOut).toBe(true);
+    expect(currentCsrfToken()).toBeNull();
+  });
+
   it("403 access_refused shows the server's message instead of any page, and clears the cache", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ detail: "Set a password first.", code: "access_refused" }, 403)));
     const client = testClient();
@@ -482,17 +622,47 @@ describe("signed out: the page and what was typed stay", () => {
 });
 
 describe("signing out", () => {
-  it("clears the cache and token only after the form has been read", () => {
+  it("stops every request, and clears the cache and token only as the page goes", async () => {
     const client = testClient();
     client.setQueryData(["admin-api", "/shell"], SHELL);
     setCsrfToken("token-1");
-    let run: (() => void) | undefined;
-    clearOnSignOut(client, (fn) => (run = fn));
+    const fetchMock = vi.fn(async () => json(SESSION));
+    vi.stubGlobal("fetch", fetchMock);
+    const page = new EventTarget();
+    const reload = vi.fn();
+    startSignOut(client, page as unknown as Window, reload);
+    expect(isSigningOut()).toBe(true);
+    // Nothing is sent: reads, the probe, actions.
+    await expect(apiRequest("/shell")).rejects.toMatchObject({ code: "signing_out" });
+    await expect(probeSession({ force: true })).resolves.toBe(false);
+    await expect(apiRequest("/runs", { method: "POST", body: {} })).rejects.toMatchObject({ code: "signing_out" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    // A request racing the logout that answers 401 or 403 changes nothing on screen.
+    noteSignedOut();
+    blockApp({ code: "login_required", message: "Admin login required" });
+    expect(authState()).toEqual({ signedOut: false, block: null });
+    // The form still holds its token until the page goes.
     expect(client.getQueryData(["admin-api", "/shell"])).toEqual(SHELL);
     expect(currentCsrfToken()).toBe("token-1");
-    run!();
+    page.dispatchEvent(new Event("pagehide"));
     expect(client.getQueryData(["admin-api", "/shell"])).toBeUndefined();
     expect(currentCsrfToken()).toBeNull();
+    page.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a query refreshing while signing out waits, keeping its data, and sends nothing", async () => {
+    const fetchMock = vi.fn(async () => json(SHELL));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = testClient();
+    const query = apiQuery<typeof SHELL>("/shell");
+    client.setQueryData(query.queryKey, SHELL);
+    startSignOut(client, new EventTarget() as unknown as Window, () => {});
+    void client.fetchQuery({ ...query, staleTime: 0 }).catch(() => {});
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(client.getQueryState(query.queryKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryData(query.queryKey)).toEqual(SHELL);
   });
 
   it("useSignOut gives the form its token, and clears on submit", async () => {
@@ -515,8 +685,9 @@ describe("signing out", () => {
     );
     expect(view.querySelector("input")?.value).toBe("token-9");
     await act(async () => view.querySelector("button")!.click());
+    expect(isSigningOut()).toBe(true);
     expect(view.querySelector("input")?.value).toBe("token-9"); // still there as the form leaves
-    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await act(async () => window.dispatchEvent(new Event("pagehide")));
     expect(client.getQueryData(["x"])).toBeUndefined();
   });
 });

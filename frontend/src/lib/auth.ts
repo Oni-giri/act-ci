@@ -34,13 +34,53 @@ export interface AuthState {
 
 const OK: AuthState = { signedOut: false, block: null };
 let state: AuthState = OK;
+
+// Answers can arrive out of order: a request sent before the login came back can answer 401 after
+// a later /session worked, and an old /session can answer after a newer request got a 401. Each
+// request takes a ticket when it's sent. A 401 (or refusal) signs the tab out only if no request
+// sent after it has succeeded; a success signs it in (or sets the CSRF token) only if no request
+// sent after it got a 401. Successes never cancel each other, nor do failures.
+let issued = 0;
+let lastOk = 0;
+let lastOut = 0;
+
+/** A ticket for a request about to be sent. */
+export function requestTicket(): number {
+  return ++issued;
+}
+
+/** True when a success to the request with this ticket may still sign the tab in. */
+export function successIsCurrent(ticket: number | undefined): boolean {
+  return ticket === undefined || ticket > lastOut;
+}
+
+/** True when a 401 or refusal to the request with this ticket may still sign the tab out. */
+export function failureIsCurrent(ticket: number | undefined): boolean {
+  return ticket === undefined || ticket > lastOk;
+}
+
 const listeners = new Set<() => void>();
 let waiters: (() => void)[] = [];
+
+// Signing out (signOut.ts): the form has gone to /logout and the page is about to be replaced.
+// Nothing more is sent to /admin/api, and nothing changes on screen: no banner, no full-page
+// message (a request racing the logout may answer 401), and queries wait instead of fetching.
+// It only ends with the page (or a reload, if the browser brings the page back from its cache).
+let signingOut = false;
+
+/** The Sign out form was submitted: see above. */
+export function beginSignOut(): void {
+  signingOut = true;
+}
+
+export function isSigningOut(): boolean {
+  return signingOut;
+}
 
 function set(next: AuthState): void {
   if (next.signedOut === state.signedOut && next.block === state.block) return;
   state = next;
-  if (!next.signedOut && !next.block) {
+  if (!next.signedOut && !next.block && !signingOut) {
     const ready = waiters;
     waiters = [];
     for (const resume of ready) resume();
@@ -56,24 +96,33 @@ export function appBlock(): AppBlock | null {
   return state.block;
 }
 
-/** True while signed out or blocked: queries must not send anything. */
+/** True while signed out, blocked or signing out: queries must not send anything. */
 export function isSignedOut(): boolean {
-  return state.signedOut || state.block !== null;
+  return signingOut || state.signedOut || state.block !== null;
 }
 
-/** The server answered 401 login_required. */
-export function noteSignedOut(): void {
+/** The server answered 401 login_required (to the request with this ticket). */
+export function noteSignedOut(ticket?: number): void {
+  if (signingOut || !failureIsCurrent(ticket)) return;
+  if (ticket !== undefined) lastOut = Math.max(lastOut, ticket);
   if (!state.signedOut) set({ ...state, signedOut: true });
 }
 
-/** Shows the full-page message. The first reason wins: a later one never replaces it. */
-export function blockApp(next: AppBlock): void {
-  if (state.block) return;
+/**
+ * Shows the full-page message. The first reason wins, except that "access refused" replaces
+ * "sign in again": signing in can't help then, and the server's message says what will.
+ */
+export function blockApp(next: AppBlock, ticket?: number): void {
+  const replaces = state.block?.code === LOGIN_REQUIRED && next.code === ACCESS_REFUSED;
+  if (signingOut || (state.block && !replaces) || !failureIsCurrent(ticket)) return;
+  if (ticket !== undefined) lastOut = Math.max(lastOut, ticket);
   set({ signedOut: state.signedOut || next.code === LOGIN_REQUIRED, block: next });
 }
 
 /** /session (or an action) worked: leave the signed-out or blocked state. */
-export function noteSignedIn(): void {
+export function noteSignedIn(ticket?: number): void {
+  if (!successIsCurrent(ticket)) return;
+  if (ticket !== undefined) lastOk = Math.max(lastOk, ticket);
   set(OK);
 }
 
@@ -111,7 +160,11 @@ export function useAppBlock(): AppBlock | null {
 /** For tests only. */
 export function resetAppBlock(): void {
   state = OK;
+  signingOut = false;
   waiters = [];
+  issued = 0;
+  lastOk = 0;
+  lastOut = 0;
 }
 
 /** For tests only: how many queries are waiting to be signed in. */

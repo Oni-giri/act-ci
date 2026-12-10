@@ -5,10 +5,13 @@
 // used. Never on a timer: a tab left alone sends nothing. Once it works, every query is marked
 // stale and the ones on screen refresh.
 
-import { useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { probeSession } from "./api";
 import { useAuthState } from "./auth";
+import { sessionQuery } from "./data";
+
+const sessionQueryHash = hashKey(sessionQuery.queryKey);
 
 /** The login page, returning here afterwards (the server checks `next`). */
 export function loginHref(here: string): string {
@@ -49,7 +52,12 @@ export function useSessionRecovery(): void {
   useEffect(() => {
     if (wasOut.current && !out) {
       // Queries that were waiting have already sent their request: don't cancel and repeat them.
-      void queryClient.invalidateQueries(undefined, { cancelRefetch: false });
+      // The probe that got the tab back already loaded /session (and its CSRF token): the session
+      // query refreshes only if it has nothing to show.
+      void queryClient.invalidateQueries(
+        { predicate: (query) => query.queryHash !== sessionQueryHash || query.state.data === undefined },
+        { cancelRefetch: false },
+      );
     }
     wasOut.current = out;
   }, [out, queryClient]);

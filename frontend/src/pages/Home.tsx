@@ -9,7 +9,7 @@ export function Component() {
       <h1>Act-CI</h1>
       <p>The new interface is being built. Everything still works in the current pages.</p>
       <p>
-        <AppLink href="/runs">Open runs</AppLink>
+        <AppLink className="om-link" href="/runs">Open runs</AppLink>
       </p>
     </section>
   );

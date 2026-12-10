@@ -7,11 +7,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { ACCESS_REFUSED, type AppBlock } from "../lib/auth";
 import { browser } from "../lib/browser";
+import { usePageTitle } from "../lib/page";
 import { checkSignedIn, loginHref } from "../lib/session";
 
 export function BlockedPage({ block }: { block: AppBlock }) {
   const queryClient = useQueryClient();
   const refused = block.code === ACCESS_REFUSED;
+  usePageTitle(refused ? "Access refused" : "Sign in again");
   // After the pages have unmounted (their effects clean up first), so no query fetches again.
   useEffect(() => {
     if (refused) queryClient.clear();

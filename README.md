@@ -727,7 +727,7 @@ python3 scripts/level3_smoke_test.py
 
 ### Design system (Omakase)
 
-The admin pages use [Omakase](https://github.com/Oni-giri/omakase-design). `src/act_ci/static/omakase/` (CSS, self-hosted fonts, docs) and `frontend/src/omakase/` (React components) are copies of one release, written by one script; don't edit them. The version is in each folder's `VERSION`. To update, run the script, then apply the "Upgrade steps" in `CHANGELOG.md` and bump `?v=` where the templates link `omakase.css`:
+The admin pages use [Omakase](https://github.com/Oni-giri/omakase-design). `src/act_ci/static/omakase/` (CSS, self-hosted fonts, docs) and `frontend/src/omakase/` (React components) are copies of one release, written by one script; don't edit them. The version is in each folder's `VERSION`. To update, run the script, then apply the "Upgrade steps" in `CHANGELOG.md` and bump `?v=` where the templates and `frontend/index.html` link `omakase.css` (at the current version the stylesheet and its fonts are cached for a year):
 
 ```bash
 python3 scripts/update_omakase.py https://github.com/Oni-giri/omakase-design --ref v0.3.0

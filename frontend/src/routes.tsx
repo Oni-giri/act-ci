@@ -5,7 +5,7 @@
 // Paths and nesting live in routePaths.ts (plain data the build reads without running this file);
 // here each route id gets its component or lazy module.
 
-import type { RouteObject } from "react-router";
+import { Outlet, type RouteObject } from "react-router";
 import { AppShell } from "./components/AppShell";
 import { Loading } from "./components/Loading";
 import { RouteError } from "./components/RouteError";
@@ -15,7 +15,9 @@ import { routeTree, type RouteId, type RouteSpec } from "./routePaths";
 type RouteParts = Omit<RouteObject, "id" | "path" | "index" | "children" | "caseSensitive">;
 
 const parts: Record<RouteId, RouteParts> = {
+  // The shell's own errors replace everything; a page's show in the shell (the "pages" layout).
   root: { Component: AppShell, ErrorBoundary: RouteError, HydrateFallback: Loading },
+  pages: { Component: Outlet, ErrorBoundary: RouteError },
   home: { lazy: () => import("./pages/Home"), handle: {} satisfies AppRouteHandle },
   "not-found": { lazy: () => import("./pages/NotFound") },
 };

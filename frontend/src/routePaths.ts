@@ -22,8 +22,14 @@ export const routeTree = [
     id: "root",
     path: "/",
     children: [
-      { id: "home", index: true },
-      { id: "not-found", path: "*" },
+      {
+        // Every page sits in this layout, whose error page shows inside the shell (sidebar kept).
+        id: "pages",
+        children: [
+          { id: "home", index: true },
+          { id: "not-found", path: "*" },
+        ],
+      },
     ],
   },
 ] as const satisfies readonly RouteSpec[];

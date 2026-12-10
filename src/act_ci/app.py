@@ -13,6 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response
+from starlette._utils import get_route_path
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from act_ci import __version__
@@ -180,7 +181,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(ApiError)
     async def handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
-        if admin_api.is_admin_api_path(request.url.path):
+        if admin_api.is_admin_api_path(get_route_path(request.scope)):
             return admin_api.api_error_response(exc)
         headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
         return JSONResponse(
@@ -195,9 +196,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> JSONResponse:
         # Ensure malformed JSON/body on /api/* still records an audit entry!
         path = request.url.path
-        if admin_api.is_admin_api_path(path):
+        route_path = get_route_path(request.scope)
+        if admin_api.is_admin_api_path(route_path):
             return admin_api.validation_error_response(request, exc)
-        if path.startswith("/api/"):
+        if route_path.startswith("/api/"):
             auth = request.headers.get("authorization")
             try:
                 p = service.authenticate_bearer(
@@ -231,7 +233,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_error(request: Request, exc: StarletteHTTPException) -> Response:
-        if admin_api.is_admin_api_path(request.url.path):
+        if admin_api.is_admin_api_path(get_route_path(request.scope)):
             return admin_api.http_error_response(request, exc)
         return await http_exception_handler(request, exc)
 

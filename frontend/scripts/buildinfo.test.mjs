@@ -198,8 +198,19 @@ describe("server stylesheets", () => {
     expect(externalStylesheets(html)).toEqual(["/ui-assets/omakase/css/omakase.css?v=3"]);
   });
 
-  it("measures the real omakase.css from the repository, and fails when it's missing", () => {
+  it("index.html links the server's one Omakase stylesheet, at its version, and the size check counts it", () => {
     const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+    const version = readFileSync(new URL("../../src/act_ci/static/omakase/VERSION", import.meta.url), "utf8").split(" ")[0];
+    expect(externalStylesheets(html)).toEqual([`/ui-assets/omakase/css/omakase.css?v=${version}`]);
+    const css = loadServerCss(html, fileURLToPath(new URL("../../src/act_ci/static/", import.meta.url)));
+    expect(css.map((c) => c.name)).toEqual(["/ui-assets/omakase/css/omakase.css"]);
+    // Not bundled a second time.
+    const main = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
+    expect(main).not.toMatch(/omakase\.css/);
+  });
+
+  it("measures a real server stylesheet from the repository, and fails when it's missing", () => {
+    const html = '<link rel="stylesheet" href="/ui-assets/omakase/css/omakase.css">';
     const css = loadServerCss(html, fileURLToPath(new URL("../../src/act_ci/static/", import.meta.url)));
     expect(css.map((c) => c.name)).toEqual(["/ui-assets/omakase/css/omakase.css"]);
     expect(css[0]?.bytes).toBeGreaterThan(10_000);
