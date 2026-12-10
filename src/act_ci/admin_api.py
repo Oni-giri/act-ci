@@ -298,12 +298,12 @@ admin_api_router = new_admin_api_router()
 async def admin_session(request: Request, response: Response) -> AdminSession:
     """A CSRF token for changes, and what the app needs to know about the server.
 
-    Keeps a valid CSRF cookie (sets one only when it's missing or malformed), so tabs that ask
-    at the same time all get tokens that work."""
+    Keeps a valid CSRF cookie's value (makes a new one only when it's missing or malformed), so
+    tabs that ask at the same time all get tokens that work, and sets it again either way so its
+    expiry moves on: a tab that stays open keeps a working cookie."""
     signer: CsrfSigner = request.app.state.csrf
-    session_id, is_new = csrf_session_id(request)
-    if is_new:
-        set_csrf_cookie(response, request, session_id)
+    session_id, _ = csrf_session_id(request)
+    set_csrf_cookie(response, request, session_id)
     return AdminSession(
         csrf_token=signer.issue(session_id=session_id),
         password_login=getattr(request.app.state, "admin_session", None) is not None,

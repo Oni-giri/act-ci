@@ -156,13 +156,21 @@ def test_session_returns_a_token_and_what_the_app_needs(api: TestClient) -> None
     assert _post(api, body["csrf_token"]).status_code == 200
 
 
+def _same_cookie_renewed(resp: httpx.Response, sid: str) -> bool:
+    """The response sets the CSRF cookie again with the same value and a full lifetime."""
+    cookie = resp.headers.get("set-cookie", "")
+    return (cookie.startswith(f"{CSRF_COOKIE_NAME}={sid};")
+            and f"Max-Age={CSRF_DEFAULT_TTL_SECONDS}" in cookie and "HttpOnly" in cookie)
+
+
 def test_session_keeps_a_valid_cookie_so_tabs_never_invalidate_each_other(api: TestClient) -> None:
     first = api.get("/admin/api/session")
     sid = api.cookies.get(CSRF_COOKIE_NAME)
     tokens = [first.json()["csrf_token"]]
     for _ in range(3):
         again = api.get("/admin/api/session")
-        assert "set-cookie" not in again.headers
+        # Kept, with its expiry moved on: a tab open all day keeps a working cookie.
+        assert _same_cookie_renewed(again, sid)
         tokens.append(again.json()["csrf_token"])
     assert api.cookies.get(CSRF_COOKIE_NAME) == sid
     assert len(set(tokens)) == len(tokens)
@@ -179,7 +187,7 @@ async def test_two_tabs_refreshing_session_at_once_both_get_working_tokens(app: 
         tab_a, tab_b = await asyncio.gather(
             browser.get("/admin/api/session"), browser.get("/admin/api/session")
         )
-        assert "set-cookie" not in tab_a.headers and "set-cookie" not in tab_b.headers
+        assert _same_cookie_renewed(tab_a, sid) and _same_cookie_renewed(tab_b, sid)
         assert browser.cookies.get(CSRF_COOKIE_NAME) == sid
         for tab in (tab_a, tab_b):
             resp = await browser.post(
