@@ -109,6 +109,14 @@ def _expect_refusals(watch: Any, *statuses: int) -> None:
     watch.errors[:] = [e for e in watch.errors if not (e.startswith("error: Failed to load resource") and any(m in e for m in marks))]
 
 
+def _focused(page: Any) -> str:
+    """The focused element, as "TAG:accessible text" ("BODY:" when the focus was lost)."""
+    return page.evaluate(
+        "() => { const el = document.activeElement;"
+        " return el ? `${el.tagName}:${(el.getAttribute('aria-label') || el.textContent || '').trim()}` : 'none'; }"
+    )
+
+
 def _hold(locator: Any) -> None:
     """Hold to confirm, by keyboard (Space down for 1.5 s)."""
     locator.focus()
@@ -212,14 +220,21 @@ def test_edit_discard_and_keep_the_saved_credential(repo_app: LiveApp, open_page
     form.get_by_role("link", name="Discard edits").click()
     page.get_by_role("heading", name="Add repository").wait_for()
     assert page.url == f"{repo_app.url}/repos"
-    # Edit again and save a change: the credential and secrets stay.
-    page.go_back()
+    # The focus goes to the add form, never to the page itself.
+    assert _focused(page) == "H2:Add repository"
+    # Edit again from the table and save a change, by keyboard: the credential and secrets stay,
+    # and the focus moves to the add form.
+    table.get_by_role("link", name="Edit pier").click()
     heading.wait_for()
+    assert _focused(page) == "H2:Edit repository · pier"
+    form = page.locator("section", has=heading)
     form.get_by_label("Queue priority").fill("4")
     form.get_by_label("Workflow secrets").fill("EXTRA=1")
-    form.get_by_role("button", name="Save changes").click()
+    form.get_by_role("button", name="Save changes").focus()
+    page.keyboard.press("Enter")
     page.get_by_role("heading", name="Add repository").wait_for()
     page.get_by_text("Repository updated").wait_for()
+    assert _focused(page) == "H2:Add repository"
     row = repo_app.app.state.db.get_repo_by_name("pier")
     svc = repo_app.app.state.service
     assert row["queue_priority"] == 4
@@ -233,6 +248,8 @@ def test_git_connection_and_hold_to_remove(repo_app: LiveApp, open_page: Any) ->
     card.get_by_label("Token or private key").fill(TOKEN)
     card.get_by_role("button", name="Save Git connection").click()
     card.get_by_text("Connected · token").wait_for()
+    # The button that was busy while saving kept the focus.
+    assert _focused(page) == "BUTTON:Save Git connection"
     assert card.get_by_label("Token or private key").input_value() == ""
     assert card.get_by_label("Token or private key").get_attribute("placeholder") == "Leave blank to keep the saved credential"
     # Disconnect appears once connected.
@@ -244,7 +261,7 @@ def test_git_connection_and_hold_to_remove(repo_app: LiveApp, open_page: Any) ->
     svc.create_repo_admin(name="zz-remove-me", git_url="https://example.invalid/x.git", credential_type="none")
     page.reload()
     row = page.get_by_role("region", name="Configured repositories table").locator("tr", has_text="zz-remove-me")
-    hold = row.get_by_role("button", name="Hold to remove")
+    hold = row.get_by_role("button", name="Hold to remove zz-remove-me", exact=True)
     hold.focus()
     page.keyboard.press("Space")
     page.wait_for_timeout(300)
@@ -253,7 +270,26 @@ def test_git_connection_and_hold_to_remove(repo_app: LiveApp, open_page: Any) ->
     row.wait_for(state="detached")
     assert repo_app.app.state.db.get_repo_by_name("zz-remove-me") is None
     page.get_by_text("Repository removed").wait_for()
+    # Its row is gone: the focus is on the table's heading.
+    assert _focused(page) == "H2:Configured repositories"
     _no_secret_anywhere(page, TOKEN)
+
+
+def test_clear_the_dependency_cache_keeps_the_focus(repo_app: LiveApp, open_page: Any, tmp_path: Any) -> None:
+    from act_ci.dep_cache import MIB, DependencyCache
+
+    worker = repo_app.app.state.worker
+    off = worker.dep_cache
+    worker.dep_cache = DependencyCache(tmp_path / "dep-cache", 10 * MIB)  # the live app has it off
+    try:
+        page, _ = open_page(f"{repo_app.url}/repos", wait="Dependency cache")
+        hold = page.get_by_role("button", name="Hold to clear cache")
+        _hold(hold)
+        page.get_by_text(re.compile(r"^Cleared .* from the dependency cache$")).wait_for()
+        # The same button, busy then back: the focus never left it.
+        assert _focused(page) == "BUTTON:Hold to clear cache"
+    finally:
+        worker.dep_cache = off
 
 
 def test_run_head_opens_the_run(repo_app: LiveApp, open_page: Any) -> None:
@@ -292,6 +328,7 @@ def test_limits_set_clear_and_use(repo_app: LiveApp, open_page: Any) -> None:
     defaults.get_by_label("CPUs").fill("1.5")
     defaults.get_by_role("button", name="Save repository defaults").click()
     page.get_by_text("Limits saved").wait_for()
+    assert _focused(page) == "BUTTON:Save repository defaults"
     row = repo_app.app.state.db.get_repo_by_name("pier")
     assert (row["default_ram_mb"], row["default_cpus"]) == (2048, 1.5)
     # Too much for... nothing (no budget here), too little: the server's message.
@@ -302,13 +339,16 @@ def test_limits_set_clear_and_use(repo_app: LiveApp, open_page: Any) -> None:
     assert defaults.get_by_label("RAM (MB)").input_value() == "10"
     # Use the suggestion for the workflow, then clear the workflow's limits.
     suggestions = page.get_by_role("region", name="Suggested RAM limits table")
-    use = suggestions.get_by_role("button", name=re.compile(r"^Use \d+ MB$"))
-    use.click()
+    use = suggestions.get_by_role("button", name=re.compile(r"^Use \d+ MB for \.github\/workflows\/ci\.yml, push$"))
+    use.focus()
+    page.keyboard.press("Enter")
     page.get_by_text(re.compile(r"Saved \d+ MB RAM for \.github/workflows/ci\.yml")).wait_for()
     suggestions.get_by_text("Already set").wait_for()
+    assert _focused(page) == "H2:Suggested RAM limits"
     workflows = page.get_by_role("region", name="Workflow limits table")
     workflows.get_by_role("button", name=f"Clear {WF}").click()
     workflows.wait_for(state="detached")
+    assert _focused(page) == "H2:Workflow limits"
     assert page.get_by_text("0 set").count() == 1
     _expect_refusals(watch, 422)
 
@@ -352,11 +392,13 @@ def test_schedules_add_edit_remove(repo_app: LiveApp, open_page: Any) -> None:
     table.get_by_label(f"Schedule #{new_id} is on").uncheck()
     table.get_by_role("button", name=f"Save schedule #{new_id}").click()
     page.get_by_text("Schedule saved").wait_for()
+    assert _focused(page) == f"BUTTON:Save schedule #{new_id}"
     saved = next(s for s in _schedule_rows(repo_app, pier) if s["id"] == new_id)
     assert (saved["cron"], saved["enabled"], saved["next_run_at"]) == ("45 2 * * *", 0, None)
     table.get_by_role("button", name=f"Remove schedule #{new_id}").click()
     page.get_by_text("Schedule removed").wait_for()
     assert all(s["id"] != new_id for s in _schedule_rows(repo_app, pier))
+    assert _focused(page) == "H2:Schedules"
     _expect_refusals(watch, 422)
 
 
