@@ -1,5 +1,13 @@
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap");
 /* Omakase — generated from tokens/tokens.json by scripts/build.mjs. Do not edit by hand. */
+/* Fonts, served with the CSS: no request leaves the app. Variable WOFF2 files (one per family and subset cover every
+   weight), latin and latin-ext only; other scripts fall back to the system font. Source and licences: fonts/README.md.
+   The URLs are relative to css/omakase.css, so keep css/ and fonts/ side by side. Source file: css/fonts.css; after editing, run
+   `node scripts/build.mjs`. */
+@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;src:url("../fonts/inter-latin-wght-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;src:url("../fonts/inter-latin-ext-wght-normal.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:100 800;font-display:swap;src:url("../fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:100 800;font-display:swap;src:url("../fonts/jetbrains-mono-latin-ext-wght-normal.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+
 :root {
   --canvas: #F7F8FC;
   --surface: #FFFFFF;
@@ -328,7 +336,7 @@
 
 /* Status tabs: white strip, glyph per tab, ultramarine underline on the selected one. */
 .om-tabs{display:flex;flex-wrap:wrap;gap:2px;padding:4px 10px 0;background:var(--surface);border-bottom:1px solid var(--line-soft)}
-.om-stab{font:inherit;font-size:13px;border:0;background:transparent;color:var(--ink-2);padding:0 12px;min-height:42px;cursor:pointer;display:inline-flex;gap:8px;align-items:center;position:relative;border-radius:8px 8px 0 0}
+.om-stab{font:inherit;font-size:13px;border:0;background:transparent;color:var(--ink-2);padding:0 12px;min-height:42px;cursor:pointer;display:inline-flex;gap:8px;align-items:center;position:relative;border-radius:8px 8px 0 0;text-decoration:none}
 .om-stab:hover{background:var(--accent-wash);color:var(--ink)}
 .om-stab-on{color:var(--ink);font-weight:600}
 .om-stab-on::after{content:"";position:absolute;left:10px;right:10px;bottom:-1px;height:2px;border-radius:2px;background:var(--accent)}
@@ -343,6 +351,15 @@
 /* Fields, filter conditions, menus */
 .om-fld{font:inherit;font-size:14px;color:var(--ink);border:1px solid var(--line-strong);border-radius:var(--radius-md);padding:9px 11px;background:var(--surface);width:100%;box-sizing:border-box}
 .om-fld:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
+/* Select: browsers pin a bordered select's own arrow to its edge and ignore padding, so hide it and draw ours 12px from the edge.
+   The wrapper is the select's box (full width by default, like om-fld): size and place the wrapper, not the select.
+   A hidden select hides its wrapper too; in right-to-left text the arrow is on the left.
+   <span class="om-select"><select class="om-fld">…</select><svg class="om-ic" …chevron-down…></svg></span> */
+.om-select{display:inline-grid;width:100%;max-width:100%}
+.om-select[hidden],.om-select:has(>select[hidden]){display:none}
+.om-select>select.om-fld,.om-select>.om-ic{grid-area:1/1}
+.om-select>select.om-fld{width:100%;min-width:0;appearance:none;-webkit-appearance:none;padding-inline-end:36px;text-overflow:ellipsis}
+.om-select>.om-ic{justify-self:end;align-self:center;margin-inline-end:12px;color:var(--ink-subtle);pointer-events:none}
 .om-label{font-size:13px;font-weight:500}
 .om-hint{font-size:12.5px;color:var(--ink-subtle)}
 .om-cond{display:inline-flex;align-items:stretch;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--surface);font-size:12.5px;min-height:30px;overflow:hidden}
@@ -427,9 +444,14 @@
 .om-stat-d{font-size:12.5px;color:var(--ink-subtle)}
 
 /* ---- Overlays in a real page ---- */
-.om-overlay{position:fixed;inset:0;z-index:40;background:var(--scrim);display:flex;align-items:center;justify-content:center;padding:24px}
+/* --om-overlay-z raises every dialog (default 40); --om-depth is set by React per open dialog, so the newest paints on top. */
+.om-overlay{position:fixed;inset:0;z-index:calc(var(--om-overlay-z, 40) + var(--om-depth, 0));background:var(--scrim);display:flex;align-items:center;justify-content:center;padding:24px;overflow-y:auto}
+.om-overlay>.om-modal{margin:auto}
+/* The dialog itself takes focus only when it has nothing focusable; it is not a control, so no ring around it. */
+.om-modal:focus,.om-modal:focus-visible,.om-palette:focus,.om-palette:focus-visible{outline:none}
 .om-overlay-top{align-items:flex-start;padding-top:12vh}
-.om-toast-wrap{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:50}
+/* Above every dialog, however many are stacked and whatever --om-overlay-z is. */
+.om-toast-wrap{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:calc(var(--om-overlay-z, 40) + 1000)}
 .om-bulk{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:45;background:var(--toast);color:var(--ink);border-radius:12px;padding:6px 6px 6px 16px;display:flex;align-items:center;gap:4px;font-size:13px;box-shadow:var(--shadow-toast);white-space:nowrap}
 .om-bulk-b{font:inherit;font-size:13px;color:var(--ink-2);background:transparent;border:0;border-radius:7px;min-height:32px;padding:0 10px;cursor:pointer;display:inline-flex;align-items:center;gap:7px}
 .om-bulk-b:hover{background:var(--accent-wash);color:var(--ink)}
@@ -445,7 +467,7 @@
 /* ---- Loading placeholder: calm, no shimmer sweep ---- */
 .om-skel{display:block;height:10px;border-radius:5px;background:var(--ratio-track);animation:om-pulse 1.6s ease-in-out infinite}
 @keyframes om-pulse{50%{opacity:.55}}
-@media (prefers-reduced-motion:reduce){.om-skel{animation:none}}
+@media (prefers-reduced-motion:reduce){.om-skel{animation:none}.om-switch::after,.om-card-link{transition:none}}
 
 /* ---- Dark theme (graphite: neutral near-black, no colour cast): set data-theme="dark" (or "auto" to follow the OS) on <html> or the app root.
    Token values switch in tokens.css; only the blooms need their own, dimmer recipe here. ---- */
