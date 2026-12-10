@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Component as BackupPage } from "../pages/admin/Backup";
 import { Component as GitHubPage } from "../pages/admin/GitHub";
 import { Component as ImpactPage } from "../pages/admin/Impact";
 import { Component as TokensPage } from "../pages/admin/Tokens";
@@ -526,5 +527,248 @@ describe("copying a new token", () => {
     expect(writeText).toHaveBeenCalledWith(NEW_TOKEN);
     expect(status.textContent).toBe("Token copied.");
     expect(el.querySelector(".om-code-b")?.textContent).toBe("Copied");
+  });
+});
+
+// ---- Focus through an action (rule 5) ----
+//
+// A button pressed for an action is never `disabled` while it runs (Chromium would send the focus
+// to the page itself): it's `aria-disabled`, ignores presses, and keeps the focus.
+
+describe("focus after an action", () => {
+  const active = () => document.activeElement as HTMLElement | null;
+  const isOff = (b: HTMLElement) => b.getAttribute("aria-disabled") === "true" && !(b as HTMLButtonElement).disabled;
+  const byText = (el: HTMLElement, text: string | RegExp) =>
+    [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      typeof text === "string"
+        ? b.textContent?.trim() === text || b.getAttribute("aria-label") === text
+        : text.test(b.getAttribute("aria-label") ?? b.textContent ?? ""),
+    )!;
+  /** A server answer that waits until `open` is called. */
+  const gate = () => {
+    let open!: (r: Response) => void;
+    const promise = new Promise<Response>((resolve) => (open = resolve));
+    return { promise, open };
+  };
+  const press = async (b: HTMLButtonElement) => {
+    b.focus();
+    await act(async () => b.click());
+    await flush(2);
+  };
+  const frame = () => act(async () => void (await new Promise((r) => setTimeout(r, 40))));
+
+  it("Create token keeps the focus while creating and after a failure, and ignores presses meanwhile", async () => {
+    const g = gate();
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [], limits: LIMITS });
+      return g.promise as unknown as Response;
+    });
+    const { el } = await mount("/tokens", TokensPage);
+    type(field(el, "#tok-name"), "ci-bot");
+    const btn = byText(el, "Create token");
+    await press(btn);
+    expect(btn.textContent).toBe("Creating…");
+    expect(isOff(btn)).toBe(true);
+    expect(active()).toBe(btn);
+    await press(btn);
+    expect(sent.filter((r) => r.method === "POST")).toHaveLength(1);
+    await act(async () => g.open(json({ detail: "Token name taken", code: "invalid_request" }, 422)));
+    await flush();
+    expect(active()).toBe(btn);
+    expect(isOff(btn)).toBe(false);
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain("Token name taken");
+  });
+
+  it("Save queue limits keeps the focus while saving and after", async () => {
+    const g = gate();
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [TOKEN_ROW], limits: LIMITS });
+      return g.promise as unknown as Response;
+    });
+    const { el } = await mount("/tokens", TokensPage);
+    type(field(el, 'table input[name="queue_priority"]'), "4");
+    const btn = byText(el, "Save queue limits for ci-bot");
+    await press(btn);
+    expect(isOff(btn)).toBe(true);
+    expect(active()).toBe(btn);
+    await act(async () => g.open(json({ ...TOKEN_ROW, queue_priority: 4 })));
+    await flush();
+    expect(active()).toBe(btn);
+    expect(isOff(btn)).toBe(false);
+  });
+
+  it("Hold to revoke names its token, keeps the focus while revoking, then hands it to the row's new status", async () => {
+    const g = gate();
+    let revoked = false;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") {
+        return json({ tokens: [revoked ? { ...TOKEN_ROW, revoked_at: "2026-12-10T01:00:00Z" } : TOKEN_ROW], limits: LIMITS });
+      }
+      if (method === "POST" && url === "/admin/api/tokens/7/revoke") return g.promise as unknown as Response;
+      return json({ detail: "nope", code: "not_found" }, 404);
+    });
+    const { el } = await mount("/tokens", TokensPage);
+    const btn = byText(el, "ci-bot: Hold to revoke");
+    expect(document.getElementById(btn.getAttribute("aria-describedby")!)?.textContent).toBe("Press and hold Space or Enter");
+    btn.focus();
+    await act(async () => btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 1300))));
+    expect(sent.filter((r) => r.url === "/admin/api/tokens/7/revoke")).toHaveLength(1);
+    expect(btn.textContent).toBe("Revoking…");
+    expect(isOff(btn)).toBe(true);
+    expect(active()).toBe(btn);
+    revoked = true;
+    await act(async () => g.open(json({ ...TOKEN_ROW, revoked_at: "2026-12-10T01:00:00Z" })));
+    await flush();
+    await frame();
+    expect(btn.isConnected).toBe(false);
+    expect(active()?.textContent).toBe("Revoked");
+    expect(active()?.closest("tr")?.textContent).toContain("ci-bot");
+  }, 10_000);
+
+  it("Approve and run keeps the focus while approving; a row that goes hands it to the section heading", async () => {
+    const commit = {
+      id: 3, repo_name: "app", pr_number: 9, head_sha: "b".repeat(40), head_ref: "fix", head_repo: "friend/app",
+      is_fork: true, state: "awaiting_approval", approved_by: null, approved_at: null, run_id: null,
+      created_at: "2026-12-10T00:00:00Z",
+    };
+    const g = gate();
+    let gone = false;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/github") {
+        return json({ settings: SETTINGS, repos: [], waiting: gone ? [] : [commit], recent: [] });
+      }
+      return g.promise as unknown as Response;
+    });
+    const { el } = await mount("/github", GitHubPage);
+    type(el.querySelector('input[name="approved_by"]'), "Carol");
+    const btn = byText(el, "Approve and run");
+    await press(btn);
+    expect(btn.textContent).toBe("Approving…");
+    expect(isOff(btn)).toBe(true);
+    expect(active()).toBe(btn);
+    await press(btn);
+    expect(sent.filter((r) => r.method === "POST")).toHaveLength(1);
+    // Another tab approved it first: refused, and the refreshed list no longer has it.
+    gone = true;
+    await act(async () => g.open(json({ detail: "That commit was already approved or replaced", code: "invalid_request" }, 422)));
+    await flush();
+    await frame();
+    expect(btn.isConnected).toBe(false);
+    expect(active()?.id).toBe("waiting-title");
+    expect(active()?.textContent).toBe("Fork commits waiting for approval");
+  });
+
+  it("a waiting commit that goes while the focus is elsewhere leaves the focus alone", async () => {
+    const commit = {
+      id: 3, repo_name: "app", pr_number: 9, head_sha: "c".repeat(40), head_ref: "fix", head_repo: "friend/app",
+      is_fork: true, state: "awaiting_approval", approved_by: null, approved_at: null, run_id: null,
+      created_at: "2026-12-10T00:00:00Z",
+    };
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/github") return json({ settings: SETTINGS, repos: [], waiting: [commit], recent: [] });
+      return json({ detail: "nope", code: "not_found" }, 404);
+    });
+    const { client, el } = await mount("/github", GitHubPage);
+    const other = field(el, "#gh-read-token");
+    other.focus();
+    await serverSays(client, githubQuery.queryKey, { settings: SETTINGS, repos: [], waiting: [], recent: [] });
+    await frame();
+    expect(active()).toBe(other);
+  });
+
+  it("GitHub's Save buttons keep the focus while saving", async () => {
+    const REPO = { id: 4, name: "app", github_repo: "example/app", pr_auto_run: false, post_statuses: false };
+    const gates: Array<ReturnType<typeof gate>> = [];
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/github") return json({ settings: SETTINGS, repos: [REPO], waiting: [], recent: [] });
+      const g = gate();
+      gates.push(g);
+      return g.promise as unknown as Response;
+    });
+    const { el } = await mount("/github", GitHubPage);
+    await act(async () => field(el, 'input[aria-label="Post results for app"]').click());
+    type(field(el, "#gh-read-token"), READ_TOKEN);
+    type(field(el, "#gh-webhook-secret"), WEBHOOK_SECRET);
+    const answers = [json({ ...REPO, post_statuses: true }), json({ ...SETTINGS, has_read_token: true }), json({ ...SETTINGS, has_webhook_secret: true })];
+    for (const [i, name] of ["Save GitHub options for app", "Save GitHub tokens", "Save webhook"].entries()) {
+      const btn = byText(el, name);
+      await press(btn);
+      expect(isOff(btn)).toBe(true);
+      expect(active()).toBe(btn);
+      await act(async () => gates[i]!.open(answers[i]!));
+      await flush();
+      expect(active()).toBe(btn);
+      expect(isOff(btn)).toBe(false);
+    }
+  });
+
+  it("Impact's Save settings keeps the focus while saving", async () => {
+    const impact = {
+      days: 30, since: "2026-11-10T00:00:00Z", slot_count: 1,
+      waits: { runs: 0, average_seconds: 0, median_seconds: 0, p95_seconds: 0, max_seconds: 0, waited_over_minute: 0 },
+      full_capacity_seconds: 0, full_capacity_share: 0, waiting_seconds: 0, replaced_runs: 0, reused_runs: 0,
+      cost: { configured: false, rate_per_minute: null, repo_ids: [], runs: 0, jobs: 0, minutes: 0, cost: null, repos: [] },
+      window_choices: [7, 30, 90, 365],
+      repos: [{ id: 1, name: "one" }],
+    };
+    const g = gate();
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/impact?days=30") return json(impact);
+      return g.promise as unknown as Response;
+    });
+    const { el } = await mount("/impact", ImpactPage);
+    type(field(el, "#impact-rate"), "0.01");
+    const btn = byText(el, "Save settings");
+    await press(btn);
+    expect(isOff(btn)).toBe(true);
+    expect(active()).toBe(btn);
+    await act(async () => g.open(json({ ...impact, cost: { ...impact.cost, rate_per_minute: 0.01 } })));
+    await flush();
+    expect(active()).toBe(btn);
+    expect(isOff(btn)).toBe(false);
+  });
+
+  it("Download backup stays a form POST, and keeps the focus while it gets a fresh token", async () => {
+    const backup = {
+      key_location: "/data/master.key", key_from_env: false, key_id: "k1", data_dir: "/data", db_bytes: 2048,
+      busy: false, not_included: ["artifacts"],
+    };
+    const posted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
+      sent.push({ method: this.method.toUpperCase(), url: this.getAttribute("action")!, body: new URLSearchParams(new FormData(this) as never).toString() });
+    });
+    const g = gate();
+    let sessions = 0;
+    let pressed = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        if (input === "/admin/api/session") {
+          sessions += 1;
+          const answer = json({ csrf_token: `csrf-${sessions}`, password_login: false, version: "0", build_id: null });
+          return pressed ? g.promise.then(() => answer) : answer;
+        }
+        if (input === "/admin/api/backup") return json(backup);
+        return json({ repos: [], counts: { runs: 0, needs_you: 0, needs_you_failed: false, repos: 0, active_tokens: 0, blocked_requests: 0 } });
+      }),
+    );
+    try {
+      const { el } = await mount("/backup", BackupPage);
+      const btn = byText(el, "Download backup");
+      const before = sessions;
+      pressed = true;
+      await press(btn);
+      expect(isOff(btn)).toBe(true);
+      expect(active()).toBe(btn);
+      await press(btn);
+      expect(sessions).toBe(before + 1);
+      await act(async () => g.open(new Response()));
+      await flush();
+      expect(posted).toHaveBeenCalledTimes(1);
+      expect(sent.at(-1)).toEqual({ method: "POST", url: "/backup/download", body: `csrf_token=csrf-${sessions}` });
+      expect(active()).toBe(btn);
+    } finally {
+      posted.mockRestore();
+    }
   });
 });
