@@ -1,6 +1,5 @@
 // A repository's limits (ACT-48): how a run's limit is chosen, the repository's defaults, workflow
-// limits (set and clear), and suggested RAM limits with their out-of-memory warnings and Use. The
-// same as templates/repo_limits.html.
+// limits (set and clear), and suggested RAM limits with their out-of-memory warnings and Use.
 
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useParams } from "react-router";

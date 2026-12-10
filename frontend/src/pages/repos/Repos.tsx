@@ -1,6 +1,6 @@
 // Repositories (ACT-48): runner slots, the Git connection, add and edit a repository (?edit=id),
 // the configured repositories with Run HEAD, Limits, Schedules and Hold to remove, and the
-// dependency cache. The same fields and behaviour as templates/repos.html.
+// dependency cache.
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";

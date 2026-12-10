@@ -1,5 +1,4 @@
-// Run details (ACT-47): the same header, cards, steps, Plain output and properties as
-// templates/run_detail.html, with live updates (rule 1): run details every 1.5 s while the run
+// Run details (ACT-47): header, cards, steps, Plain output and properties, with live updates (rule 1): run details every 1.5 s while the run
 // is active, then only the logs of the steps shown that may have changed.
 
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";

@@ -176,7 +176,7 @@ export function useRemoveSchedule(repoId: string) {
   );
 }
 
-// ---- Formatting (the same as the server's pages) ----
+// ---- Formatting ----
 
 /** Like the server's `filesize`: "512 B", "4.0 KB", "1.5 GB". */
 export function formatBytes(n: number): string {
@@ -220,7 +220,7 @@ export function splitNetworks(text: string): string[] {
   return text.split(/[\s,]+/).filter(Boolean);
 }
 
-/** Blank clears a limit; anything else must be a number (the server's page says the same). */
+/** Blank clears a limit; anything else must be a number. */
 export function parseLimits(ram: string, cpus: string): { ram_mb: number | null; cpus: number | null } | { problem: string } {
   const ramMb = parseWhole(ram);
   if (ramMb === "invalid") return { problem: "RAM must be a whole number of MB, or blank" };

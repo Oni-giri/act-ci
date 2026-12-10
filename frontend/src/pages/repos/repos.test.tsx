@@ -266,7 +266,7 @@ afterEach(async () => {
 // ---- Pure helpers ----
 
 describe("helpers", () => {
-  it("formats sizes, times and CPUs like the server's pages", () => {
+  it("formats sizes, times and CPUs", () => {
     expect([formatBytes(512), formatBytes(4096), formatBytes(10 * 1024 * 1024), formatBytes(3 * 1024 ** 4)]).toEqual([
       "512 B", "4.0 KB", "10.0 MB", "3072.0 GB",
     ]);
@@ -403,7 +403,7 @@ describe("Repositories", () => {
     server((url, init) => (url.endsWith("/admin/api/repos") && (init.method ?? "GET") === "GET" ? json(repos({ defaults: { ...repos().defaults, allow_dind_jobs: true } })) : undefined));
     const { view } = await render("/repos");
     expect(view.textContent).toContain("Allow Docker inside workflow jobs");
-    // The risk is spelled out next to the switch (it was on the Jinja page too).
+    // The risk is spelled out next to the switch.
     const risk = view.querySelector(".act-rp-risk")!.textContent!;
     expect(risk).toContain("can probably take over the server");
     expect(risk).toContain("master key");

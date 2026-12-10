@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatBytes, formatCpus, formatSeconds, formatStepDuration, ratioWidths, statusGlyph, statusLabel, triggeredBy } from "./runFormat";
 
-describe("run formatting matches the Jinja filters", () => {
+describe("run formatting", () => {
   it("sizes", () => {
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(1023)).toBe("1023 B");

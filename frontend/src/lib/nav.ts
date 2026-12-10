@@ -49,7 +49,7 @@ export function repoRunsHref(name: string): string {
   return `/runs?repo=${encodeURIComponent(name)}`;
 }
 
-/** Which sidebar item the address belongs to, as on the server's pages. */
+/** Which sidebar item the address belongs to. */
 export function activeNav(pathname: string, search: string): NavKey | null {
   const params = new URLSearchParams(search);
   const first = pathname.split("/")[1] ?? "";

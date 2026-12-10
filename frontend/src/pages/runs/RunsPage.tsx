@@ -1,4 +1,4 @@
-// Runs (ACT-47): the same tabs, filters, columns, actions and messages as templates/runs.html.
+// Runs (ACT-47): tabs, filters, columns, actions and messages.
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { useSearchParams } from "react-router";
@@ -48,7 +48,7 @@ export function Component() {
   const data = runs.data;
   const hasRepos = (data?.repos.length ?? 0) > 0;
 
-  // "r" opens Run workflow, as on the server's page: not while typing or in a dialog.
+  // "r" opens Run workflow: not while typing or in a dialog.
   useEffect(() => {
     if (!hasRepos) return;
     const onKey = (event: KeyboardEvent) => {

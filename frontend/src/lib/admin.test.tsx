@@ -28,7 +28,7 @@ import { resetToasts } from "./toasts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-describe("formatting, as the server's pages show it", () => {
+describe("formatting", () => {
   it("waits", () => {
     expect(formatWait(0)).toBe("0 s");
     expect(formatWait(42.4)).toBe("42 s");

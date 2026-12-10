@@ -1,6 +1,5 @@
-/* The app shell's own styles, on top of omakase.css (loaded by index.html). The server's pages
-   keep theirs inline in templates/base.html; the app can't (its CSP allows no inline styles), so
-   they live here, bundled with the app. Phone layout below 860px, as on the server's pages. */
+/* The app shell's own styles, on top of omakase.css (loaded by index.html). The CSP allows no
+   inline styles, so they live here, bundled with the app. Phone layout below 860px. */
 
 body {
   background-attachment: fixed;
@@ -349,7 +348,7 @@ body {
 }
 
 /* Omakase's implementer glyph (code brackets) as a nav icon: the nav's ink instead of the role
-   colour, and the 16px icons' stroke (1.5px) on its 14px grid. Same as base.html's icon_code. */
+   colour, and the 16px icons' stroke (1.5px) on its 14px grid. */
 .act-ic-ink {
   stroke: currentColor;
   stroke-width: 1.3;

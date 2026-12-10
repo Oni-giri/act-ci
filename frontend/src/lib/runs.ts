@@ -237,7 +237,7 @@ export function useRunActions(runId: string, details: RunDetails | undefined) {
 }
 
 /**
- * The body of Re-run commit, as the Jinja page's form: the commit (or ref), workflow, event,
+ * The body of Re-run commit: the commit (or ref), workflow, event,
  * private setting, group and job; RAM or CPU only when that limit came from the request. Never
  * the overlay or replacement workflow.
  */

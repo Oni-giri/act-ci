@@ -1,5 +1,5 @@
-// Clear old logs: sizes now, the age choices (30 days first) and hold to confirm, as on the
-// server's page. Sizes load when it opens.
+// Clear old logs: sizes now, the age choices (30 days first) and hold to confirm.
+// Sizes load when it opens.
 
 import { useEffect, useState } from "react";
 import { ActionButton } from "../../components/ActionButton";

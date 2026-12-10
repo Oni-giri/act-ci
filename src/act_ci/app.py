@@ -20,6 +20,7 @@ from act_ci import __version__
 from act_ci import admin_api
 from act_ci.admin_access import AdminAccess
 from act_ci.admin_api_routers import ADMIN_API_ROUTERS
+from act_ci.admin_auth import AdminLoginRedirect
 from act_ci.api_routes import api_router
 from act_ci.backup import BackupGate, hold_data_dir_lock
 from act_ci.backup_routes import backup_router
@@ -43,7 +44,7 @@ from act_ci.schedules import ScheduleRunner
 from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
 from act_ci.spa import install_spa
-from act_ci.ui_routes import AdminLoginRedirect, ui_router
+from act_ci.ui_routes import ui_router
 
 
 logger = logging.getLogger(__name__)

@@ -1,5 +1,4 @@
-// How runs, steps, sizes and times read on the Runs and Run details pages: the same text as the
-// Jinja pages' filters and macros (ui_routes.py, _macros.html), so both UIs say the same thing.
+// How runs, steps, sizes and times read on the Runs and Run details pages.
 
 import type { Status } from "../omakase";
 
@@ -16,7 +15,7 @@ const GLYPHS: Record<string, [Status, string]> = {
   skipped: ["open", "Skipped"],
 };
 
-/** "timed_out" -> "Timed out", as Jinja's `replace('_', ' ')|capitalize`. */
+/** "timed_out" -> "Timed out". */
 export function statusLabel(status: AnyStatus): string {
   const known = GLYPHS[status];
   if (known) return known[1];
@@ -24,7 +23,7 @@ export function statusLabel(status: AnyStatus): string {
   return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
 }
 
-/** Omakase's glyph for a run or step status (status_glyph in _macros.html). */
+/** Omakase's glyph for a run or step status. */
 export function statusGlyph(status: AnyStatus): Status {
   return GLYPHS[status]?.[0] ?? "open";
 }
@@ -35,7 +34,7 @@ export function isActive(status: AnyStatus): boolean {
   return ACTIVE_STATUSES.includes(status);
 }
 
-/** Bytes as the Jinja `filesize` filter shows them: "512 B", "1.5 KB", "2.0 MB". */
+/** Bytes: "512 B", "1.5 KB", "2.0 MB". */
 export function formatBytes(n: number | null | undefined): string {
   let size = Number(n ?? 0);
   const units = ["B", "KB", "MB", "GB"] as const;
@@ -46,7 +45,7 @@ export function formatBytes(n: number | null | undefined): string {
   return `${size.toFixed(1)} GB`;
 }
 
-/** A step's duration as the Jinja `duration` filter shows it: "4.2 s", "38 s", "3 m 05 s", "1 h 02 m". */
+/** A step's duration: "4.2 s", "38 s", "3 m 05 s", "1 h 02 m". */
 export function formatStepDuration(seconds: number | null | undefined): string {
   if (seconds == null) return "";
   const secs = Math.max(0, Number(seconds));
@@ -78,7 +77,7 @@ export function triggeredBy(value: string | null | undefined): string {
   return (value || "admin-ui").toLowerCase();
 }
 
-/** Percent widths of a passed/failed ratio bar, rounded down as the Jinja macro does. */
+/** Percent widths of a passed/failed ratio bar, rounded down. */
 export function ratioWidths(passed: number, failed: number, total: number): { pass: number; fail: number } {
   if (total <= 0) return { pass: 0, fail: 0 };
   return { pass: Math.floor((passed * 100) / total), fail: Math.floor((failed * 100) / total) };

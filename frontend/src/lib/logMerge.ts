@@ -180,7 +180,7 @@ export function needsLoad(state: StepLog | undefined, meta: StepMeta, maskerTag:
   );
 }
 
-/** The combined text of Plain output, as the Jinja page's raw log: each step with text, headed. */
+/** The combined text of Plain output: each step with text, headed. */
 export function plainOutput(
   jobs: readonly { job_name: string; steps: readonly { job_id: string; step_id: string; step_name: string }[] }[],
   logs: ReadonlyMap<StepKey, StepLog>,

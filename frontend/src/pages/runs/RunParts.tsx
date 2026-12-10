@@ -1,4 +1,4 @@
-// The parts of Run details, each the same as its piece of templates/run_detail.html.
+// The parts of Run details.
 
 import { useMemo, useRef } from "react";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";

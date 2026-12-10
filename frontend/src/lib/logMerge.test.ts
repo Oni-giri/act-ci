@@ -134,7 +134,7 @@ describe("needsLoad", () => {
 });
 
 describe("plain output", () => {
-  it("heads each step with text, as the Jinja page's raw log, and lines match the text", () => {
+  it("heads each step with text, and lines match the text", () => {
     const jobs = [
       { job_name: "Build", steps: [{ job_id: "b", step_id: "1", step_name: "Checkout" }, { job_id: "b", step_id: "2", step_name: "Empty" }] },
       { job_name: "Test", steps: [{ job_id: "t", step_id: "1", step_name: "Run" }] },

@@ -155,7 +155,7 @@ afterEach(async () => {
 });
 
 describe("the sidebar", () => {
-  it("has the server pages' sections in their order, with real links and counts", async () => {
+  it("has the sidebar's sections in their order, with real links and counts", async () => {
     const { view } = await render();
     const nav = sidebar(view);
     expect(linkTexts(nav)).toEqual([

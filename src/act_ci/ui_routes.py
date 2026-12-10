@@ -16,7 +16,6 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from act_ci.admin_auth import AdminLoginRedirect  # noqa: F401 (app.py imports it from here)
 from act_ci.admin_auth import client_ip_for_login as _client_ip_for_login
 from act_ci.admin_auth import csrf_session_id as _csrf_session_id
 from act_ci.admin_auth import is_https_request as _is_https_request
