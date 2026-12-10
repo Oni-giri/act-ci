@@ -11,7 +11,8 @@
     "build": "vite build && node scripts/postbuild.mjs",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
-    "size": "node scripts/check-size.mjs"
+    "size": "node scripts/check-size.mjs",
+    "api-types": "node scripts/api-types.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.7",
@@ -25,6 +26,7 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "jsdom": "31.0.1",
+    "openapi-typescript": "7.13.0",
     "typescript": "5.9.3",
     "vite": "8.4.2",
     "vitest": "5.1.2"
