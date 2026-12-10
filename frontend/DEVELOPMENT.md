@@ -139,6 +139,13 @@ the tab is visible again, doubles its wait after each error up to 30 s, and keep
 when a refresh fails (show `refreshError(result)` as a note). Preload a page's code and data on
 hover or focus with its route's `handle.prefetch` (`lib/prefetch.ts`; never logs).
 
+A page area's hooks go in their own module, for example `lib/repos.ts` (Repositories, Limits and
+Schedules, ACT-48). An action that sends a credential or secret takes a function that builds its
+body (`save.mutate(() => body)`) and sets `gcTime: 0`, so neither the mutation cache nor its
+stored variables keep the text; the form clears those fields after a save and keeps them (in
+React state only) when it fails. A form that's shown next to polled data keeps what's typed: it
+copies the server's values once, and follows later changes only while the field is unchanged.
+
 ## Build output
 
 `npm run build` writes `dist/`:
