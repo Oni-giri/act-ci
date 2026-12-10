@@ -10,7 +10,6 @@ import asyncio
 import dataclasses
 import errno
 import gzip
-import json
 import os
 import sqlite3
 import stat

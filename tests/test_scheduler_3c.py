@@ -8,7 +8,6 @@ import json
 import os
 import sqlite3
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,7 +20,6 @@ from act_ci.cgroup_ctl import (
     MEASUREMENT_SOURCE_CGROUP_V2,
     CgroupCtlClient,
     CgroupCtlError,
-    CgroupStats,
     read_host_available_ram_mb,
 )
 from act_ci.config import Settings, load_settings, validate_scheduler_settings
