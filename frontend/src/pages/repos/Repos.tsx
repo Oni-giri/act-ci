@@ -106,9 +106,12 @@ function ReposContent({ data, edit }: { data: Repos; edit: string | null }) {
   // A fresh form after each add, or when the repository being edited changes.
   const [added, setAdded] = useState(0);
   const formKey = editRepo ? `edit-${editRepo.id}` : `add-${added}`;
-  // Every form after the page's first takes focus on its heading: the one before held the focus
-  // (its Save or Discard button, or an Edit link), and it's gone.
-  const firstKey = useRef(formKey);
+  // Every form mounted after the page's first render takes focus on its heading: the one before
+  // held the focus (its Save or Discard button, or an Edit link), and it's gone.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+  }, []);
   return (
     <>
       <GitConnectionCard connection={data.git_connection} />
@@ -117,7 +120,7 @@ function ReposContent({ data, edit }: { data: Repos; edit: string | null }) {
         data={data}
         repo={editRepo}
         removed={editRepo !== null && found === null}
-        focus={formKey !== firstKey.current}
+        focus={mounted.current}
         missingEdit={edit !== null && editRepo === null ? edit : null}
         onAdded={() => setAdded((n) => n + 1)}
       />

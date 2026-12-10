@@ -623,6 +623,37 @@ describe("Repositories", () => {
     expect(document.activeElement?.textContent).toBe("Add repository");
   });
 
+  it("moves focus to the add form after saving or discarding an edit opened from the table", async () => {
+    server((url, init) => (init.method === "PUT" && url.endsWith("/repos/7") ? json(REPO) : undefined));
+    const { view, router } = await render("/repos");
+    const edit = () => [...view.querySelectorAll("a")].find((a) => a.getAttribute("aria-label") === "Edit api")!;
+    edit().focus();
+    await click(edit());
+    expect(document.activeElement?.textContent).toBe("Edit repository · api");
+    await type(byLabel(view, "Queue priority"), "3");
+    button(view, "Save changes").focus();
+    await click(button(view, "Save changes"));
+    expect(sent("PUT", "/repos/7")).toHaveLength(1);
+    expect(router.state.location.search).toBe("");
+    expect(document.activeElement?.tagName).toBe("H2");
+    expect(document.activeElement?.textContent).toBe("Add repository");
+
+    edit().focus();
+    await click(edit());
+    expect(document.activeElement?.textContent).toBe("Edit repository · api");
+    const discard = [...view.querySelectorAll("a")].find((a) => a.textContent === "Discard edits")!;
+    discard.focus();
+    await click(discard);
+    expect(router.state.location.search).toBe("");
+    expect(document.activeElement?.tagName).toBe("H2");
+    expect(document.activeElement?.textContent).toBe("Add repository");
+  });
+
+  it("leaves focus alone when the page first opens on the add form", async () => {
+    await render("/repos");
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("runs one removal at a time, and moves focus to the table after one", async () => {
     let answer: (r: Response) => void = () => {};
     let removed = false;
