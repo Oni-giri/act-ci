@@ -75,14 +75,19 @@ export function useRuns(repo: string, status: string) {
   return useQuery({ ...runsQuery(repo, status), placeholderData: (previous) => previous });
 }
 
-/** Every cached query under /runs (lists, details, reports, actions). */
-function isRunsQuery(query: Query): boolean {
+/** Cached run lists and run details; with `everything`, reports and actions too. */
+export function isRunsQuery(query: Pick<Query, "queryKey">, everything = false): boolean {
   const path = query.queryKey[1];
-  return query.queryKey[0] === "admin-api" && typeof path === "string" && (path === "/runs" || path.startsWith("/runs?") || path.startsWith("/runs/"));
+  if (query.queryKey[0] !== "admin-api" || typeof path !== "string") return false;
+  if (path === "/runs" || path.startsWith("/runs?")) return true;
+  if (!path.startsWith("/runs/")) return false;
+  // Reports and actions read every log or step; they're fetched by run phase, not after actions.
+  return everything || !path.slice("/runs/".length).includes("/");
 }
 
-function refreshRuns(client: QueryClient): Promise<void> {
-  return client.invalidateQueries({ predicate: isRunsQuery });
+/** Refetched in the background: an action is done when the server answers, not after this. */
+function refreshRuns(client: QueryClient, everything = false): void {
+  void client.invalidateQueries({ predicate: (query) => isRunsQuery(query, everything) });
 }
 
 async function send<T>(path: string, method: "POST" | "PUT", body?: unknown): Promise<T> {
@@ -94,7 +99,9 @@ export function useTriggerRun() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (body: TriggerRun) => send<ApiOk<"/admin/api/runs", "post">>("/runs", "POST", body),
-    onSettled: () => refreshRuns(client),
+    onSettled: () => {
+      refreshRuns(client);
+    },
   });
 }
 
@@ -103,7 +110,9 @@ export function useCancelRun() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (runId: string) => send<Run>(`/runs/${encodeURIComponent(runId)}/cancel`, "POST"),
-    onSettled: () => refreshRuns(client),
+    onSettled: () => {
+      refreshRuns(client);
+    },
   });
 }
 
@@ -112,7 +121,9 @@ export function useRunAgain() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (runId: string) => send<Run>(`/runs/${encodeURIComponent(runId)}/run-again`, "POST"),
-    onSettled: () => refreshRuns(client),
+    onSettled: () => {
+      refreshRuns(client);
+    },
   });
 }
 
@@ -121,7 +132,9 @@ export function useRerunFailed() {
   return useMutation({
     mutationFn: (runId: string) =>
       send<ApiOk<"/admin/api/runs/{run_id}/rerun-failed", "post">>(`/runs/${encodeURIComponent(runId)}/rerun-failed`, "POST"),
-    onSettled: () => refreshRuns(client),
+    onSettled: () => {
+      refreshRuns(client);
+    },
   });
 }
 
@@ -129,7 +142,9 @@ export function useSetDrain() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (draining: boolean) => send<QueueStatus>("/queue/drain", "PUT", { draining }),
-    onSettled: () => refreshRuns(client),
+    onSettled: () => {
+      refreshRuns(client);
+    },
   });
 }
 
@@ -145,7 +160,11 @@ export function useClearLogs() {
   return useMutation({
     mutationFn: (days: number) =>
       send<ApiOk<"/admin/api/log-retention/clear", "post">>("/log-retention/clear", "POST", { days }),
-    onSettled: () => Promise.all([refreshRuns(client), client.invalidateQueries({ queryKey: logRetentionQuery.queryKey })]),
+    onSettled: () => {
+      // Clearing logs changes failed tests and artifacts too.
+      refreshRuns(client, true);
+      void client.invalidateQueries({ queryKey: logRetentionQuery.queryKey });
+    },
   });
 }
 

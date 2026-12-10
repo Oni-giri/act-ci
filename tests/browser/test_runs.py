@@ -401,6 +401,12 @@ def test_run_workflow_keeps_what_was_typed_when_it_fails(site: Seeded, open_page
     assert "Invalid git ref" in dialog.get_by_role("alert").inner_text()
     assert dialog.get_by_label("Branch, tag or commit SHA").input_value() == "-bad-ref"
     assert page.url == f"{site.url}/runs"
+    # Closed and opened again: still there, and the error is gone.
+    dialog.get_by_role("button", name="Cancel").click()
+    dialog.wait_for(state="hidden")
+    page.get_by_role("button", name="Run workflow").click()
+    assert dialog.get_by_label("Branch, tag or commit SHA").input_value() == "-bad-ref"
+    assert dialog.get_by_role("alert").count() == 0
     _expect_http_error(watch, 422)
 
 
@@ -722,9 +728,18 @@ def test_superseded_by_link(site: Seeded, open_page: Any) -> None:
     assert link.get_attribute("href") == f"/runs/{site.ids['failed']}"
     rail = page.get_by_role("complementary", name="Run properties")
     assert "Replaced by" in rail.inner_text()
+    # Plain output here; the next run starts afresh, loading only the steps it opens.
+    page.get_by_role("radio", name="Plain output").click()
+    page.wait_for_timeout(300)
+    sent = _log_requests(page)
     link.click()
     page.wait_for_url(f"{site.url}/runs/{site.ids['failed']}")
     page.get_by_role("region", name="Failed tests").wait_for()
+    _step(page, "2").locator("pre").get_by_text("test_refund_rounding").first.wait_for()
+    assert page.get_by_role("radio", name="Grouped steps").is_checked()
+    page.wait_for_timeout(500)
+    asked = {s["step_id"] for steps in sent for s in steps}
+    assert "1" not in asked and "2" in asked, sent  # Checkout passed and isn't last: closed
 
 
 def test_overlay_files_and_masked_replacement_workflow(site: Seeded, open_page: Any) -> None:

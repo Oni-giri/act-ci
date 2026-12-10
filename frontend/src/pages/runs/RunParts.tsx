@@ -464,9 +464,14 @@ export function PlainOutput({ details, logs }: { details: RunDetails; logs: Logs
         <h2 className="om-card-t" id="run-raw-t">
           Combined plain-text log
         </h2>
-        {loading ? <span className="om-hint act-push">Loading…</span> : null}
+        {loading && !logs.error ? <span className="om-hint act-push">Loading…</span> : null}
       </div>
       <div className="om-card-b">
+        {logs.error ? (
+          <p className="act-refresh-note" role="status">
+            Couldn't load some logs. It'll try again.
+          </p>
+        ) : null}
         <LogView lines={lines} text={() => plainOutput(details.jobs, map)} chars={chars} label="Combined plain-text log" />
       </div>
     </section>

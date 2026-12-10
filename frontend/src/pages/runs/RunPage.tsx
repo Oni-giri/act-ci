@@ -65,6 +65,11 @@ export function openSteps(details: RunDetails | undefined, chosen: ReadonlyMap<S
 
 export function Component() {
   const { runId = "" } = useParams();
+  // A different run (a link from this page) starts afresh: open steps, view and announcements.
+  return <RunDetailsPage key={runId} runId={runId} />;
+}
+
+function RunDetailsPage({ runId }: { runId: string }) {
   usePageTitle(runId);
   const run = useRun(runId);
   const details = run.data;
@@ -75,12 +80,6 @@ export function Component() {
   const logs = useRunLogs(runId, details, view === "raw" ? "all" : open);
   const report = useRunReport(runId, details);
   const actions = useRunActions(runId, details);
-
-  // A different run (a link from this page): start afresh.
-  useEffect(() => {
-    setChosen(new Map());
-    setView("steps");
-  }, [runId]);
 
   const toggle = (key: StepKey) =>
     setChosen((prev) => {
@@ -196,7 +195,9 @@ function HeaderActions({ details, actions }: { details: RunDetails; actions: Run
           onClick={() =>
             trigger.mutate(rerunCommitBody(run), {
               onSuccess: (created) => {
-                toast.success(`Run ${created.run.id} queued`);
+                toast.success(
+                  created.merged_into_existing ? `An identical run was already queued: ${created.run.id}` : `Run ${created.run.id} queued`,
+                );
                 go(runHref(created.run.id));
               },
             })

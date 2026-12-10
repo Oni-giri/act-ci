@@ -1,6 +1,6 @@
 // Run workflow: the same fields, defaults and hints as the server page's dialog.
 
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ActionError } from "../../components/ActionError";
 import { useGo } from "../../lib/nav";
 import { runHref, useTriggerRun, type TriggerRun } from "../../lib/runs";
@@ -58,8 +58,9 @@ export function TriggerDialog({
   const formId = useId();
 
   // Each time it opens: the selected repo filled in; what was typed in a failed try stays.
+  const keepTyped = useRef(false);
   useEffect(() => {
-    if (open && !trigger.isError) setValues(initial(repos, selectedRepo));
+    if (open && !keepTyped.current) setValues(initial(repos, selectedRepo));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -67,6 +68,7 @@ export function TriggerDialog({
 
   const close = () => {
     if (trigger.isPending) return;
+    keepTyped.current = trigger.isError;
     trigger.reset();
     onClose();
   };
@@ -77,6 +79,7 @@ export function TriggerDialog({
     trigger.mutate(triggerBody(values), {
       onSuccess: (created) => {
         toast.success(created.merged_into_existing ? `An identical run was already queued: ${created.run.id}` : `Run ${created.run.id} queued`);
+        keepTyped.current = false;
         trigger.reset();
         onClose();
         go(runHref(created.run.id));

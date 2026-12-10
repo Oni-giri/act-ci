@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reportPhase, rerunCommitBody, runsHref, runsPollMs, type Run, type RunDetails, type RunsList } from "./runs";
+import { isRunsQuery, reportPhase, rerunCommitBody, runsHref, runsPollMs, type Run, type RunDetails, type RunsList } from "./runs";
 
 const run = (over: Partial<Run> = {}): Run => ({
   id: "run_1", repo: "app", ref: "main", commit_sha: "abc123", workflow: null, event: null, private: false,
@@ -53,5 +53,22 @@ describe("report", () => {
     expect(reportPhase(details("running", "failed"))).toBe("failed");
     expect(reportPhase(details("failed", "failed"))).toBe("final");
     expect(reportPhase(details("passed", "passed"))).toBe("final");
+  });
+});
+
+describe("refreshing after an action", () => {
+  const q = (path: string) => ({ queryKey: ["admin-api", path] as const });
+  it("refetches lists and run details, never the report or actions that read every log", () => {
+    expect(isRunsQuery(q("/runs"))).toBe(true);
+    expect(isRunsQuery(q("/runs?repo=a&status=failed"))).toBe(true);
+    expect(isRunsQuery(q("/runs/run_1"))).toBe(true);
+    expect(isRunsQuery(q("/runs/run_1/report"))).toBe(false);
+    expect(isRunsQuery(q("/runs/run_1/actions"))).toBe(false);
+    expect(isRunsQuery(q("/runsx"))).toBe(false);
+    expect(isRunsQuery(q("/repos"))).toBe(false);
+  });
+  it("refetches reports too after clearing logs", () => {
+    expect(isRunsQuery(q("/runs/run_1/report"), true)).toBe(true);
+    expect(isRunsQuery(q("/runs/run_1/actions"), true)).toBe(true);
   });
 });
