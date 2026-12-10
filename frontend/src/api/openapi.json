@@ -408,6 +408,7 @@
           "admin-api"
         ],
         "summary": "Admin Token Queue Limits",
+        "description": "Change a token's queue limits; a field left out keeps its saved value.",
         "operationId": "admin_token_queue_limits",
         "parameters": [
           {
@@ -425,7 +426,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AdminQueueLimits"
+                "$ref": "#/components/schemas/AdminQueueLimitsUpdate"
               }
             }
           }
@@ -622,7 +623,7 @@
           "admin-api"
         ],
         "summary": "Admin Github Tokens",
-        "description": "Save the GitHub tokens (a blank one keeps the saved one) and the results link.",
+        "description": "Save the GitHub tokens (a blank one keeps the saved one) and the results link (left out:\nkept).",
         "operationId": "admin_github_tokens",
         "requestBody": {
           "content": {
@@ -674,7 +675,7 @@
           "admin-api"
         ],
         "summary": "Admin Github Webhook",
-        "description": "Turn the webhook on or off; a blank secret keeps the saved one.",
+        "description": "Turn the webhook on or off (left out: kept); a blank secret keeps the saved one.",
         "operationId": "admin_github_webhook",
         "requestBody": {
           "content": {
@@ -907,7 +908,7 @@
           "admin-api"
         ],
         "summary": "Admin Impact Settings",
-        "description": "Save the rate and the repositories to count; returns the page's numbers with them.",
+        "description": "Save the rate and the repositories to count (a field left out is kept); returns the page's\nnumbers with them.",
         "operationId": "admin_impact_settings",
         "parameters": [
           {
@@ -1364,21 +1365,32 @@
       "AdminGitHubRepoOptions": {
         "properties": {
           "pr_auto_run": {
-            "type": "boolean",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Pr Auto Run"
           },
           "post_statuses": {
-            "type": "boolean",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Post Statuses"
           }
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "pr_auto_run",
-          "post_statuses"
-        ],
-        "title": "AdminGitHubRepoOptions"
+        "title": "AdminGitHubRepoOptions",
+        "description": "Left out or null: keep as it is."
       },
       "AdminGitHubSettings": {
         "properties": {
@@ -1450,10 +1462,17 @@
             "default": false
           },
           "public_base_url": {
-            "type": "string",
-            "maxLength": 4096,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Public Base Url",
-            "default": ""
+            "description": "Left out or null: keep the saved one. Blank: no link."
           }
         },
         "additionalProperties": false,
@@ -1463,8 +1482,16 @@
       "AdminGitHubWebhook": {
         "properties": {
           "enabled": {
-            "type": "boolean",
-            "title": "Enabled"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled",
+            "description": "Left out or null: keep as it is."
           },
           "secret": {
             "type": "string",
@@ -1476,9 +1503,6 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "enabled"
-        ],
         "title": "AdminGitHubWebhook"
       },
       "AdminImpact": {
@@ -1684,24 +1708,38 @@
       "AdminImpactSettings": {
         "properties": {
           "rate_per_minute": {
-            "type": "string",
-            "maxLength": 64,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Rate Per Minute",
-            "description": "Dollars per minute as typed; blank turns it off.",
-            "default": ""
+            "description": "Dollars per minute as typed; blank turns it off."
           },
           "repo_ids": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
-            "maxItems": 10000,
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "maxItems": 10000
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Repo Ids"
           }
         },
         "additionalProperties": false,
         "type": "object",
-        "title": "AdminImpactSettings"
+        "title": "AdminImpactSettings",
+        "description": "Left out or null: keep as it is."
       },
       "AdminImpactWaits": {
         "properties": {
@@ -1862,7 +1900,7 @@
         ],
         "title": "AdminQueueLimitRange"
       },
-      "AdminQueueLimits": {
+      "AdminQueueLimitsUpdate": {
         "properties": {
           "max_active_runs": {
             "anyOf": [
@@ -1896,7 +1934,8 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "title": "AdminQueueLimits"
+        "title": "AdminQueueLimitsUpdate",
+        "description": "A change to a token's queue limits. A field left out keeps its saved value, so a page\nsends only what was changed and never overwrites a newer value it didn't show."
       },
       "AdminRun": {
         "properties": {

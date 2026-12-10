@@ -64,6 +64,11 @@ class AdminQueueLimits(_Body):
     queue_priority: StrictInt | _Typed = 0
 
 
+class AdminQueueLimitsUpdate(AdminQueueLimits):
+    """A change to a token's queue limits. A field left out keeps its saved value, so a page
+    sends only what was changed and never overwrites a newer value it didn't show."""
+
+
 class AdminTokenCreate(AdminQueueLimits):
     name: str = Field(max_length=512)
     role: TokenRole
@@ -171,19 +176,23 @@ class AdminGitHubTokens(_Body):
     clear_read_token: StrictBool = False
     status_token: str = Field(default="", max_length=4096, description="Blank keeps the saved one.")
     clear_status_token: StrictBool = False
-    public_base_url: str = Field(default="", max_length=4096)
+    public_base_url: str | None = Field(
+        default=None, max_length=4096, description="Left out or null: keep the saved one. Blank: no link."
+    )
 
 
 class AdminGitHubWebhook(_Body):
-    enabled: StrictBool
+    enabled: StrictBool | None = Field(default=None, description="Left out or null: keep as it is.")
     secret: str = Field(
         default="", max_length=MAX_WEBHOOK_SECRET_LEN * 4, description="Blank keeps the saved one."
     )
 
 
 class AdminGitHubRepoOptions(_Body):
-    pr_auto_run: StrictBool
-    post_statuses: StrictBool
+    """Left out or null: keep as it is."""
+
+    pr_auto_run: StrictBool | None = None
+    post_statuses: StrictBool | None = None
 
 
 class AdminApproval(_Body):
@@ -246,7 +255,9 @@ class AdminImpact(BaseModel):
 
 
 class AdminImpactSettings(_Body):
-    rate_per_minute: str = Field(
-        default="", max_length=64, description="Dollars per minute as typed; blank turns it off."
+    """Left out or null: keep as it is."""
+
+    rate_per_minute: str | None = Field(
+        default=None, max_length=64, description="Dollars per minute as typed; blank turns it off."
     )
-    repo_ids: list[StrictInt] = Field(default_factory=list, max_length=10_000)
+    repo_ids: list[StrictInt] | None = Field(default=None, max_length=10_000)

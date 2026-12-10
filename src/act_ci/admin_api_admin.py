@@ -14,6 +14,7 @@ gives the page what it shows.
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from fastapi import Query, Request
@@ -40,7 +41,7 @@ from act_ci.admin_api_admin_models import (
     AdminImpactSettings,
     AdminPrCommit,
     AdminQueueLimitRange,
-    AdminQueueLimits,
+    AdminQueueLimitsUpdate,
     AdminToken,
     AdminTokenCreate,
     AdminTokens,
@@ -61,6 +62,10 @@ WAITING_COMMITS_LIMIT = 100
 RECENT_COMMITS_LIMIT = 50
 ACTIVITY_DEFAULT_LIMIT = 200
 ACTIVITY_MAX_LIMIT = 1000
+
+# Saves that keep the fields left out read the saved values first: one at a time, so two partial
+# saves never undo each other.
+_partial_save = threading.Lock()
 
 _TOKEN_COLUMNS = (
     "id, name, role, token_prefix, created_at, last_used_at, revoked_at, "
@@ -137,13 +142,19 @@ def admin_revoke_token(token_id: int, request: Request) -> AdminToken:
 
 @admin_pages_router.put("/tokens/{token_id}/queue", response_model=AdminToken)
 def admin_token_queue_limits(
-    token_id: int, body: AdminQueueLimits, request: Request
+    token_id: int, body: AdminQueueLimitsUpdate, request: Request
 ) -> AdminToken:
+    """Change a token's queue limits; a field left out keeps its saved value."""
     svc = _service(request)
-    _get_token(svc.db, token_id)  # 404 without repeating the ID, as the service's message would
-    svc.set_token_queue_limits_admin(
-        token_id, max_active_runs=body.max_active_runs, queue_priority=body.queue_priority
-    )
+    sent = body.model_fields_set
+    with _partial_save:
+        # 404 without repeating the ID, as the service's message would.
+        saved = _get_token(svc.db, token_id)
+        svc.set_token_queue_limits_admin(
+            token_id,
+            max_active_runs=body.max_active_runs if "max_active_runs" in sent else saved.max_active_runs,
+            queue_priority=body.queue_priority if "queue_priority" in sent else saved.queue_priority,
+        )
     return _get_token(svc.db, token_id)
 
 
@@ -308,23 +319,32 @@ def admin_github(request: Request) -> AdminGitHub:
 
 @admin_pages_router.put("/github/settings", response_model=AdminGitHubSettings)
 def admin_github_tokens(body: AdminGitHubTokens, request: Request) -> AdminGitHubSettings:
-    """Save the GitHub tokens (a blank one keeps the saved one) and the results link."""
+    """Save the GitHub tokens (a blank one keeps the saved one) and the results link (left out:
+    kept)."""
     gh = _github(request)
-    gh.save_tokens_admin(
-        read_token=body.read_token,
-        clear_read_token=body.clear_read_token,
-        status_token=body.status_token,
-        clear_status_token=body.clear_status_token,
-        public_base_url=body.public_base_url,
-    )
+    with _partial_save:
+        base_url = body.public_base_url
+        if base_url is None:
+            base_url = _github_settings(gh).public_base_url
+        gh.save_tokens_admin(
+            read_token=body.read_token,
+            clear_read_token=body.clear_read_token,
+            status_token=body.status_token,
+            clear_status_token=body.clear_status_token,
+            public_base_url=base_url,
+        )
     return _github_settings(gh)
 
 
 @admin_pages_router.put("/github/webhook-settings", response_model=AdminGitHubSettings)
 def admin_github_webhook(body: AdminGitHubWebhook, request: Request) -> AdminGitHubSettings:
-    """Turn the webhook on or off; a blank secret keeps the saved one."""
+    """Turn the webhook on or off (left out: kept); a blank secret keeps the saved one."""
     gh = _github(request)
-    gh.save_webhook_admin(enabled=body.enabled, secret=body.secret)
+    with _partial_save:
+        enabled = body.enabled
+        if enabled is None:
+            enabled = _github_settings(gh).webhook_enabled
+        gh.save_webhook_admin(enabled=enabled, secret=body.secret)
     return _github_settings(gh)
 
 
@@ -337,9 +357,13 @@ def admin_github_repo(
     repo = db.get_repo_by_id(repo_id)
     if repo is None:
         raise NotFoundError("Repository not found")
-    saved = gh.set_repo_options_admin(
-        repo_id, pr_auto_run=body.pr_auto_run, post_statuses=body.post_statuses
-    )
+    with _partial_save:
+        old = store.get_repo_settings(db, repo_id)
+        saved = gh.set_repo_options_admin(
+            repo_id,
+            pr_auto_run=bool(old["pr_auto_run"]) if body.pr_auto_run is None else body.pr_auto_run,
+            post_statuses=bool(old["post_statuses"]) if body.post_statuses is None else body.post_statuses,
+        )
     return _github_repo(repo, saved)
 
 
@@ -382,9 +406,15 @@ def admin_impact_settings(
     request: Request,
     days: int = Query(default=insights.DEFAULT_IMPACT_WINDOW_DAYS, ge=0, le=100_000),
 ) -> AdminImpact:
-    """Save the rate and the repositories to count; returns the page's numbers with them."""
-    rate = insights.parse_rate(body.rate_per_minute)
-    insights.save_impact_settings(
-        _service(request).db, rate_per_minute=rate, repo_ids=list(body.repo_ids)
-    )
+    """Save the rate and the repositories to count (a field left out is kept); returns the page's
+    numbers with them."""
+    db = _service(request).db
+    rate = None if body.rate_per_minute is None else insights.parse_rate(body.rate_per_minute)
+    with _partial_save:
+        old = insights.get_impact_settings(db)
+        insights.save_impact_settings(
+            db,
+            rate_per_minute=old["rate_per_minute"] if body.rate_per_minute is None else rate,
+            repo_ids=old["repo_ids"] if body.repo_ids is None else list(body.repo_ids),
+        )
     return _impact(request, days)

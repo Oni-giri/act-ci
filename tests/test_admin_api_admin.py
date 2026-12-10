@@ -350,7 +350,7 @@ def test_github_tokens_are_never_returned_only_saved(gh: TestClient, gh_app: Fas
     # Blank keeps them.
     kept = _send(gh, "PUT", "/admin/api/github/settings", {"read_token": "", "status_token": "  "})
     assert kept.json()["has_read_token"] and kept.json()["has_status_token"]
-    assert kept.json()["public_base_url"] == ""
+    assert kept.json()["public_base_url"] == "https://ci.example.com"  # left out: kept
     hook = _send(gh, "PUT", "/admin/api/github/webhook-settings", {"enabled": False, "secret": ""})
     assert hook.json()["has_webhook_secret"] and not hook.json()["webhook_enabled"]
     box = gh_app.state.secret_box
@@ -510,6 +510,60 @@ def test_impact_period_and_settings(api: TestClient, app_instance: FastAPI) -> N
     assert bad.json()["detail"] == "The rate must be a number of dollars per minute, or blank"
     off = _send(api, "PUT", "/admin/api/impact/settings", {"rate_per_minute": "", "repo_ids": []})
     assert off.json()["cost"]["rate_per_minute"] is None and off.json()["cost"]["configured"] is False
+
+
+def test_saves_keep_every_field_they_leave_out(gh: TestClient, gh_app: FastAPI) -> None:
+    """A page sends only what was changed, so a value changed elsewhere since the page loaded
+    (another tab, another admin) is never overwritten by one the user didn't see."""
+    _send(gh, "PUT", "/admin/api/github/settings", {"public_base_url": "https://ci.example.com"})
+    hook = _send(gh, "PUT", "/admin/api/github/webhook-settings", {"enabled": True, "secret": WEBHOOK})
+    assert hook.json()["webhook_enabled"]
+    # A new status token alone keeps the link; null means the same.
+    for body in ({"status_token": GH_STATUS}, {"public_base_url": None}):
+        assert _send(gh, "PUT", "/admin/api/github/settings", body).json()["public_base_url"] == "https://ci.example.com"
+    # Blank still removes it.
+    assert _send(gh, "PUT", "/admin/api/github/settings", {"public_base_url": ""}).json()["public_base_url"] == ""
+    # A new webhook secret alone keeps the webhook on.
+    hook = _send(gh, "PUT", "/admin/api/github/webhook-settings", {"secret": WEBHOOK[::-1]})
+    assert hook.status_code == 200 and hook.json()["webhook_enabled"]
+    assert gh_app.state.secret_box.decrypt_str(store.get_settings(gh_app.state.db)["encrypted_webhook_secret"]) == WEBHOOK[::-1]
+    assert not _send(gh, "PUT", "/admin/api/github/webhook-settings", {"enabled": False}).json()["webhook_enabled"]
+
+    repo = add_github_repo(gh_app, auto_run=False)
+    url = f"/admin/api/github/repos/{repo['id']}"
+    assert _send(gh, "PUT", url, {"post_statuses": True}).json()["post_statuses"] is True
+    both = _send(gh, "PUT", url, {"pr_auto_run": True}).json()
+    assert (both["pr_auto_run"], both["post_statuses"]) == (True, True)
+    assert _send(gh, "PUT", url, {}).json()["pr_auto_run"] is True
+    assert _send(gh, "PUT", url, {"pr_auto_run": None, "post_statuses": False}).json() == {
+        **both, "post_statuses": False}
+
+    tid = _send(gh, "POST", "/admin/api/tokens", {"name": "t", "role": "operator", "max_active_runs": 3,
+                                                  "queue_priority": 2}).json()["token"]["id"]
+    q = f"/admin/api/tokens/{tid}/queue"
+    one = _send(gh, "PUT", q, {"queue_priority": 7}).json()
+    assert (one["max_active_runs"], one["queue_priority"]) == (3, 7)
+    two = _send(gh, "PUT", q, {"max_active_runs": 9}).json()
+    assert (two["max_active_runs"], two["queue_priority"]) == (9, 7)
+    # An explicit null still means no limit.
+    assert _send(gh, "PUT", q, {"max_active_runs": None}).json()["max_active_runs"] is None
+
+
+def test_impact_settings_keep_the_field_left_out(api: TestClient, app_instance: FastAPI) -> None:
+    repo = app_instance.state.service.create_repo_admin(
+        name="app", git_url="https://example.invalid/app.git", credential_type="none")
+    _send(api, "PUT", "/admin/api/impact/settings", {"rate_per_minute": "0.008", "repo_ids": [repo["id"]]})
+    # Ticking repositories keeps the rate, and changing the rate keeps the repositories.
+    cost = _send(api, "PUT", "/admin/api/impact/settings", {"repo_ids": []}).json()["cost"]
+    assert (cost["rate_per_minute"], cost["repo_ids"]) == (0.008, [])
+    cost = _send(api, "PUT", "/admin/api/impact/settings", {"repo_ids": [repo["id"]]}).json()["cost"]
+    cost = _send(api, "PUT", "/admin/api/impact/settings", {"rate_per_minute": "0.016"}).json()["cost"]
+    assert (cost["rate_per_minute"], cost["repo_ids"]) == (0.016, [repo["id"]])
+    cost = _send(api, "PUT", "/admin/api/impact/settings", {"rate_per_minute": None, "repo_ids": None}).json()["cost"]
+    assert (cost["rate_per_minute"], cost["repo_ids"]) == (0.016, [repo["id"]])
+    # A bad rate changes nothing, even with repositories.
+    assert _send(api, "PUT", "/admin/api/impact/settings", {"rate_per_minute": "x", "repo_ids": []}).status_code == 422
+    assert api.get("/admin/api/impact").json()["cost"]["repo_ids"] == [repo["id"]]
 
 
 def test_impact_answers_what_its_model_declares(api: TestClient, app_instance: FastAPI) -> None:
