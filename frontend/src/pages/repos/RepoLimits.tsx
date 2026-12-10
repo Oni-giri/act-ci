@@ -7,7 +7,8 @@ import { useParams } from "react-router";
 import { ActionError } from "../../components/ActionError";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
-import { ActionButton, BackToRepos, focusIfLost, PageHead, RepoNotFound, ScrollTable } from "../../components/repos/RepoParts";
+import { ActionButton, focusIfLost } from "../../components/ActionButton";
+import { BackToRepos, PageHead, RepoNotFound, ScrollTable } from "../../components/repos/RepoParts";
 import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import {

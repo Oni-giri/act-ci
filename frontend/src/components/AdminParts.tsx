@@ -58,6 +58,7 @@ export function RoleLabel({ role }: { role: string }) {
 export function AdminCard({
   title,
   label,
+  headingId,
   meta,
   flush,
   children,
@@ -65,6 +66,8 @@ export function AdminCard({
   title: ReactNode;
   /** The section's name for screen readers, when the title isn't plain text. */
   label?: string;
+  /** Lets code focus the heading (tabIndex -1), for example after a row of the card went. */
+  headingId?: string;
   meta?: ReactNode;
   flush?: boolean;
   children: ReactNode;
@@ -72,7 +75,9 @@ export function AdminCard({
   return (
     <section className={cx("om-card", flush && "act-adm-flush")} aria-label={label}>
       <div className="om-card-h">
-        <h2 className="om-card-t">{title}</h2>
+        <h2 className="om-card-t" id={headingId} tabIndex={headingId ? -1 : undefined}>
+          {title}
+        </h2>
         {meta}
       </div>
       {flush ? children : <div className="om-card-b act-adm-body">{children}</div>}

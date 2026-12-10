@@ -3,8 +3,10 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
+import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminHeader, AdminPage, RoleLabel, TableScroll } from "../../components/AdminParts";
+import { HoldAction } from "../../components/HoldAction";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import {
@@ -23,7 +25,7 @@ import {
 import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";
-import { Button, EmptyState, HoldButton, IconRoleImplementer, IconRoleReviewer } from "../../omakase";
+import { EmptyState, IconRoleImplementer, IconRoleReviewer } from "../../omakase";
 
 export function Component() {
   usePageTitle("API tokens");
@@ -281,9 +283,9 @@ function CreateTokenForm({
             <p className="om-hint">Enter a token name between 1 and 128 characters and pick a role.</p>
           ) : null}
           <div className="act-adm-actions">
-            <Button type="submit" variant="primary" disabled={create.pending}>
+            <ActionButton type="submit" variant="primary" off={create.pending}>
               {create.pending ? "Creating…" : "Create token"}
-            </Button>
+            </ActionButton>
           </div>
         </div>
       </form>
@@ -295,7 +297,7 @@ function IssuedTokens({ data }: { data: AdminTokens }) {
   return (
     <section className="om-card act-adm-flush" aria-labelledby="issued-title">
       <div className="om-card-h">
-        <h2 className="om-card-t" id="issued-title">
+        <h2 className="om-card-t" id="issued-title" tabIndex={-1}>
           Issued tokens
         </h2>
         <span className="om-hint act-adm-header-end">{data.tokens.length} total</span>
@@ -366,8 +368,12 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
     const result = await revoke.run(undefined);
     if (result) {
       toast.success(`Token ${token.name} revoked`);
-      // The button is gone: keep keyboard focus in the row, on its new status.
-      requestAnimationFrame(() => status.current?.focus());
+      // The button is gone: keep keyboard focus in the row, on its new status (or, if the row has
+      // gone too, on the table's heading).
+      requestAnimationFrame(() => {
+        if (status.current?.isConnected) status.current.focus();
+        else focusIfLost(document.getElementById("issued-title"));
+      });
     }
   };
   const error = save.error ?? revoke.error;
@@ -418,9 +424,9 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
                 onChange={(e) => priority.set(e.target.value)}
                 title="Queue priority"
               />
-              <Button type="submit" size="sm" disabled={save.pending} aria-label={`Save queue limits for ${token.name}`}>
+              <ActionButton type="submit" size="sm" off={save.pending} aria-label={`Save queue limits for ${token.name}`}>
                 {save.pending ? "Saving…" : "Save"}
-              </Button>
+              </ActionButton>
             </form>
           ) : (
             <span className="act-adm-muted">-</span>
@@ -430,12 +436,14 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
         <td className="act-adm-time">{token.created_at}</td>
         <td className="act-adm-right">
           {active ? (
-            // One button throughout, so focus stays on it while the server answers.
-            <HoldButton onConfirm={() => void doRevoke()}>
-              <span className="om-sr">{token.name}: </span>
-              {revoke.pending ? "Revoking…" : "Hold to revoke"}
-              <span className="om-sr"> (press and hold Space or Enter)</span>
-            </HoldButton>
+            // One button throughout, never disabled, so focus stays on it while the server answers.
+            <HoldAction
+              label="Hold to revoke"
+              busyLabel="Revoking…"
+              busy={revoke.pending}
+              ariaLabel={`${token.name}: Hold to revoke`}
+              onConfirm={() => void doRevoke()}
+            />
           ) : (
             <span className="act-adm-time">{token.revoked_at}</span>
           )}

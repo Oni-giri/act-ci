@@ -2,7 +2,8 @@
 // the GitHub tokens and webhook secret (write-only: shown only as saved or not, kept when left
 // blank, cleared from the form once saved), and recent pull request commits.
 
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
+import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminCard, AdminHeader, AdminPage, TableScroll } from "../../components/AdminParts";
 import { PageLoading } from "../../components/Loading";
@@ -24,7 +25,7 @@ import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";
-import { Button, EmptyState } from "../../omakase";
+import { EmptyState } from "../../omakase";
 
 export function Component() {
   usePageTitle("GitHub");
@@ -66,6 +67,7 @@ function Waiting({ commits }: { commits: PrCommit[] }) {
     <AdminCard
       title="Fork commits waiting for approval"
       label="Fork commits waiting for approval"
+      headingId="waiting-title"
       meta={<span className="om-hint act-adm-header-end">{commits.length} waiting</span>}
     >
       <p>
@@ -116,6 +118,9 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
   const toast = useToast();
   const go = useGo();
   const [name, setName] = useState("");
+  // Approved here, it opens the run; approved elsewhere (or replaced), its row goes on refresh.
+  const row = useRef<HTMLTableRowElement>(null);
+  useFocusAfterRemoval(row, "waiting-title");
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const result = await approve.run(name);
@@ -126,7 +131,7 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
   };
   return (
     <>
-      <tr>
+      <tr ref={row}>
         <td>{commit.repo_name}</td>
         <td className="om-mono">#{commit.pr_number}</td>
         <td className="act-adm-mono-sm">
@@ -150,9 +155,9 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
-            <Button type="submit" variant="primary" size="sm" disabled={approve.pending}>
+            <ActionButton type="submit" variant="primary" size="sm" off={approve.pending}>
               {approve.pending ? "Approving…" : "Approve and run"}
-            </Button>
+            </ActionButton>
           </form>
         </td>
       </tr>
@@ -249,14 +254,15 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
           />
         </td>
         <td className="act-adm-right">
-          <Button
+          <ActionButton
             size="sm"
-            disabled={!usable || save.pending}
+            disabled={!usable}
+            off={save.pending}
             onClick={() => void submit()}
             aria-label={`Save GitHub options for ${repo.name}`}
           >
             {save.pending ? "Saving…" : "Save"}
-          </Button>
+          </ActionButton>
         </td>
       </tr>
       {save.error ? (
@@ -392,9 +398,9 @@ function TokensForm({ settings }: { settings: GitHubSettings }) {
           </div>
           <ActionError error={save.error} />
           <div className="act-adm-actions">
-            <Button type="submit" disabled={save.pending}>
+            <ActionButton type="submit" off={save.pending}>
               {save.pending ? "Saving…" : "Save GitHub tokens"}
-            </Button>
+            </ActionButton>
           </div>
         </div>
       </form>
@@ -471,9 +477,9 @@ function WebhookForm({ settings }: { settings: GitHubSettings }) {
           </div>
           <ActionError error={save.error} />
           <div className="act-adm-actions">
-            <Button type="submit" disabled={save.pending}>
+            <ActionButton type="submit" off={save.pending}>
               {save.pending ? "Saving…" : "Save webhook"}
-            </Button>
+            </ActionButton>
           </div>
         </div>
       </form>

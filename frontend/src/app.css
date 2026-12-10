@@ -122,11 +122,12 @@ body {
   outline: none;
 }
 
-.act-main h1[tabindex="-1"]:focus {
+/* A page's heading, or a section's (focused after its row went), takes the focus from code. */
+.act-main :is(h1, h2)[tabindex="-1"]:focus {
   outline: none;
 }
 
-.act-main h1[tabindex="-1"]:focus-visible {
+.act-main :is(h1, h2)[tabindex="-1"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -367,4 +368,10 @@ body {
 .om-palette:has(.om-palette-in:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* ActionButton and HoldAction while their action runs: off, yet still focusable (never `disabled`). */
+.act-off[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
 }

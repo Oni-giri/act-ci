@@ -3,6 +3,7 @@
 
 import { type FormEvent, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
+import { ActionButton } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminCard, AdminHeader, AdminPage, TableScroll } from "../../components/AdminParts";
 import { PageLoading } from "../../components/Loading";
@@ -23,7 +24,7 @@ import {
 import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";
-import { Button, Panel, Select } from "../../omakase";
+import { Panel, Select } from "../../omakase";
 
 const PERIODS = [7, 30, 90, 365];
 
@@ -275,9 +276,9 @@ function Settings({ data, days }: { data: ImpactPage; days: number }) {
           <ActionError error={save.error} />
           {save.error ? <p className="om-hint">Nothing was changed.</p> : null}
           <div className="act-adm-actions">
-            <Button type="submit" variant="primary" disabled={save.pending}>
+            <ActionButton type="submit" variant="primary" off={save.pending}>
               {save.pending ? "Saving…" : "Save settings"}
-            </Button>
+            </ActionButton>
           </div>
         </div>
       </form>
