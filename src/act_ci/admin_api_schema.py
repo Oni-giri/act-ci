@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from act_ci import admin_api_repos
 from act_ci.admin_api import admin_api_router
 
 # Fixed, so a release doesn't change the schema file; the app sends its version in /session.
@@ -25,6 +26,7 @@ def admin_openapi() -> dict[str, Any]:
         title=SCHEMA_TITLE, version=SCHEMA_VERSION, openapi_url=None, docs_url=None, redoc_url=None
     )
     app.include_router(admin_api_router)
+    app.include_router(admin_api_repos.router)
     return app.openapi()
 
 

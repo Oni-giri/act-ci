@@ -257,6 +257,776 @@
           }
         }
       }
+    },
+    "/admin/api/repos": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Repos",
+        "description": "Repositories (no credential or secret values), the Git connection, runner slots, form\ndefaults and the dependency cache (sync: a worker thread).",
+        "operationId": "admin_repos",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRepos"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Create Repo",
+        "operationId": "admin_create_repo",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepoCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRepo"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/repos/{repo_id}": {
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Update Repo",
+        "description": "A missing field keeps the saved value; null clears it (see ``RepoUpdate``).",
+        "operationId": "admin_update_repo",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepoUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRepo"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Delete Repo",
+        "description": "Removes the repository with its runs, schedules and artifacts.",
+        "operationId": "admin_delete_repo",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoRemoved"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/repos/{repo_id}/run": {
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Run Repo Head",
+        "description": "Run HEAD: what the Repositories page's button starts (every workflow, default event).",
+        "operationId": "admin_run_repo_head",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStarted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/git-credential": {
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Set Git Connection",
+        "description": "Connect, replace (a new value), keep (blank, same type) or disconnect (``none``).",
+        "operationId": "admin_set_git_connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitConnectionUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitConnection"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/dependency-cache/clear": {
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Clear Dependency Cache",
+        "operationId": "admin_clear_dependency_cache",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheCleared"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/repos/{repo_id}/limits": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Repo Limits",
+        "description": "Repository and workflow limits, the server's budget, and RAM suggestions.",
+        "operationId": "admin_repo_limits",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRepoLimits"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Set Repo Limits",
+        "operationId": "admin_set_repo_limits",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LimitsUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRepoLimits"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/repos/{repo_id}/limits/accept": {
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Accept Ram Suggestion",
+        "description": "Save a suggested RAM limit for a workflow (or the repository), keeping its CPU limit.",
+        "operationId": "admin_accept_ram_suggestion",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionAccept"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRepoLimits"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/repos/{repo_id}/schedules": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Repo Schedules",
+        "operationId": "admin_repo_schedules",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRepoSchedules"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Create Schedule",
+        "operationId": "admin_create_schedule",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/repos/{repo_id}/schedules/{schedule_id}": {
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Update Schedule",
+        "operationId": "admin_update_schedule",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          },
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Schedule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Delete Schedule",
+        "description": "Returns the removed schedule.",
+        "operationId": "admin_delete_schedule",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          },
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Schedule Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -322,6 +1092,296 @@
         ],
         "title": "AdminFieldError",
         "description": "One field that failed validation. Never includes the submitted value."
+      },
+      "AdminRepo": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "color": {
+            "type": "string",
+            "enum": [
+              "sky",
+              "pink",
+              "amber"
+            ],
+            "title": "Color",
+            "description": "Its colour in the sidebar."
+          },
+          "git_url": {
+            "type": "string",
+            "title": "Git Url"
+          },
+          "credential_type": {
+            "type": "string",
+            "enum": [
+              "global",
+              "none",
+              "token",
+              "deploy_key"
+            ],
+            "title": "Credential Type"
+          },
+          "has_credential": {
+            "type": "boolean",
+            "title": "Has Credential",
+            "description": "A per-repo token or deploy key is saved. Its value is never sent."
+          },
+          "default_image": {
+            "type": "string",
+            "title": "Default Image"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "title": "Timeout Seconds"
+          },
+          "allow_dind": {
+            "type": "boolean",
+            "title": "Allow Dind",
+            "description": "Docker inside jobs: only true when the server allows it."
+          },
+          "reuse_max_age_hours": {
+            "type": "integer",
+            "title": "Reuse Max Age Hours"
+          },
+          "max_active_runs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Active Runs"
+          },
+          "queue_priority": {
+            "type": "integer",
+            "title": "Queue Priority"
+          },
+          "cancel_outdated_branches": {
+            "type": "boolean",
+            "title": "Cancel Outdated Branches"
+          },
+          "default_branch": {
+            "type": "string",
+            "title": "Default Branch"
+          },
+          "secret_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Secret Keys",
+            "description": "Names of the saved secrets. Never their values."
+          },
+          "default_branch_secret_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Default Branch Secret Keys",
+            "description": "The saved secrets only runs of the default branch's latest commit get."
+          },
+          "job_allowed_networks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Job Allowed Networks"
+          },
+          "runner_build": {
+            "type": "string",
+            "enum": [
+              "off",
+              "fail",
+              "fallback"
+            ],
+            "title": "Runner Build"
+          },
+          "default_ram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Ram Mb",
+            "description": "Set on the Limits page; kept by edits."
+          },
+          "default_cpus": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Cpus"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "color",
+          "git_url",
+          "credential_type",
+          "has_credential",
+          "default_image",
+          "timeout_seconds",
+          "allow_dind",
+          "reuse_max_age_hours",
+          "max_active_runs",
+          "queue_priority",
+          "cancel_outdated_branches",
+          "default_branch",
+          "secret_keys",
+          "default_branch_secret_keys",
+          "job_allowed_networks",
+          "runner_build",
+          "default_ram_mb",
+          "updated_at"
+        ],
+        "title": "AdminRepo"
+      },
+      "AdminRepoLimits": {
+        "properties": {
+          "repo_id": {
+            "type": "integer",
+            "title": "Repo Id"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ResourceLimitsView"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/RamSuggestion"
+            },
+            "type": "array",
+            "title": "Suggestions"
+          },
+          "suggestion_min_runs": {
+            "type": "integer",
+            "title": "Suggestion Min Runs"
+          },
+          "suggestion_headroom_pct": {
+            "type": "integer",
+            "title": "Suggestion Headroom Pct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "repo_id",
+          "limits",
+          "suggestions",
+          "suggestion_min_runs",
+          "suggestion_headroom_pct"
+        ],
+        "title": "AdminRepoLimits"
+      },
+      "AdminRepoSchedules": {
+        "properties": {
+          "repo_id": {
+            "type": "integer",
+            "title": "Repo Id"
+          },
+          "repo_name": {
+            "type": "string",
+            "title": "Repo Name"
+          },
+          "default_ref": {
+            "type": "string",
+            "title": "Default Ref"
+          },
+          "schedules": {
+            "items": {
+              "$ref": "#/components/schemas/ScheduleView"
+            },
+            "type": "array",
+            "title": "Schedules"
+          },
+          "min_interval_minutes": {
+            "type": "integer",
+            "title": "Min Interval Minutes"
+          },
+          "max_schedules": {
+            "type": "integer",
+            "title": "Max Schedules"
+          },
+          "draining": {
+            "type": "boolean",
+            "title": "Draining",
+            "description": "Drain mode holds scheduled runs until it's off."
+          }
+        },
+        "type": "object",
+        "required": [
+          "repo_id",
+          "repo_name",
+          "default_ref",
+          "schedules",
+          "min_interval_minutes",
+          "max_schedules",
+          "draining"
+        ],
+        "title": "AdminRepoSchedules"
+      },
+      "AdminRepos": {
+        "properties": {
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/AdminRepo"
+            },
+            "type": "array",
+            "title": "Repos"
+          },
+          "git_connection": {
+            "$ref": "#/components/schemas/GitConnection"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/RunnerSlot"
+            },
+            "type": "array",
+            "title": "Slots"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/RepoFormDefaults"
+          },
+          "dependency_cache": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DependencyCache"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the dependency cache is off."
+          }
+        },
+        "type": "object",
+        "required": [
+          "repos",
+          "git_connection",
+          "slots",
+          "defaults",
+          "dependency_cache"
+        ],
+        "title": "AdminRepos"
       },
       "AdminRun": {
         "properties": {
@@ -1026,6 +2086,19 @@
         ],
         "title": "AdminStepLogs"
       },
+      "CacheCleared": {
+        "properties": {
+          "cleared_bytes": {
+            "type": "integer",
+            "title": "Cleared Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cleared_bytes"
+        ],
+        "title": "CacheCleared"
+      },
       "ContainerPeakView": {
         "properties": {
           "name": {
@@ -1054,6 +2127,37 @@
           "name"
         ],
         "title": "ContainerPeakView"
+      },
+      "DependencyCache": {
+        "properties": {
+          "saved_bytes": {
+            "type": "integer",
+            "title": "Saved Bytes"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "title": "Max Bytes"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem",
+            "description": "Why jobs can't reach the cache, or null."
+          }
+        },
+        "type": "object",
+        "required": [
+          "saved_bytes",
+          "max_bytes",
+          "problem"
+        ],
+        "title": "DependencyCache"
       },
       "FailedStepView": {
         "properties": {
@@ -1186,6 +2290,656 @@
         ],
         "title": "FailedTestView"
       },
+      "GitConnection": {
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "none",
+              "token",
+              "deploy_key"
+            ],
+            "title": "Type"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "configured",
+          "type",
+          "updated_at"
+        ],
+        "title": "GitConnection"
+      },
+      "GitConnectionUpdate": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "none",
+              "token",
+              "deploy_key"
+            ],
+            "title": "Type"
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 65536,
+            "title": "Value",
+            "description": "Blank keeps the saved credential (same type only). Ignored for none.",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "GitConnectionUpdate"
+      },
+      "LimitsUpdate": {
+        "properties": {
+          "workflow": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow"
+          },
+          "ram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Mb"
+          },
+          "cpus": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpus"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LimitsUpdate",
+        "description": "Both values are replaced: null clears a limit. Without ``workflow``, the repository's\ndefaults; with it, that workflow's (clearing both removes it)."
+      },
+      "RamSuggestion": {
+        "properties": {
+          "workflow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow",
+            "description": "Null: runs that named no workflow (the repository default)."
+          },
+          "event": {
+            "type": "string",
+            "title": "Event"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "workflow",
+              "repo"
+            ],
+            "title": "Target"
+          },
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "runs_needed": {
+            "type": "integer",
+            "title": "Runs Needed"
+          },
+          "peak_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Mb"
+          },
+          "suggested_ram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Ram Mb"
+          },
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "over_budget": {
+            "type": "boolean",
+            "title": "Over Budget"
+          },
+          "current_ram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Ram Mb"
+          },
+          "current_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "workflow",
+                  "repo",
+                  "default"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Source"
+          },
+          "same_as_current": {
+            "type": "boolean",
+            "title": "Same As Current"
+          },
+          "oom_runs": {
+            "type": "integer",
+            "title": "Oom Runs"
+          },
+          "oom_max_limit_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oom Max Limit Mb"
+          },
+          "oom_warning": {
+            "type": "boolean",
+            "title": "Oom Warning"
+          }
+        },
+        "type": "object",
+        "required": [
+          "workflow",
+          "event",
+          "target",
+          "runs",
+          "runs_needed",
+          "peak_mb",
+          "suggested_ram_mb",
+          "ready",
+          "over_budget",
+          "current_ram_mb",
+          "current_source",
+          "same_as_current",
+          "oom_runs",
+          "oom_max_limit_mb",
+          "oom_warning"
+        ],
+        "title": "RamSuggestion"
+      },
+      "RepoCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Name"
+          },
+          "git_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Git Url"
+          },
+          "credential_type": {
+            "type": "string",
+            "enum": [
+              "global",
+              "none",
+              "token",
+              "deploy_key"
+            ],
+            "title": "Credential Type",
+            "default": "global"
+          },
+          "credential_value": {
+            "type": "string",
+            "maxLength": 65536,
+            "title": "Credential Value",
+            "description": "The per-repo token or private key, for token and deploy_key.",
+            "default": ""
+          },
+          "default_image": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Image",
+            "description": "Blank or null: the server's default."
+          },
+          "timeout_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout Seconds",
+            "description": "Null: the server's default."
+          },
+          "allow_dind": {
+            "type": "boolean",
+            "title": "Allow Dind",
+            "default": false
+          },
+          "secrets_text": {
+            "type": "string",
+            "maxLength": 262144,
+            "title": "Secrets Text",
+            "description": "KEY=VALUE lines (.env).",
+            "default": ""
+          },
+          "default_branch_secrets_text": {
+            "type": "string",
+            "maxLength": 262144,
+            "title": "Default Branch Secrets Text",
+            "default": ""
+          },
+          "reuse_max_age_hours": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reuse Max Age Hours"
+          },
+          "max_active_runs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Active Runs"
+          },
+          "queue_priority": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Priority"
+          },
+          "cancel_outdated_branches": {
+            "type": "boolean",
+            "title": "Cancel Outdated Branches",
+            "default": false
+          },
+          "default_branch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Branch"
+          },
+          "job_allowed_networks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Allowed Networks",
+            "description": "IP addresses or networks."
+          },
+          "runner_build": {
+            "type": "string",
+            "enum": [
+              "off",
+              "fail",
+              "fallback"
+            ],
+            "title": "Runner Build",
+            "default": "off"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "git_url"
+        ],
+        "title": "RepoCreate"
+      },
+      "RepoFormDefaults": {
+        "properties": {
+          "default_image": {
+            "type": "string",
+            "title": "Default Image"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "title": "Timeout Seconds"
+          },
+          "max_timeout_seconds": {
+            "type": "integer",
+            "title": "Max Timeout Seconds"
+          },
+          "max_reuse_hours": {
+            "type": "integer",
+            "title": "Max Reuse Hours"
+          },
+          "max_active_runs_limit": {
+            "type": "integer",
+            "title": "Max Active Runs Limit"
+          },
+          "priority_min": {
+            "type": "integer",
+            "title": "Priority Min"
+          },
+          "priority_max": {
+            "type": "integer",
+            "title": "Priority Max"
+          },
+          "allow_dind_jobs": {
+            "type": "boolean",
+            "title": "Allow Dind Jobs",
+            "description": "The server allows Docker inside jobs: show the switch."
+          },
+          "server_job_networks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Server Job Networks",
+            "description": "Private networks every repository's jobs may reach (ACT_CI_JOB_ALLOWED_NETWORKS)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "default_image",
+          "timeout_seconds",
+          "max_timeout_seconds",
+          "max_reuse_hours",
+          "max_active_runs_limit",
+          "priority_min",
+          "priority_max",
+          "allow_dind_jobs",
+          "server_job_networks"
+        ],
+        "title": "RepoFormDefaults"
+      },
+      "RepoRemoved": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "RepoRemoved"
+      },
+      "RepoUpdate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Name"
+          },
+          "git_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Git Url"
+          },
+          "credential_type": {
+            "type": "string",
+            "enum": [
+              "global",
+              "none",
+              "token",
+              "deploy_key"
+            ],
+            "title": "Credential Type"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "title": "Timeout Seconds"
+          },
+          "allow_dind": {
+            "type": "boolean",
+            "title": "Allow Dind"
+          },
+          "cancel_outdated_branches": {
+            "type": "boolean",
+            "title": "Cancel Outdated Branches"
+          },
+          "runner_build": {
+            "type": "string",
+            "enum": [
+              "off",
+              "fail",
+              "fallback"
+            ],
+            "title": "Runner Build"
+          },
+          "replace_secrets": {
+            "type": "boolean",
+            "title": "Replace Secrets",
+            "default": false
+          },
+          "credential_value": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 65536
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Value"
+          },
+          "secrets_text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 262144
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secrets Text"
+          },
+          "default_branch_secrets_text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 262144
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Branch Secrets Text"
+          },
+          "default_image": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Image"
+          },
+          "reuse_max_age_hours": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reuse Max Age Hours"
+          },
+          "max_active_runs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Active Runs"
+          },
+          "queue_priority": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Priority"
+          },
+          "default_branch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Branch"
+          },
+          "job_allowed_networks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Allowed Networks"
+          },
+          "default_branch_secret_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Branch Secret Keys",
+            "description": "Saved secrets that are default branch only (the ticked names). Null: none."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RepoUpdate",
+        "description": "Change a repository. **A missing field keeps the saved value**; ``null`` clears the fields\nthat can be cleared (``default_image``, ``reuse_max_age_hours``, ``max_active_runs``,\n``queue_priority``, ``default_branch``, ``job_allowed_networks``,\n``default_branch_secret_keys``). A blank or missing ``credential_value`` keeps the saved\ncredential. ``secrets_text`` merges into the saved secrets unless ``replace_secrets`` is true.\nResource limits are set on the Limits page and never change here."
+      },
       "RerunLinkView": {
         "properties": {
           "run_id": {
@@ -1215,6 +2969,66 @@
         ],
         "title": "RerunLinkView",
         "description": "A run that reruns a failed job of another run (ACT-37)."
+      },
+      "ResourceLimitsView": {
+        "properties": {
+          "repo": {
+            "type": "string",
+            "title": "Repo"
+          },
+          "default_ram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Ram Mb"
+          },
+          "default_cpus": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Cpus"
+          },
+          "workflows": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowLimitView"
+            },
+            "type": "array",
+            "title": "Workflows"
+          },
+          "server": {
+            "$ref": "#/components/schemas/ServerLimitsView"
+          },
+          "order": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Order",
+            "default": [
+              "request",
+              "workflow",
+              "repo",
+              "default"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "repo",
+          "workflows",
+          "server"
+        ],
+        "title": "ResourceLimitsView"
       },
       "RunArtifactFileView": {
         "properties": {
@@ -1555,6 +3369,277 @@
         "type": "object",
         "title": "RunResourceMetricsView"
       },
+      "RunStarted": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id"
+        ],
+        "title": "RunStarted"
+      },
+      "RunnerSlot": {
+        "properties": {
+          "slot_id": {
+            "type": "string",
+            "title": "Slot Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "busy",
+              "cleaning",
+              "unavailable",
+              "off"
+            ],
+            "title": "State"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slot_id",
+          "state",
+          "detail",
+          "run_id"
+        ],
+        "title": "RunnerSlot"
+      },
+      "ScheduleInput": {
+        "properties": {
+          "cron": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Cron"
+          },
+          "ref": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Ref"
+          },
+          "workflow": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow"
+          },
+          "event": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cron",
+          "ref"
+        ],
+        "title": "ScheduleInput"
+      },
+      "ScheduleView": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "repo": {
+            "type": "string",
+            "title": "Repo"
+          },
+          "cron": {
+            "type": "string",
+            "title": "Cron"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "workflow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow"
+          },
+          "event": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "next_run_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run At"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "last_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run Id"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Result"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "repo",
+          "cron",
+          "ref",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ScheduleView"
+      },
+      "ServerLimitsView": {
+        "properties": {
+          "enforced": {
+            "type": "boolean",
+            "title": "Enforced"
+          },
+          "ram_budget_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Budget Mb"
+          },
+          "cpu_budget": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Budget"
+          },
+          "default_run_ram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Run Ram Mb"
+          },
+          "default_run_cpus": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Run Cpus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enforced"
+        ],
+        "title": "ServerLimitsView"
+      },
       "ShellCounts": {
         "properties": {
           "runs": {
@@ -1629,6 +3714,72 @@
           "run_count"
         ],
         "title": "ShellRepo"
+      },
+      "SuggestionAccept": {
+        "properties": {
+          "workflow": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow"
+          },
+          "ram_mb": {
+            "type": "integer",
+            "title": "Ram Mb"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ram_mb"
+        ],
+        "title": "SuggestionAccept"
+      },
+      "WorkflowLimitView": {
+        "properties": {
+          "workflow": {
+            "type": "string",
+            "title": "Workflow"
+          },
+          "ram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Mb"
+          },
+          "cpus": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpus"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "workflow",
+          "updated_at"
+        ],
+        "title": "WorkflowLimitView"
       }
     }
   }
