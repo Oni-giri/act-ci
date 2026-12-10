@@ -1,21 +1,29 @@
 // Backup: the master key warning and where the key is, the download (a real form POST to
 // /backup/download, never fetch), with a busy state while a backup is made, and how to restore.
 
-import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { ActionError } from "../../components/ActionError";
 import { AdminCard, AdminHeader, AdminPage } from "../../components/AdminParts";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
-import { backupInProgress, formatBytes, useBackup, type BackupStatus } from "../../lib/admin";
+import { backupInProgress, formatBytes, freshFormToken, useBackup, type BackupStatus } from "../../lib/admin";
 import { useCsrfToken, useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import { InlineAlert } from "../../omakase";
 
 export function Component() {
   usePageTitle("Backup");
-  // A failed download comes back here with its message (the server's redirect).
+  // A failed download comes back here with its message (the server's redirect). Shown until
+  // dismissed, and taken out of the address so a refresh or the next download doesn't repeat it.
   const [search] = useSearchParams();
-  const message = search.get("flash");
+  const [message, setMessage] = useState(() => search.get("flash"));
+  const navigate = useNavigate();
+  const location = useLocation();
+  useEffect(() => {
+    if (search.has("flash")) void navigate(location.pathname, { replace: true, preventScrollReset: true });
+  }, [search, navigate, location.pathname]);
+  const [done, setDone] = useState(false);
   // When this tab sent the form, and whether the server has said it's busy since.
   const [sentAt, setSentAt] = useState<number | null>(null);
   const [sawBusy, setSawBusy] = useState(false);
@@ -38,6 +46,7 @@ export function Component() {
     if (watching && !inProgress) {
       setSentAt(null);
       setSawBusy(false);
+      setDone(true);
     }
   }, [watching, inProgress]);
 
@@ -47,7 +56,16 @@ export function Component() {
         title="Backup"
         lede="Download a copy of the database. It's safe to make one while runs are active."
       />
-      {message ? <InlineAlert title={message} /> : null}
+      {message ? (
+        <InlineAlert
+          title={message}
+          actions={
+            <button type="button" className="om-btn om-btn-sm" onClick={() => setMessage(null)}>
+              Dismiss
+            </button>
+          }
+        />
+      ) : null}
       {backup.data ? (
         <>
           <RefreshNote error={refreshError} />
@@ -55,7 +73,10 @@ export function Component() {
           <Download
             data={backup.data}
             inProgress={inProgress}
+            done={done}
             onSend={() => {
+              setMessage(null);
+              setDone(false);
               setNow(Date.now());
               setSentAt(Date.now());
               setSawBusy(false);
@@ -101,13 +122,38 @@ function MasterKey({ data }: { data: BackupStatus }) {
 function Download({
   data,
   inProgress,
+  done,
   onSend,
 }: {
   data: BackupStatus;
   inProgress: boolean;
+  done: boolean;
   onSend: () => void;
 }) {
   const csrf = useCsrfToken();
+  const token = useRef<HTMLInputElement>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  // Still a real form POST (the browser downloads the file itself, no fetch and no file in
+  // memory), sent with a token fresh from the server: the one from when the page loaded may have
+  // expired, and a form isn't retried.
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    setPreparing(true);
+    setError(null);
+    try {
+      const fresh = await freshFormToken();
+      if (token.current) token.current.value = fresh;
+      onSend();
+      form.submit();
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setPreparing(false);
+    }
+  };
+  const busy = inProgress || preparing;
   return (
     <section className="om-card" aria-labelledby="backup-download-title">
       <div className="om-card-h">
@@ -115,9 +161,8 @@ function Download({
           Download a backup
         </h2>
       </div>
-      {/* A real form POST: the browser downloads the file itself (no fetch, no file in memory). */}
-      <form method="post" action="/backup/download" onSubmit={onSend}>
-        <input type="hidden" name="csrf_token" value={csrf ?? ""} />
+      <form method="post" action="/backup/download" onSubmit={(e) => void submit(e)}>
+        <input type="hidden" name="csrf_token" defaultValue={csrf ?? ""} ref={token} />
         <div className="om-card-b act-adm-body">
           <p>
             A <span className="om-mono">.tar.gz</span> file with the database (repositories, settings, API tokens, runs
@@ -129,11 +174,12 @@ function Download({
             Only one backup is made at a time. From the command line:{" "}
             <span className="om-mono">docker compose exec -T web python -m act_ci backup --out - &gt; act-ci-backup.tar.gz</span>
           </p>
+          <ActionError error={error} />
           <p className="om-sr" role="status">
-            {inProgress ? "A backup is being made." : ""}
+            {inProgress ? "A backup is being made." : done ? "The backup is made: your browser saves the file." : ""}
           </p>
           <div className="act-adm-actions">
-            <button type="submit" className="om-btn om-btn-p" disabled={inProgress || !csrf} aria-disabled={inProgress || !csrf}>
+            <button type="submit" className="om-btn om-btn-p" disabled={busy}>
               {inProgress ? "A backup is being made…" : "Download backup"}
             </button>
           </div>

@@ -2,7 +2,7 @@
 // the GitHub tokens and webhook secret (write-only: shown only as saved or not, kept when left
 // blank, cleared from the form once saved), and recent pull request commits.
 
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { ActionError } from "../../components/ActionError";
 import { AdminCard, AdminHeader, AdminPage, TableScroll } from "../../components/AdminParts";
 import { PageLoading } from "../../components/Loading";
@@ -193,7 +193,7 @@ function Repositories({ data }: { data: GitHubPage }) {
             </thead>
             <tbody>
               {data.repos.map((repo) => (
-                <RepoRow key={`${repo.id}:${repo.pr_auto_run}:${repo.post_statuses}`} repo={repo} />
+                <RepoRow key={repo.id} repo={repo} />
               ))}
             </tbody>
           </table>
@@ -208,8 +208,13 @@ function Repositories({ data }: { data: GitHubPage }) {
 function RepoRow({ repo }: { repo: GitHubRepo }) {
   const save = useSaveGitHubRepo(repo.id);
   const toast = useToast();
+  // What's ticked; set again from the server's values when they change.
   const [autoRun, setAutoRun] = useState(repo.pr_auto_run);
   const [statuses, setStatuses] = useState(repo.post_statuses);
+  useEffect(() => {
+    setAutoRun(repo.pr_auto_run);
+    setStatuses(repo.post_statuses);
+  }, [repo.pr_auto_run, repo.post_statuses]);
   const usable = repo.github_repo !== null;
   const submit = async () => {
     const result = await save.run({ pr_auto_run: autoRun, post_statuses: statuses });
@@ -311,7 +316,9 @@ function TokensForm({ settings }: { settings: GitHubSettings }) {
                 id="gh-read-token"
                 type="password"
                 name="read_token"
-                autoComplete="off"
+                autoComplete="new-password"
+                data-1p-ignore=""
+                data-lpignore="true"
                 className="om-fld om-mono"
                 placeholder={settings.has_read_token ? "Leave blank to keep" : "github_pat_..."}
                 aria-describedby="gh-read-token-hint"
@@ -337,7 +344,9 @@ function TokensForm({ settings }: { settings: GitHubSettings }) {
                 id="gh-status-token"
                 type="password"
                 name="status_token"
-                autoComplete="off"
+                autoComplete="new-password"
+                data-1p-ignore=""
+                data-lpignore="true"
                 className="om-fld om-mono"
                 placeholder={settings.has_status_token ? "Leave blank to keep" : "github_pat_..."}
                 aria-describedby="gh-status-token-hint"
@@ -430,7 +439,9 @@ function WebhookForm({ settings }: { settings: GitHubSettings }) {
                 id="gh-webhook-secret"
                 type="password"
                 name="webhook_secret"
-                autoComplete="off"
+                autoComplete="new-password"
+                data-1p-ignore=""
+                data-lpignore="true"
                 className="om-fld om-mono"
                 placeholder={settings.has_webhook_secret ? "Leave blank to keep" : "At least 16 characters"}
                 aria-describedby="gh-webhook-secret-hint"

@@ -296,18 +296,6 @@
   overflow: hidden;
 }
 
-.act-adm-token-code {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.act-adm-token-code .act-adm-token-value {
-  flex: 1 1 240px;
-  min-width: 0;
-}
-
 .om-code .act-adm-token-value {
   white-space: normal;
   word-break: break-all;
@@ -352,4 +340,21 @@
 .act-adm .om-table tr:first-child > th.act-adm-row-head,
 .act-adm .om-table tr:first-child > th.act-adm-row-head + td {
   border-top: 0;
+}
+
+.act-adm-loadable {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+.act-adm-loadable[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .act-adm-loadable {
+    transition: opacity 0.15s;
+  }
 }

@@ -7,10 +7,21 @@
 // or mutation cache or browser storage. Responses never include a secret except the new token's
 // value, which only the page that created it holds.
 
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiPath, apiRequest, type ApiBody, type ApiOk, type ApiSchema } from "./api";
-import { apiQuery, getQuery, polling, shellQuery } from "./data";
+import { apiPath, apiRequest, loadSession, type ApiBody, type ApiOk, type ApiSchema } from "./api";
+import {
+  ACTIVITY_DEFAULT_LIMIT,
+  activityQuery,
+  backupQuery,
+  githubQuery,
+  impactQuery,
+  tokensQuery,
+  type ActivityParams,
+} from "./adminQueries";
+import { polling, shellQuery } from "./data";
+
+export * from "./adminQueries";
 
 export type AdminToken = ApiSchema<"AdminToken">;
 export type AdminTokens = ApiSchema<"AdminTokens">;
@@ -37,21 +48,23 @@ export interface Action<V, R> {
 
 /**
  * An action (POST, PUT) whose variables and result stay in this component: nothing goes to a
- * cache. Refreshes the sidebar's counts afterwards, whatever the outcome (rule 4), and calls
- * `onDone` with the server's answer before resolving, so nothing shows as done before the server
- * confirms it.
+ * cache. Calls `onDone` with the server's answer (to update cached data) before resolving, so
+ * nothing shows as done before the server confirms it; a failure there never turns a done action
+ * into a failed one. Afterwards, whatever the outcome (rule 4: a failed action may still have
+ * changed something), refreshes the sidebar's counts and the `refresh` queries, without waiting.
  */
 export function useAction<V, R>(
   send: (variables: V) => Promise<R>,
-  onDone?: (result: R, variables: V, client: QueryClient) => unknown,
+  onDone?: (result: R, variables: V, client: QueryClient) => void,
+  refresh: readonly QueryKey[] = [],
 ): Action<V, R> {
   const client = useQueryClient();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const busy = useRef(false);
   const mounted = useRef(true);
-  const latest = useRef({ send, onDone });
-  latest.current = { send, onDone };
+  const latest = useRef({ send, onDone, refresh });
+  latest.current = { send, onDone, refresh };
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -64,18 +77,25 @@ export function useAction<V, R>(
       busy.current = true;
       setPending(true);
       setError(null);
+      let result: R;
       try {
-        const result = await latest.current.send(variables);
-        await latest.current.onDone?.(result, variables, client);
-        return result;
+        result = await latest.current.send(variables);
       } catch (failure) {
         if (mounted.current) setError(failure);
         return undefined;
       } finally {
         busy.current = false;
         if (mounted.current) setPending(false);
-        void client.invalidateQueries({ queryKey: shellQuery.queryKey });
+        for (const queryKey of [shellQuery.queryKey, ...latest.current.refresh]) {
+          void client.invalidateQueries({ queryKey });
+        }
       }
+      try {
+        latest.current.onDone?.(result, variables, client);
+      } catch {
+        // Only the cached copy is behind: the refresh above fetches it again.
+      }
+      return result;
     },
     [client],
   );
@@ -84,8 +104,6 @@ export function useAction<V, R>(
 }
 
 // ---- API tokens ----
-
-export const tokensQuery = getQuery("/admin/api/tokens");
 
 export function useTokens() {
   return useQuery(tokensQuery);
@@ -108,12 +126,11 @@ function putToken(client: QueryClient, token: AdminToken): void {
 export function useCreateToken() {
   return useAction(
     (body: NewToken) => apiRequest<CreatedToken>("/tokens", { method: "POST", body }),
-    async ({ token }, _v, client) => {
+    ({ token }, _v, client) =>
       client.setQueryData(tokensQuery.queryKey, (old) =>
         old ? { ...old, tokens: [token, ...old.tokens.filter((t) => t.id !== token.id)] } : old,
-      );
-      await client.invalidateQueries({ queryKey: tokensQuery.queryKey });
-    },
+      ),
+    [tokensQuery.queryKey],
   );
 }
 
@@ -125,6 +142,7 @@ export function useRevokeToken(tokenId: number) {
         { method: "POST" },
       ),
     (token, _v, client) => putToken(client, token),
+    [tokensQuery.queryKey],
   );
 }
 
@@ -140,40 +158,17 @@ export function useSaveTokenQueue(tokenId: number) {
 }
 
 /**
- * A whole number from a number field, or null when blank (no limit). Anything else (a decimal,
- * "1e3") is sent as typed so the server's message explains it.
+ * A whole number from a number field ("12", or "1e3" as the browser allows), or null when blank
+ * (no limit). Anything else (a decimal) is sent as typed, and the server's message explains it.
  */
 export function wholeOrBlank(text: string): number | null | string {
   const value = text.trim();
   if (value === "") return null;
-  return /^[+-]?\d{1,9}$/.test(value) ? Number(value) : value;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && /^[+-]?[\d.eE+-]+$/.test(value) ? number : value;
 }
 
 // ---- Activity ----
-
-export const ACTIVITY_DEFAULT_LIMIT = 200;
-export const ACTIVITY_MAX_LIMIT = 1000;
-export type ActivityView = "table" | "feed";
-
-export interface ActivityParams {
-  limit: number;
-  offset: number;
-  view: ActivityView;
-}
-
-function intParam(raw: string | null, fallback: number, min: number, max: number): number {
-  if (raw === null || !/^\d{1,16}$/.test(raw.trim())) return fallback;
-  return Math.min(max, Math.max(min, Number(raw.trim())));
-}
-
-/** `limit`, `offset` and `view` from the address, clamped to what the server accepts. */
-export function activityParams(search: URLSearchParams): ActivityParams {
-  return {
-    limit: intParam(search.get("limit"), ACTIVITY_DEFAULT_LIMIT, 1, ACTIVITY_MAX_LIMIT),
-    offset: intParam(search.get("offset"), 0, 0, Number.MAX_SAFE_INTEGER),
-    view: search.get("view") === "feed" ? "feed" : "table",
-  };
-}
 
 /** The address of another page of the log; defaults are left out. */
 export function activityHref({ limit, offset, view }: ActivityParams): string {
@@ -185,24 +180,26 @@ export function activityHref({ limit, offset, view }: ActivityParams): string {
   return query ? `/activity?${query}` : "/activity";
 }
 
-export const ACTIVITY_POLL_MS = 30_000;
-
-export function activityQuery(limit: number, offset: number) {
-  return polling(
-    apiQuery<ApiOk<"/admin/api/activity">>(`/activity?limit=${limit}&offset=${offset}`),
-    ACTIVITY_POLL_MS,
-  );
-}
-
-/** One page of the audit log; the newest page refreshes every 30 s. */
+/**
+ * One page of the audit log; the newest page refreshes every 30 s. While another page loads, the
+ * last one stays (isPlaceholderData): describe it with its own limit and offset (data.limit,
+ * data.offset), never the address's.
+ */
 export function useActivity(limit: number, offset: number) {
   const query = activityQuery(limit, offset);
-  return useQuery({ ...query, refetchInterval: offset === 0 ? query.refetchInterval : false, placeholderData: (prev) => prev });
+  return useQuery({
+    ...query,
+    refetchInterval: offset === 0 ? query.refetchInterval : false,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** The offset of the last page that has entries, for an address past the end. */
+export function lastActivityOffset(total: number, limit: number): number {
+  return total > 0 ? Math.floor((total - 1) / limit) * limit : 0;
 }
 
 // ---- Backup ----
-
-export const backupQuery = getQuery("/admin/api/backup");
 
 /**
  * Backup status. While `watching` (this tab sent the form) it's checked every second; while
@@ -233,9 +230,15 @@ export function backupInProgress(
   return !sawBusy && now - sentAt < graceMs;
 }
 
-// ---- GitHub ----
+/**
+ * A CSRF token for the backup form, fresh from the server: the one shown when the page loaded
+ * may have expired, and the form is a real POST (no retry). Also keeps it for later actions.
+ */
+export async function freshFormToken(): Promise<string> {
+  return (await loadSession(undefined, { forAction: true })).csrf_token;
+}
 
-export const githubQuery = getQuery("/admin/api/github");
+// ---- GitHub ----
 
 export function useGitHub() {
   return useQuery(githubQuery);
@@ -290,26 +293,13 @@ export function useApproveCommit(commitId: number) {
         apiPath("/admin/api/github/commits/{commit_id}/approve", { commit_id: String(commitId) }),
         { method: "POST", body: { approved_by: approvedBy } },
       ),
-    (_run, _v, client) => client.invalidateQueries({ queryKey: githubQuery.queryKey }),
+    undefined,
+    // Approved or not (another tab approved it, a newer commit replaced it), the list changed.
+    [githubQuery.queryKey],
   );
 }
 
 // ---- Impact ----
-
-export const IMPACT_DEFAULT_DAYS = 30;
-
-/** `days` from the address; the server answers with the default for a period it doesn't offer. */
-export function impactDays(search: URLSearchParams): number {
-  return intParam(search.get("days"), IMPACT_DEFAULT_DAYS, 0, 100_000);
-}
-
-export function impactQuery(days: number) {
-  return getQueryWith("/impact", { days: String(days) });
-}
-
-function getQueryWith(path: "/impact", params: Record<string, string>) {
-  return apiQuery<ApiOk<"/admin/api/impact">>(`${path}?${new URLSearchParams(params)}`);
-}
 
 export function useImpact(days: number) {
   return useQuery({ ...impactQuery(days), placeholderData: (prev) => prev });
@@ -322,10 +312,15 @@ export function useSaveImpactSettings(days: number) {
         method: "PUT",
         body,
       }),
-    async (summary, _v, client) => {
-      // Other periods' estimates changed too.
-      await client.invalidateQueries({ queryKey: ["admin-api"], predicate: (q) => String(q.queryKey[1]).startsWith("/impact?") });
-      client.setQueryData(impactQuery(days).queryKey, summary);
+    (summary, _v, client) => {
+      // The answer is this period's summary with the new settings; other periods' estimates
+      // changed too, and refresh when shown again.
+      const current = impactQuery(days).queryKey;
+      client.setQueryData(current, summary);
+      void client.invalidateQueries({
+        predicate: (q) => q.queryKey[0] === "admin-api" && String(q.queryKey[1]).startsWith("/impact?") && q.queryKey[1] !== current[1],
+        refetchType: "none",
+      });
     },
   );
 }

@@ -139,6 +139,15 @@ the tab is visible again, doubles its wait after each error up to 30 s, and keep
 when a refresh fails (show `refreshError(result)` as a note). Preload a page's code and data on
 hover or focus with its route's `handle.prefetch` (`lib/prefetch.ts`; never logs).
 
+Actions that carry a secret (a new API token's value, GitHub tokens, the webhook secret) use
+`useAction` (`lib/admin.ts`) instead of TanStack's `useMutation`: a mutation keeps its variables
+and result in the mutation cache for minutes after the page goes, while `useAction` keeps them in
+the component only. It gives `run`, `pending` and `error` (for `<ActionError>`), updates cached
+data from the server's answer before resolving, and refreshes the sidebar (and any queries it's
+given) afterwards, whatever the outcome. The admin pages use it for all their actions. A page that
+shows a secret clears it on `pagehide` (`flushSync`), so Back can't bring it back from the
+back/forward cache after a full page load.
+
 ## Build output
 
 `npm run build` writes `dist/`:

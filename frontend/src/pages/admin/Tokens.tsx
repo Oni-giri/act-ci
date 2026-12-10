@@ -2,6 +2,7 @@
 // state only), edit per-token queue limits, and hold to revoke.
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { ActionError } from "../../components/ActionError";
 import { AdminHeader, AdminPage, RoleLabel, TableScroll } from "../../components/AdminParts";
 import { PageLoading } from "../../components/Loading";
@@ -29,6 +30,7 @@ export function Component() {
   const refreshError = useRefreshError(tokens);
   // The new token's value lives here only: gone when the page goes.
   const [created, setCreated] = useState<CreatedToken | null>(null);
+  useForgetOnPageHide(created !== null, () => setCreated(null));
   return (
     <AdminPage>
       <AdminHeader
@@ -51,9 +53,32 @@ export function Component() {
   );
 }
 
+/**
+ * Clears the token when the browser leaves the page by a full page load (a link to a server page,
+ * a reload): otherwise Back could show it again from the back/forward cache. flushSync updates
+ * the page before the browser keeps its snapshot; pageshow covers a browser that kept it anyway.
+ */
+function useForgetOnPageHide(active: boolean, forget: () => void) {
+  const latest = useRef(forget);
+  latest.current = forget;
+  useEffect(() => {
+    if (!active) return;
+    const onHide = () => flushSync(() => latest.current());
+    const onShow = (event: PageTransitionEvent) => {
+      if (event.persisted) latest.current();
+    };
+    window.addEventListener("pagehide", onHide);
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      window.removeEventListener("pageshow", onShow);
+    };
+  }, [active]);
+}
+
 function CreatedTokenCard({ created }: { created: CreatedToken }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  const [copied, setCopied] = useState<"" | "Copied" | "Couldn't copy: select the token and copy it">("");
+  const [copied, setCopied] = useState<"" | "Copied" | "failed">("");
   useEffect(() => {
     heading.current?.focus();
     setCopied("");
@@ -63,7 +88,7 @@ function CreatedTokenCard({ created }: { created: CreatedToken }) {
       await navigator.clipboard.writeText(created.value);
       setCopied("Copied");
     } catch {
-      setCopied("Couldn't copy: select the token and copy it");
+      setCopied("failed");
     }
   };
   return (
@@ -90,7 +115,7 @@ function CreatedTokenCard({ created }: { created: CreatedToken }) {
           </button>
         </div>
         <p className="om-hint" role="status">
-          {copied}
+          {copied === "failed" ? "Couldn't copy: select the token and copy it." : ""}
         </p>
       </div>
     </section>
@@ -120,12 +145,12 @@ function CreateTokenForm({
   const set = (part: Partial<Draft>) => setDraft((d) => ({ ...d, ...part }));
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const body = {
+    const body: NewToken = {
       name: draft.name,
       role: draft.role,
       max_active_runs: wholeOrBlank(draft.maxActive),
       queue_priority: wholeOrBlank(draft.priority) ?? 0,
-    } as NewToken;
+    };
     const result = await create.run(body);
     if (result) {
       setDraft(EMPTY_DRAFT);
@@ -251,6 +276,9 @@ function CreateTokenForm({
           </div>
 
           <ActionError error={create.error} />
+          {create.error ? (
+            <p className="om-hint">Enter a token name between 1 and 128 characters and pick a role.</p>
+          ) : null}
           <div className="act-adm-actions">
             <Button type="submit" variant="primary" disabled={create.pending}>
               {create.pending ? "Creating…" : "Create token"}
@@ -263,7 +291,6 @@ function CreateTokenForm({
 }
 
 function IssuedTokens({ data }: { data: AdminTokens }) {
-  const [rowError, setRowError] = useState<unknown>(null);
   return (
     <section className="om-card act-adm-flush" aria-labelledby="issued-title">
       <div className="om-card-h">
@@ -272,11 +299,6 @@ function IssuedTokens({ data }: { data: AdminTokens }) {
         </h2>
         <span className="om-hint act-adm-header-end">{data.tokens.length} total</span>
       </div>
-      {rowError ? (
-        <div className="act-adm-padded">
-          <ActionError error={rowError} />
-        </div>
-      ) : null}
       {data.tokens.length ? (
         <TableScroll label="Issued tokens table">
           <table className="om-table">
@@ -296,7 +318,7 @@ function IssuedTokens({ data }: { data: AdminTokens }) {
             </thead>
             <tbody>
               {data.tokens.map((token) => (
-                <TokenRow key={token.id} token={token} limits={data.limits} onError={setRowError} />
+                <TokenRow key={token.id} token={token} limits={data.limits} />
               ))}
             </tbody>
           </table>
@@ -312,112 +334,115 @@ function IssuedTokens({ data }: { data: AdminTokens }) {
   );
 }
 
-function TokenRow({
-  token,
-  limits,
-  onError,
-}: {
-  token: AdminToken;
-  limits: AdminTokens["limits"];
-  onError: (error: unknown) => void;
-}) {
+function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["limits"] }) {
   const id = useId();
   const toast = useToast();
   const save = useSaveTokenQueue(token.id);
   const revoke = useRevokeToken(token.id);
+  const status = useRef<HTMLSpanElement>(null);
   const active = !token.revoked_at;
-  const saveLimits = async (event: FormEvent<HTMLFormElement>) => {
+  // What's typed; set again from the server's values when they change (a confirmed save, a
+  // refresh). A failed save keeps it.
+  const [maxRuns, setMaxRuns] = useState(String(token.max_active_runs ?? ""));
+  const [priority, setPriority] = useState(String(token.queue_priority));
+  useEffect(() => {
+    setMaxRuns(String(token.max_active_runs ?? ""));
+    setPriority(String(token.queue_priority));
+  }, [token.max_active_runs, token.queue_priority]);
+  const saveLimits = async (event: FormEvent) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    onError(null);
-    const body = {
-      max_active_runs: wholeOrBlank(String(form.get("max_active_runs") ?? "")),
-      queue_priority: wholeOrBlank(String(form.get("queue_priority") ?? "")) ?? 0,
-    } as QueueLimits;
+    revoke.reset();
+    const body: QueueLimits = { max_active_runs: wholeOrBlank(maxRuns), queue_priority: wholeOrBlank(priority) ?? 0 };
     const result = await save.run(body);
     if (result) toast.success(`Queue settings saved for ${token.name}`);
   };
-  useEffect(() => {
-    if (save.error) onError(save.error);
-  }, [save.error, onError]);
-  useEffect(() => {
-    if (revoke.error) onError(revoke.error);
-  }, [revoke.error, onError]);
   const doRevoke = async () => {
-    onError(null);
+    save.reset();
     const result = await revoke.run(undefined);
-    if (result) toast.success(`Token ${token.name} revoked`);
+    if (result) {
+      toast.success(`Token ${token.name} revoked`);
+      // The button is gone: keep keyboard focus in the row, on its new status.
+      requestAnimationFrame(() => status.current?.focus());
+    }
   };
+  const error = save.error ?? revoke.error;
   return (
-    <tr>
-      <td className="om-mono act-adm-strong">{token.name}</td>
-      <td>
-        <RoleLabel role={token.role} />
-      </td>
-      <td className="act-adm-mono-sm act-adm-muted">{token.token_prefix}…</td>
-      <td>{active ? <span className="om-st om-st-ok">Active</span> : <span className="om-st om-st-open">Revoked</span>}</td>
-      <td>
-        {token.role === "operator" && active ? (
-          <form
-            className="act-adm-inline-form"
-            onSubmit={(e) => void saveLimits(e)}
-            // Show the saved values again once the server confirms new ones.
-            key={`${token.max_active_runs ?? ""}:${token.queue_priority}`}
-          >
-            <label className="om-sr" htmlFor={`${id}-max`}>
-              Max active runs for {token.name}
-            </label>
-            <input
-              id={`${id}-max`}
-              type="number"
-              name="max_active_runs"
-              min={1}
-              max={limits.max_active_runs_max}
-              step={1}
-              className="om-fld om-mono act-adm-num"
-              defaultValue={token.max_active_runs ?? ""}
-              placeholder="No limit"
-              title="Max active runs"
-            />
-            <label className="om-sr" htmlFor={`${id}-pri`}>
-              Queue priority for {token.name}
-            </label>
-            <input
-              id={`${id}-pri`}
-              type="number"
-              name="queue_priority"
-              min={limits.priority_min}
-              max={limits.priority_max}
-              step={1}
-              className="om-fld om-mono act-adm-num act-adm-num-sm"
-              defaultValue={token.queue_priority}
-              title="Queue priority"
-            />
-            <Button type="submit" size="sm" disabled={save.pending} aria-label={`Save queue limits for ${token.name}`}>
-              {save.pending ? "Saving…" : "Save"}
-            </Button>
-          </form>
-        ) : (
-          <span className="act-adm-muted">-</span>
-        )}
-      </td>
-      <td className="act-adm-time">{token.last_used_at ?? "Never"}</td>
-      <td className="act-adm-time">{token.created_at}</td>
-      <td className="act-adm-right">
-        {active ? (
-          revoke.pending ? (
-            <button type="button" className="om-btn om-btn-d om-btn-sm" disabled>
-              Revoking…
-            </button>
+    <>
+      <tr>
+        <td className="om-mono act-adm-strong">{token.name}</td>
+        <td>
+          <RoleLabel role={token.role} />
+        </td>
+        <td className="act-adm-mono-sm act-adm-muted">{token.token_prefix}…</td>
+        <td>
+          <span ref={status} tabIndex={-1} className={active ? "om-st om-st-ok" : "om-st om-st-open"}>
+            {active ? "Active" : "Revoked"}
+          </span>
+        </td>
+        <td>
+          {token.role === "operator" && active ? (
+            <form className="act-adm-inline-form" onSubmit={(e) => void saveLimits(e)}>
+              <label className="om-sr" htmlFor={`${id}-max`}>
+                Max active runs for {token.name}
+              </label>
+              <input
+                id={`${id}-max`}
+                type="number"
+                name="max_active_runs"
+                min={1}
+                max={limits.max_active_runs_max}
+                step={1}
+                className="om-fld om-mono act-adm-num"
+                value={maxRuns}
+                onChange={(e) => setMaxRuns(e.target.value)}
+                placeholder="No limit"
+                title="Max active runs"
+              />
+              <label className="om-sr" htmlFor={`${id}-pri`}>
+                Queue priority for {token.name}
+              </label>
+              <input
+                id={`${id}-pri`}
+                type="number"
+                name="queue_priority"
+                min={limits.priority_min}
+                max={limits.priority_max}
+                step={1}
+                className="om-fld om-mono act-adm-num act-adm-num-sm"
+                value={priority}
+                onChange={(e) => setPriority(e.target.value)}
+                title="Queue priority"
+              />
+              <Button type="submit" size="sm" disabled={save.pending} aria-label={`Save queue limits for ${token.name}`}>
+                {save.pending ? "Saving…" : "Save"}
+              </Button>
+            </form>
           ) : (
+            <span className="act-adm-muted">-</span>
+          )}
+        </td>
+        <td className="act-adm-time">{token.last_used_at ?? "Never"}</td>
+        <td className="act-adm-time">{token.created_at}</td>
+        <td className="act-adm-right">
+          {active ? (
+            // One button throughout, so focus stays on it while the server answers.
             <HoldButton onConfirm={() => void doRevoke()}>
-              <span className="om-sr">{token.name}: </span>Hold to revoke
+              <span className="om-sr">{token.name}: </span>
+              {revoke.pending ? "Revoking…" : "Hold to revoke"}
+              <span className="om-sr"> (press and hold Space or Enter)</span>
             </HoldButton>
-          )
-        ) : (
-          <span className="act-adm-time">{token.revoked_at}</span>
-        )}
-      </td>
-    </tr>
+          ) : (
+            <span className="act-adm-time">{token.revoked_at}</span>
+          )}
+        </td>
+      </tr>
+      {error ? (
+        <tr>
+          <td colSpan={8} className="act-adm-error-cell">
+            <ActionError error={error} />
+          </td>
+        </tr>
+      ) : null}
+    </>
   );
 }

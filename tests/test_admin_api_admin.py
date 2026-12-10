@@ -207,7 +207,16 @@ def test_queue_limits_and_revoke(api: TestClient) -> None:
     assert (cleared.json()["max_active_runs"], cleared.json()["queue_priority"]) == (None, 0)
     bad = _send(api, "PUT", f"/admin/api/tokens/{tid}/queue", {"max_active_runs": 1001})
     assert bad.status_code == 422
-    assert _error(_send(api, "PUT", "/admin/api/tokens/999/queue", {})) == (404, "not_found")
+    missing = _send(api, "PUT", "/admin/api/tokens/999/queue", {})
+    assert missing.json() == {"detail": "Token not found", "code": "not_found"}
+    for field, typed, message in (("max_active_runs", "1.5", "Max active runs must be a whole number"),
+                                  ("queue_priority", "high", "Priority must be a whole number"),
+                                  ("max_active_runs", "", None)):
+        resp = _send(api, "PUT", f"/admin/api/tokens/{tid}/queue", {field: typed})
+        if message is None:
+            assert resp.status_code == 200 and resp.json()["max_active_runs"] is None
+        else:
+            assert resp.json() == {"detail": message, "code": "invalid_request"}, resp.text
 
     revoked = _send(api, "POST", f"/admin/api/tokens/{tid}/revoke")
     assert revoked.status_code == 200 and revoked.json()["revoked_at"]

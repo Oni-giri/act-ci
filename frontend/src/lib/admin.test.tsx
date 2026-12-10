@@ -14,6 +14,7 @@ import {
   formatRate,
   formatWait,
   impactDays,
+  lastActivityOffset,
   wholeOrBlank,
 } from "./admin";
 import { resetCsrfState } from "./api";
@@ -67,6 +68,13 @@ describe("address parameters", () => {
     expect(activityHref({ limit: 200, offset: 200, view: "table" })).toBe("/activity?offset=200");
   });
 
+  it("the last page of the log", () => {
+    expect(lastActivityOffset(0, 200)).toBe(0);
+    expect(lastActivityOffset(200, 200)).toBe(0);
+    expect(lastActivityOffset(201, 200)).toBe(200);
+    expect(lastActivityOffset(450, 100)).toBe(400);
+  });
+
   it("impact days", () => {
     expect(impactDays(new URLSearchParams(""))).toBe(30);
     expect(impactDays(new URLSearchParams("days=7"))).toBe(7);
@@ -79,6 +87,9 @@ describe("address parameters", () => {
     expect(wholeOrBlank("12")).toBe(12);
     expect(wholeOrBlank("-3")).toBe(-3);
     expect(wholeOrBlank("1.5")).toBe("1.5");
+    expect(wholeOrBlank("1e3")).toBe(1000); // a browser's number field accepts it
+    expect(wholeOrBlank("abc")).toBe("abc");
+    expect(wholeOrBlank("99999999999999999999")).toBe("99999999999999999999");
   });
 });
 
@@ -332,3 +343,28 @@ describe("GitHub tokens and the webhook secret", () => {
     expect(kept(client)).not.toContain("bad token");
   });
 });
+
+describe("fork-commit approval", () => {
+  it("refreshes the list when approving fails, as the commit may be gone", async () => {
+    const commit = {
+      id: 3, repo_name: "app", pr_number: 9, head_sha: "a".repeat(40), head_ref: "evil", head_repo: "stranger/app",
+      is_fork: true, state: "awaiting_approval", approved_by: null, approved_at: null, run_id: null,
+      created_at: "2026-12-10T00:00:00Z",
+    };
+    let gets = 0;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/github") {
+        gets += 1;
+        return json({ settings: SETTINGS, repos: [], waiting: gets === 1 ? [commit] : [], recent: [] });
+      }
+      return json({ detail: "That commit was already approved or replaced", code: "invalid_request" }, 422);
+    });
+    const { el } = await mount("/github", GitHubPage);
+    type(el.querySelector('input[name="approved_by"]'), "Carol");
+    await submit(el.querySelector('input[name="approved_by"]')!.closest("form"));
+    expect(JSON.parse(sent.find((r) => r.method === "POST")!.body)).toEqual({ approved_by: "Carol" });
+    expect(gets).toBe(2);
+    expect(el.textContent).toContain("Nothing waiting.");
+  });
+});
+

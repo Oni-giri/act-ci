@@ -1,6 +1,7 @@
 // Activity log: totals, then the audit log as a table or a feed. `limit`, `offset` and the view
 // are in the address, so Back, refresh and shared links keep them.
 
+import { useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { AdminHeader, AdminPage, RoleLabel, TableScroll } from "../../components/AdminParts";
 import { PageLoading } from "../../components/Loading";
@@ -8,6 +9,7 @@ import { PageError, RefreshNote } from "../../components/PageError";
 import {
   activityHref,
   activityParams,
+  lastActivityOffset,
   useActivity,
   type ActivityEntry,
   type ActivityPage,
@@ -54,9 +56,17 @@ export function Component() {
       {data ? (
         <>
           <RefreshNote error={refreshError} />
-          <Totals data={data} />
-          {params.view === "table" ? <AuditTable entries={data.entries} /> : <Feed entries={data.entries} />}
-          <Pager data={data} params={params} />
+          <div className="act-adm-loadable" aria-busy={activity.isPlaceholderData}>
+            <Totals data={data} />
+            {data.entries.length === 0 && data.total > 0 ? (
+              <PastTheEnd data={data} params={params} />
+            ) : params.view === "table" ? (
+              <AuditTable entries={data.entries} />
+            ) : (
+              <Feed entries={data.entries} />
+            )}
+          </div>
+          <Pager data={data} params={params} loading={activity.isPlaceholderData} />
         </>
       ) : activity.isError ? (
         <PageError error={activity.error} onRetry={() => void activity.refetch()} retrying={activity.isFetching} />
@@ -205,16 +215,57 @@ function Feed({ entries }: { entries: ActivityEntry[] }) {
   );
 }
 
-function Pager({ data, params }: { data: ActivityPage; params: ActivityParams }) {
-  const first = data.entries.length ? params.offset + 1 : 0;
-  const last = params.offset + data.entries.length;
-  const newer = params.offset > 0 ? activityHref({ ...params, offset: Math.max(0, params.offset - params.limit) }) : null;
-  const older = last < data.total ? activityHref({ ...params, offset: last }) : null;
+/** An address past the last entry (an old link): say so, and link to the pages that exist. */
+function PastTheEnd({ data, params }: { data: ActivityPage; params: ActivityParams }) {
+  return (
+    <section className="om-card" aria-label="Audit table">
+      <div className="om-card-b">
+        <EmptyState
+          action={
+            <span className="act-adm-header-end">
+              <AppLink
+                className="om-btn om-btn-g om-btn-sm"
+                href={activityHref({ ...params, offset: lastActivityOffset(data.total, data.limit) })}
+              >
+                Oldest entries
+              </AppLink>
+              <AppLink className="om-btn om-btn-g om-btn-sm" href={activityHref({ ...params, offset: 0 })}>
+                Newest entries
+              </AppLink>
+            </span>
+          }
+        >
+          Nothing this far back: the log has {data.total} entries.
+        </EmptyState>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Newer and Older, from the page the server answered (data.offset and data.limit), never from the
+ * address alone: while the next page loads, the last one is still shown. Focus stays in the pager
+ * when the link that was used goes (first or last page), and the new range is announced.
+ */
+function Pager({ data, params, loading }: { data: ActivityPage; params: ActivityParams; loading: boolean }) {
+  const { offset, limit } = data;
+  const first = data.entries.length ? offset + 1 : 0;
+  const last = offset + data.entries.length;
+  const newer = offset > 0 ? activityHref({ ...params, limit, offset: Math.max(0, offset - limit) }) : null;
+  const older = last < data.total && data.entries.length ? activityHref({ ...params, limit, offset: last }) : null;
+  const status = useRef<HTMLSpanElement>(null);
+  const used = useRef(false);
+  useEffect(() => {
+    if (!used.current || loading) return;
+    used.current = false;
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || !focused.isConnected) status.current?.focus();
+  }, [newer, older, loading]);
   if (!newer && !older) return null;
   return (
-    <nav className="act-adm-pager" aria-label="Activity pages">
-      <span className="om-hint">
-        Showing {first}–{last} of {data.total}
+    <nav className="act-adm-pager" aria-label="Activity pages" onClick={() => (used.current = true)}>
+      <span className="om-hint" role="status" tabIndex={-1} ref={status}>
+        {loading ? "Loading…" : data.entries.length ? `Showing ${first}–${last} of ${data.total}` : ""}
       </span>
       <span className="act-adm-header-end">
         {newer ? (

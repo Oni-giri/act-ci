@@ -9,7 +9,7 @@ import { Outlet, type RouteObject } from "react-router";
 import { AppShell } from "./components/AppShell";
 import { Loading } from "./components/Loading";
 import { RouteError } from "./components/RouteError";
-import { activityParams, activityQuery, backupQuery, githubQuery, impactDays, impactQuery, tokensQuery } from "./lib/admin";
+import { activityParams, activityQuery, backupQuery, githubQuery, impactDays, impactQuery, tokensQuery } from "./lib/adminQueries";
 import type { AppRouteHandle } from "./lib/prefetch";
 import { routeTree, type RouteId, type RouteSpec } from "./routePaths";
 

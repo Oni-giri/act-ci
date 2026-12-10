@@ -140,6 +140,7 @@ def admin_token_queue_limits(
     token_id: int, body: AdminQueueLimits, request: Request
 ) -> AdminToken:
     svc = _service(request)
+    _get_token(svc.db, token_id)  # 404 without repeating the ID, as the service's message would
     svc.set_token_queue_limits_admin(
         token_id, max_active_runs=body.max_active_runs, queue_priority=body.queue_priority
     )

@@ -1870,14 +1870,26 @@
                 "type": "integer"
               },
               {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
                 "type": "null"
               }
             ],
             "title": "Max Active Runs",
-            "description": "null: no limit."
+            "description": "null or blank: no limit."
           },
           "queue_priority": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string",
+                "maxLength": 32
+              }
+            ],
             "title": "Queue Priority",
             "default": 0
           }
@@ -2677,14 +2689,26 @@
                 "type": "integer"
               },
               {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
                 "type": "null"
               }
             ],
             "title": "Max Active Runs",
-            "description": "null: no limit."
+            "description": "null or blank: no limit."
           },
           "queue_priority": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string",
+                "maxLength": 32
+              }
+            ],
             "title": "Queue Priority",
             "default": 0
           },

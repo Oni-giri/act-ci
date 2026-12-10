@@ -33,7 +33,8 @@ export function Component() {
   const impact = useImpact(days);
   const refreshError = useRefreshError(impact);
   const data = impact.data;
-  const shownDays = data?.days ?? days;
+  // While another period loads, the last one stays on screen; the choice shows the new one.
+  const shownDays = data && !impact.isPlaceholderData ? data.days : days;
   const choices = data?.window_choices ?? PERIODS;
   return (
     <AdminPage>
@@ -65,9 +66,11 @@ export function Component() {
           <p className="om-sr" role="status">
             {impact.isPlaceholderData ? "Loading…" : `Showing the last ${data.days} days.`}
           </p>
-          <Capacity data={data} />
-          <Cost data={data} />
-          <Settings data={data} days={shownDays} />
+          <div className="act-adm-loadable" aria-busy={impact.isPlaceholderData}>
+            <Capacity data={data} />
+            <Cost data={data} />
+          </div>
+          <Settings data={data} days={data.days} />
         </>
       ) : impact.isError ? (
         <PageError error={impact.error} onRetry={() => void impact.refetch()} retrying={impact.isFetching} />
@@ -269,6 +272,7 @@ function Settings({ data, days }: { data: ImpactPage; days: number }) {
             </span>
           </fieldset>
           <ActionError error={save.error} />
+          {save.error ? <p className="om-hint">Nothing was changed.</p> : null}
           <div className="act-adm-actions">
             <Button type="submit" variant="primary" disabled={save.pending}>
               {save.pending ? "Saving…" : "Save settings"}

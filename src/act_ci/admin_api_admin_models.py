@@ -8,7 +8,7 @@ as saved or not (``has_*``).
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
@@ -53,9 +53,15 @@ class AdminTokens(BaseModel):
     limits: AdminQueueLimitRange
 
 
+# A number field as typed, when it isn't a whole number: the server's message says what's wrong.
+_Typed = Annotated[str, Field(max_length=32)]
+
+
 class AdminQueueLimits(_Body):
-    max_active_runs: StrictInt | None = Field(default=None, description="null: no limit.")
-    queue_priority: StrictInt = 0
+    max_active_runs: StrictInt | _Typed | None = Field(
+        default=None, description="null or blank: no limit."
+    )
+    queue_priority: StrictInt | _Typed = 0
 
 
 class AdminTokenCreate(AdminQueueLimits):
