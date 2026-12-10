@@ -17,8 +17,9 @@ import {
   useImpact,
   useSaveImpactSettings,
   type ImpactPage,
+  useDraft,
+  useDraftSet,
 } from "../../lib/admin";
-import { useDraft, useDraftSet } from "../../lib/adminDraft";
 import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";

@@ -18,8 +18,8 @@ import {
   type CreatedToken,
   type NewToken,
   type QueueLimits,
+  useDraft,
 } from "../../lib/admin";
-import { useDraft } from "../../lib/adminDraft";
 import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";

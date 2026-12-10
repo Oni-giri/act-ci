@@ -17,8 +17,8 @@ import {
   type GitHubRepo,
   type GitHubSettings,
   type PrCommit,
+  useDraft,
 } from "../../lib/admin";
-import { useDraft } from "../../lib/adminDraft";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
