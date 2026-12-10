@@ -11,7 +11,7 @@ carries the web interface's build ID (``X-Act-CI-Build``). ``/api/v1`` errors do
 
 Validation errors (``422``) never repeat what was submitted: ``input`` and ``ctx`` are dropped,
 locations keep only declared field names and list indexes (a dict key is submitted text, so it
-becomes ``[hidden]``), and a validator's ``ValueError``/``AssertionError`` message is replaced by a
+becomes ``[hidden]``; a union's member names and tags are left out, as they'd tell the value's type), and a validator's ``ValueError``/``AssertionError`` message is replaced by a
 fixed one. **Request validators must never put a submitted value in an error message**; one whose
 message is known to hold none can raise ``SafeValueError`` (``admin_api_models``) to show it.
 
@@ -26,13 +26,25 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
-from typing import Any, get_args
+import types
+from collections import abc
+from typing import (
+    Annotated,
+    Any,
+    TypeAliasType,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+    is_typeddict,
+)
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+from starlette._utils import get_route_path
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -157,60 +169,180 @@ _LOCATION_SOURCES = frozenset({"body", "query", "path", "header", "cookie"})
 _VALIDATOR_MESSAGES = {"value_error": "Value error", "assertion_error": "Assertion failed"}
 
 
-def _model_names(annotation: Any, out: set[str], seen: set[int]) -> None:
-    """The field names (and aliases) of the models inside a type, however deeply nested."""
-    if id(annotation) in seen:
-        return
-    seen.add(id(annotation))
+_NONE = type(None)
+# An unknown type: every name below it is what was submitted.
+_UNKNOWN: Any = object()
+
+
+def _strip(annotation: Any) -> Any:
+    """The type inside ``Annotated[...]`` and ``type X = ...`` aliases."""
+    while True:
+        if get_origin(annotation) is Annotated:
+            annotation = get_args(annotation)[0]
+        elif isinstance(annotation, TypeAliasType):
+            annotation = annotation.__value__
+        else:
+            return annotation
+
+
+def _is_union(annotation: Any) -> bool:
+    return get_origin(annotation) in (Union, types.UnionType)
+
+
+def _field_types(annotation: Any) -> dict[str, Any] | None:
+    """A model's (or dataclass's, or TypedDict's) field names and aliases, with their types."""
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        fields: dict[str, Any] = {}
         for name, info in annotation.model_fields.items():
-            out.add(name)
-            for alias in (info.alias, info.validation_alias):
-                if isinstance(alias, str):
-                    out.add(alias)
-            _model_names(info.annotation, out, seen)
-        return
-    if dataclasses.is_dataclass(annotation) and isinstance(annotation, type):
-        for item in dataclasses.fields(annotation):
-            out.add(item.name)
-            _model_names(item.type, out, seen)
-        return
-    for arg in get_args(annotation):
-        _model_names(arg, out, seen)
+            for key in (name, info.alias, info.validation_alias):
+                if isinstance(key, str):
+                    fields[key] = info.annotation
+        return fields
+    if isinstance(annotation, type) and (
+        dataclasses.is_dataclass(annotation) or is_typeddict(annotation)
+    ):
+        try:
+            return dict(get_type_hints(annotation, include_extras=True))
+        except Exception:  # noqa: BLE001 - an unresolvable hint: its names stay hidden
+            return {}
+    return None
 
 
-def declared_names(route: Any) -> frozenset[str]:
-    """Every parameter and model field name a route declares (its dependencies' too)."""
+def _item_type(annotation: Any, index: int) -> Any:
+    origin = get_origin(annotation) or annotation
+    args = get_args(annotation)
+    if origin is tuple and args and args[-1] is not Ellipsis:
+        return args[index] if 0 <= index < len(args) else _UNKNOWN
+    if isinstance(origin, type) and issubclass(origin, (list, tuple, set, frozenset, abc.Sequence,
+                                                         abc.Set)):
+        return args[0] if args else _UNKNOWN
+    return _UNKNOWN
+
+
+def _mapping_types(annotation: Any) -> tuple[Any, Any] | None:
+    origin = get_origin(annotation) or annotation
+    if isinstance(origin, type) and issubclass(origin, abc.Mapping):
+        args = get_args(annotation)
+        return (args[0], args[1]) if len(args) == 2 else (_UNKNOWN, _UNKNOWN)
+    return None
+
+
+def _member_for(members: list[Any], rest: tuple[Any, ...]) -> Any:
+    """The union member a location continues into: the first that has the next name."""
+    if not rest:
+        return _UNKNOWN
+    for member in members:
+        fields = _field_types(_strip(member))
+        if fields is not None and rest[0] in fields:
+            return member
+        if isinstance(rest[0], int) and _item_type(_strip(member), rest[0]) is not _UNKNOWN:
+            return member
+    return _UNKNOWN
+
+
+def _walk(annotation: Any, parts: tuple[Any, ...], out: list[str]) -> None:
+    """Follows a location through the declared type: field names and list indexes stay, a dict
+    key or unknown name (submitted text) becomes ``[hidden]``, and a union's member name or tag
+    (Pydantic adds one for each member it tried) is left out: it would tell the value's type or
+    shape."""
+    while parts:
+        head, rest = parts[0], parts[1:]
+        current = _strip(annotation)
+        if _is_union(current):
+            members = [m for m in get_args(current) if _strip(m) is not _NONE]
+            if len(members) == 1:  # Optional[X]: Pydantic adds no label
+                annotation = members[0]
+                continue
+            if isinstance(head, str):
+                annotation, parts = _member_for(members, rest), rest
+                continue
+            annotation = _UNKNOWN
+            continue
+        if isinstance(head, int) and not isinstance(head, bool):
+            out.append(str(head))
+            annotation, parts = _item_type(current, head), rest
+            continue
+        fields = _field_types(current)
+        if fields is not None and isinstance(head, str) and head in fields:
+            out.append(head)
+            annotation, parts = fields[head], rest
+            continue
+        out.append(HIDDEN)
+        mapping = _mapping_types(current) if fields is None else None
+        if mapping is not None and rest[:1] == ("[key]",):
+            # A key that failed its own validation: Pydantic's fixed marker, then the key's type.
+            out.append("[key]")
+            annotation, parts = mapping[0], rest[1:]
+        else:
+            annotation, parts = (mapping[1] if mapping else _UNKNOWN), rest
+
+
+@dataclasses.dataclass(frozen=True)
+class RouteInputs:
+    """Where a route's input comes from, by location source (``body``, ``query``…): each
+    parameter's name and alias with its type. ``body`` is the body's own type when the route
+    takes one body parameter that isn't embedded."""
+
+    params: dict[str, dict[str, Any]]
+    body: Any = None
+
+
+_NO_INPUTS = RouteInputs(params={})
+_INPUTS_ATTR = "_act_ci_route_inputs"
+
+
+def route_inputs(route: Any) -> RouteInputs:
+    """A route's ``RouteInputs`` (cached per route)."""
     dependant = getattr(route, "dependant", None)
     if dependant is None:
-        return frozenset()
-    out: set[str] = set()
-    seen: set[int] = set()
+        return _NO_INPUTS
+    cached = getattr(route, _INPUTS_ATTR, None)
+    if isinstance(cached, RouteInputs):
+        return cached
+    params: dict[str, dict[str, Any]] = {
+        "path": {}, "query": {}, "header": {}, "cookie": {}, "body": {}}
+    body_fields: list[Any] = []
     pending = [dependant]
     while pending:
         dep = pending.pop()
-        for param in (*dep.path_params, *dep.query_params, *dep.header_params,
-                      *dep.cookie_params, *dep.body_params):
-            out.update((param.name, param.alias))
-            _model_names(param.field_info.annotation, out, seen)
+        for source, found in (("path", dep.path_params), ("query", dep.query_params),
+                              ("header", dep.header_params), ("cookie", dep.cookie_params),
+                              ("body", dep.body_params)):
+            for param in found:
+                for key in (param.name, param.alias):
+                    params[source][key] = param.field_info.annotation
+        body_fields.extend(dep.body_params)
         pending.extend(dep.dependencies)
-    return frozenset(out)
+    body = None
+    if body_fields and not getattr(route, "_embed_body_fields", True):
+        body = body_fields[0].field_info.annotation
+    inputs = RouteInputs(params=params, body=body)
+    setattr(route, _INPUTS_ATTR, inputs)
+    return inputs
 
 
-def safe_loc(loc: Any, declared: frozenset[str]) -> list[str]:
-    """A location with only list indexes and the names the route declares: anything else (a
-    dict key, an unknown field) is what was submitted."""
-    parts: list[str] = []
-    for i, part in enumerate(loc or ()):
-        if isinstance(part, int) and not isinstance(part, bool):
-            parts.append(str(part))
-        elif isinstance(part, str) and (
-            part in declared or (i == 0 and part in _LOCATION_SOURCES)
-        ):
-            parts.append(part)
-        else:
-            parts.append(HIDDEN)
-    return parts
+def safe_loc(loc: Any, inputs: RouteInputs = _NO_INPUTS) -> list[str]:
+    """A location with only the names the route declares and list indexes (``_walk``)."""
+    parts = tuple(loc or ())
+    if not parts:
+        return []
+    source = parts[0]
+    if not (isinstance(source, str) and source in _LOCATION_SOURCES):
+        out: list[str] = []
+        _walk(_UNKNOWN, parts, out)
+        return out
+    out = [source]
+    rest = parts[1:]
+    if source == "body" and inputs.body is not None:
+        _walk(inputs.body, rest, out)
+        return out
+    fields = inputs.params.get(source, {})
+    if rest and isinstance(rest[0], str) and rest[0] in fields:
+        out.append(rest[0])
+        _walk(fields[rest[0]], rest[1:], out)
+    else:
+        _walk(_UNKNOWN, rest, out)
+    return out
 
 
 def _is_safe_validator_error(err: dict[str, Any]) -> bool:
@@ -218,12 +350,10 @@ def _is_safe_validator_error(err: dict[str, Any]) -> bool:
     return isinstance(ctx, dict) and isinstance(ctx.get("error"), SafeValueError)
 
 
-def safe_field_error(
-    err: dict[str, Any], declared: frozenset[str] = frozenset()
-) -> dict[str, Any]:
+def safe_field_error(err: dict[str, Any], inputs: RouteInputs = _NO_INPUTS) -> dict[str, Any]:
     """One validation error without the submitted value: ``input`` and ``ctx`` are dropped, the
-    location keeps only declared names (``safe_loc``), and a message that could repeat any of the
-    value (a parser's details, a validator's text) loses it."""
+    location keeps only declared names and indexes (``safe_loc``), and a message that could
+    repeat any of the value (a parser's details, a validator's text) loses it."""
     kind = str(err.get("type", ""))
     msg = _FIXED_MESSAGES.get(kind) or str(err.get("msg", ""))
     if kind in _VALIDATOR_MESSAGES and not _is_safe_validator_error(err):
@@ -235,7 +365,7 @@ def safe_field_error(
     for text in sorted(set(submitted), key=len, reverse=True):
         if text in msg:
             msg = msg.replace(text, "[hidden]")
-    return {"loc": safe_loc(err.get("loc"), declared), "msg": msg, "type": kind}
+    return {"loc": safe_loc(err.get("loc"), inputs), "msg": msg, "type": kind}
 
 
 def _csrf_problem(request: Request) -> JSONResponse | None:
@@ -257,8 +387,8 @@ def validation_error_response(request: Request, exc: RequestValidationError) -> 
     if refused is not None:
         return refused
     errors = exc.errors()
-    declared = declared_names(request.scope.get("route"))
-    fields = [safe_field_error(err, declared) for err in errors[:MAX_FIELD_ERRORS]]
+    inputs = route_inputs(request.scope.get("route"))
+    fields = [safe_field_error(err, inputs) for err in errors[:MAX_FIELD_ERRORS]]
     return error_response(422, "Invalid request", "invalid_request", fields=fields)
 
 
@@ -300,14 +430,6 @@ def _build_id(scope: Scope) -> str | None:
 
 
 TOO_LARGE_MESSAGE = f"The request is too large: {MAX_BODY_BYTES // (1024 * 1024)} MiB at most"
-
-
-class BodyTooLarge(StarletteHTTPException):
-    """Raised while reading an ``/admin/api`` body that grows past ``MAX_BODY_BYTES``. FastAPI
-    passes ``HTTPException`` on as it is, so its handler answers ``413 too_large``."""
-
-    def __init__(self) -> None:
-        super().__init__(413, TOO_LARGE_MESSAGE)
 
 
 def _declared_length(scope: Scope) -> int | None:
@@ -361,7 +483,7 @@ class SecurityHeadersMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        admin_api = is_admin_api_path(scope.get("path", ""))
+        admin_api = is_admin_api_path(get_route_path(scope))
         started = False
         too_large = False
         replaced = False
@@ -404,7 +526,7 @@ class SecurityHeadersMiddleware:
             return
 
         refused = await _admin_api_refusal(scope)
-        if refused is None and scope["path"].endswith("/"):
+        if refused is None and get_route_path(scope).endswith("/"):
             # No URL here ends with "/": the router would redirect it, to the request's own Host.
             refused = error_response(404, "Not Found", "not_found")
         if refused is None and (_declared_length(scope) or 0) > MAX_BODY_BYTES:
@@ -414,19 +536,30 @@ class SecurityHeadersMiddleware:
             return
 
         received = 0
+        completed = False
 
         async def limited_receive() -> Message:
+            # Past the cap, the body ends as a client disconnect: whatever reads it stops quietly
+            # (a JSON body fails to parse, a stream ends), and the answer becomes 413 below.
             nonlocal received, too_large
+            if too_large:
+                return {"type": "http.disconnect"}
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > MAX_BODY_BYTES:
                     too_large = True
-                    raise BodyTooLarge()
+                    return {"type": "http.disconnect"}
             return message
 
+        async def send_tracked(message: Message) -> None:
+            nonlocal completed
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                completed = True
+            await send_with_headers(message)
+
         try:
-            await self.app(scope, limited_receive, send_with_headers)
+            await self.app(scope, limited_receive, send_tracked)
         except Exception:
             if not started:
                 if too_large:
@@ -437,6 +570,11 @@ class SecurityHeadersMiddleware:
                     scope, receive, send_own
                 )
             raise
+        if too_large and not started:
+            await _too_large()(scope, receive, send_own)
+        elif too_large and not completed and not replaced:
+            # The answer had started, so it can't become 413: end it properly.
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
 def _too_large() -> JSONResponse:

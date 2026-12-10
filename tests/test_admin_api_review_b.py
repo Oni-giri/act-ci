@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Discriminator, Field, Tag
 
-from act_ci.admin_api import HIDDEN, declared_names, new_admin_api_router
+from act_ci.admin_api import HIDDEN, new_admin_api_router, route_inputs, safe_loc
 from act_ci.admin_auth import CSRF_HEADER
 from act_ci.config import Settings
 from tests.test_admin_api_foundation import ORIGIN, _app, _token
@@ -29,6 +29,7 @@ async def _call(app: FastAPI, scope: dict[str, Any], chunks: Iterator[bytes]) ->
     sent: list[dict[str, Any]] = []
 
     async def receive() -> dict[str, Any]:
+        await anyio.sleep(0.001)  # a real client's body arrives over time
         piece = next(chunks, None)
         if piece is None:
             await anyio.sleep_forever()  # a client that waits for the answer
@@ -148,7 +149,9 @@ def test_root_path_assets_and_health_need_no_login(test_settings: Settings) -> N
         assert login.status_code == 200, login.headers.get("location")
 
 
-# ---- Union member names and tags stay in validation error locations ----
+# ---- Union member names and tags stay out of validation error locations ----
+# Pydantic adds one for each member it tried ("int", "_Cat", a tag): it tells the value's type or
+# shape, so it's left out, while field names and list indexes stay and dict keys stay hidden.
 
 
 class _Cat(BaseModel):
@@ -172,6 +175,12 @@ class _Pets(BaseModel):
     ] | None = None
     positive: Annotated[int, Field(gt=0)] | str = 1
     labels: dict[str, int] = {}
+    lists: list[_Cat | _Dog] = []
+    keyed: dict[Annotated[str, Field(min_length=5)], int] = {}
+
+
+LABELS = {"int", "bool", "list[int]", "cat", "dog", "_Cat", "_Dog", "feline", "canine",
+          "constrained-int", "str", "function-after", "tagged-union"}
 
 
 @pytest.fixture
@@ -180,7 +189,8 @@ def pets(test_settings: Settings) -> Iterator[TestClient]:
     router = new_admin_api_router()
 
     @router.post("/test/pets")
-    def post_pets(body: _Pets) -> dict[str, str]:
+    def post_pets(request: Request, body: _Pets, limit: int = 1) -> dict[str, str]:
+        app.state.pets_route = request.scope["route"]
         return {"ok": "yes"}
 
     app.include_router(router)
@@ -188,37 +198,61 @@ def pets(test_settings: Settings) -> Iterator[TestClient]:
         yield c
 
 
-def _locs(client: TestClient, body: dict[str, Any]) -> set[tuple[str, ...]]:
-    resp = client.post("/admin/api/test/pets", json=body,
+def _locs(client: TestClient, body: dict[str, Any], query: str = "") -> set[tuple[str, ...]]:
+    resp = client.post(f"/admin/api/test/pets{query}", json=body,
                        headers={"Origin": ORIGIN, CSRF_HEADER: _token(client)})
     assert resp.status_code == 422, resp.text
     return {tuple(f["loc"]) for f in resp.json()["fields"]}
 
 
 @pytest.mark.parametrize(("body", "expected"), [
-    ({"flag": "x"}, {("body", "flag", "int"), ("body", "flag", "bool")}),
-    ({"either": "x"}, {("body", "either", "int"), ("body", "either", "list[int]")}),
-    ({"pet": {"kind": "cat", "meows": "x"}}, {("body", "pet", "cat", "meows")}),
-    ({"plain": {"kind": "cow"}}, {("body", "plain", "_Cat", "kind"), ("body", "plain", "_Dog", "barks")}),
-    ({"tagged": {"meows": "x"}}, {("body", "tagged", "feline", "kind"), ("body", "tagged", "feline", "meows")}),
-    ({"positive": []}, {("body", "positive", "constrained-int"), ("body", "positive", "str")}),
+    ({"flag": "x"}, {("body", "flag")}),
+    ({"either": "x"}, {("body", "either")}),
+    ({"either": ["x"]}, {("body", "either"), ("body", "either", "0")}),
+    ({"pet": {"kind": "cat", "meows": "x"}}, {("body", "pet", "meows")}),
+    ({"pet": {"kind": "cow"}}, {("body", "pet")}),
+    ({"plain": {"kind": "cow"}},
+     {("body", "plain", "kind"), ("body", "plain", "meows"), ("body", "plain", "barks")}),
+    ({"tagged": {"meows": "x"}}, {("body", "tagged", "kind"), ("body", "tagged", "meows")}),
+    ({"positive": []}, {("body", "positive")}),
+    ({"lists": [{"kind": "cat", "meows": 1}, {"kind": "dog", "barks": "x"}]},
+     {("body", "lists", "1", "kind"), ("body", "lists", "1", "meows"),
+      ("body", "lists", "1", "barks")}),
 ])
-def test_union_members_and_tags_stay_in_locations(pets: TestClient, body: dict[str, Any],
-                                                  expected: set[tuple[str, ...]]) -> None:
+def test_union_members_and_tags_stay_out_of_locations(pets: TestClient, body: dict[str, Any],
+                                                     expected: set[tuple[str, ...]]) -> None:
     locs = _locs(pets, body)
-    assert expected <= locs, locs
-    assert not any(HIDDEN in loc for loc in locs), locs
+    assert locs == expected, locs
+    assert not any(part in LABELS for loc in locs for part in loc), locs
 
 
 def test_submitted_keys_stay_hidden_next_to_unions(pets: TestClient) -> None:
     secret = "hunter2-label-key"
     locs = _locs(pets, {"labels": {secret: "x"}, "flag": "x"})
-    assert ("body", "labels", HIDDEN) in locs
-    assert not any(secret in part for loc in locs for part in loc)
+    assert locs == {("body", "labels", HIDDEN), ("body", "flag")}
 
 
-def test_declared_names_include_union_labels_and_are_cached(pets: TestClient) -> None:
-    route = next(r for r in pets.app.routes if getattr(r, "path", "") == "/admin/api/test/pets")
-    names = declared_names(route)
-    assert {"int", "bool", "list[int]", "cat", "dog", "_Cat", "_Dog", "feline", "canine"} <= names
-    assert declared_names(route) is names
+def test_a_key_that_fails_its_own_check_stays_hidden(pets: TestClient) -> None:
+    locs = _locs(pets, {"keyed": {"abc": 1}})
+    assert locs == {("body", "keyed", HIDDEN, "[key]")}
+
+
+def test_query_parameters_keep_their_names(pets: TestClient) -> None:
+    assert _locs(pets, {}, "?limit=many") == {("query", "limit")}
+
+
+def test_route_inputs_are_cached(pets: TestClient) -> None:
+    ok = pets.post("/admin/api/test/pets", json={},
+                   headers={"Origin": ORIGIN, CSRF_HEADER: _token(pets)})
+    assert ok.status_code == 200, ok.text
+    route = pets.app.state.pets_route
+    inputs = route_inputs(route)
+    assert route_inputs(route) is inputs
+    assert inputs.body is _Pets
+    assert "limit" in inputs.params["query"]
+
+
+def test_locations_without_a_route_keep_only_sources_and_indexes() -> None:
+    assert safe_loc(("body", "name", 0, "x")) == ["body", HIDDEN, "0", HIDDEN]
+    assert safe_loc(("weird", 1)) == [HIDDEN, "1"]
+    assert safe_loc(()) == []

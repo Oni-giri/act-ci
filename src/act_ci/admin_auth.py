@@ -10,6 +10,7 @@ from __future__ import annotations
 from urllib.parse import quote, urlparse
 
 from fastapi import Request
+from starlette._utils import get_route_path
 from starlette.responses import Response
 
 from act_ci.admin_access import (
@@ -128,7 +129,7 @@ def require_admin_ui(request: Request) -> None:
     admin_session: AdminSessionSigner | None = getattr(
         request.app.state, "admin_session", None
     )
-    path = request.url.path
+    path = get_route_path(request.scope)
     if path == "/healthz" or path.startswith("/ui-assets/"):
         return
     if admin_session is None:
