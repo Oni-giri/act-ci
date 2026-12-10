@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { QueryClientProvider, useMutation, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -7,6 +7,7 @@ import { createMemoryRouter, Outlet, RouterProvider, type RouteObject } from "re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetCsrfState } from "../lib/api";
 import { resetAppBlock } from "../lib/auth";
+import { useAction } from "../lib/action";
 import { browser } from "../lib/browser";
 import { shellQuery } from "../lib/data";
 import { LinkProvider } from "../lib/links";
@@ -66,11 +67,11 @@ function Slow() {
 }
 
 function Saver() {
-  const save = useMutation({ mutationFn: async () => "ok" });
+  const save = useAction(async () => "ok");
   return (
     <section>
       <h1>Saver</h1>
-      <button type="button" onClick={() => save.mutate()}>
+      <button type="button" onClick={() => void save.run(undefined)}>
         Save
       </button>
     </section>
@@ -545,14 +546,5 @@ describe("messages: focus and timing", () => {
     await act(async () => t.success("Queued", { action: { label: "Open", href: "/two" } }));
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(polite.textContent).toContain("Queued");
-  });
-});
-
-describe("the query client", () => {
-  it("invalidates the shell after every action, failed ones too", async () => {
-    const client = createQueryClient();
-    client.setQueryData(shellQuery.queryKey, SHELL as never);
-    await client.getMutationCache().build(client, { mutationFn: async () => Promise.reject(new Error("no")) }).execute(undefined).catch(() => {});
-    expect(client.getQueryState(shellQuery.queryKey)?.isInvalidated).toBe(true);
   });
 });

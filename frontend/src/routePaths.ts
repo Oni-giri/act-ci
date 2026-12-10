@@ -26,7 +26,10 @@ export const routeTree = [
         // Every page sits in this layout, whose error page shows inside the shell (sidebar kept).
         id: "pages",
         children: [
+          // "/" is the Runs page, as on the server (ACT-47).
           { id: "home", index: true },
+          { id: "runs", path: "runs" },
+          { id: "run", path: "runs/:runId" },
           // Repositories (ACT-48); ?edit=<id> opens a repository's form.
           { id: "repos", path: "repos" },
           { id: "repo-limits", path: "repos/:repoId/limits" },

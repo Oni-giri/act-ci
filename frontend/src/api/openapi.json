@@ -258,6 +258,533 @@
         }
       }
     },
+    "/admin/api/runs": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Runs",
+        "description": "The Runs page: runs, tab counts, Needs you, step results and the queue (sync: a worker\nthread). Polled every 5 s while a run is active, else every 30 s. Reads no logs.",
+        "operationId": "admin_runs",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repo"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRunsList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Trigger Run",
+        "description": "Run a workflow (Run workflow, Re-run commit).",
+        "operationId": "admin_trigger_run",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminTriggerRun"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRunCreated"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/runs/{run_id}/cancel": {
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Cancel Run",
+        "description": "Stop a run. It may still be ``running`` until the runner stops it.",
+        "operationId": "admin_cancel_run",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRun"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/runs/{run_id}/run-again": {
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Run Again",
+        "description": "Run the same commit and settings again, never reusing a result (a reused run's Run\nagain).",
+        "operationId": "admin_run_again",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRun"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/runs/{run_id}/rerun-failed": {
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Rerun Failed",
+        "description": "Queue one partial run per failed job of a finished run, at the same commit (ACT-37).",
+        "operationId": "admin_rerun_failed",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRerunFailed"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/runs/{run_id}/actions": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Run Actions",
+        "description": "Whether Re-run commit and Rerun failed jobs apply. Fetched once, and again when the run\nfinishes; never polled (finding failed jobs reads the run's steps).",
+        "operationId": "admin_run_actions",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRunActions"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/queue": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Queue",
+        "operationId": "admin_queue",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueStatusView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/queue/drain": {
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Set Drain",
+        "description": "Turn drain mode on (no new runs start, active runs finish) or off.",
+        "operationId": "admin_set_drain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminDrainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueStatusView"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/log-retention": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Log Retention",
+        "description": "Stored log sizes, and what each age choice would clear. Reads sizes, never logs.",
+        "operationId": "admin_log_retention",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminLogRetention"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/log-retention/clear": {
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Clear Logs",
+        "description": "Clear the logs of runs that finished more than ``days`` ago, then compact the database\n(in a worker thread: it can take a while).",
+        "operationId": "admin_clear_logs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminClearLogsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminLogsCleared"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/api/repos": {
       "get": {
         "tags": [
@@ -1974,6 +2501,21 @@
         ],
         "title": "AdminBackup"
       },
+      "AdminClearLogsRequest": {
+        "properties": {
+          "days": {
+            "type": "integer",
+            "maximum": 3650.0,
+            "minimum": 1.0,
+            "title": "Days"
+          }
+        },
+        "type": "object",
+        "required": [
+          "days"
+        ],
+        "title": "AdminClearLogsRequest"
+      },
       "AdminCreatedToken": {
         "properties": {
           "token": {
@@ -1991,6 +2533,19 @@
           "value"
         ],
         "title": "AdminCreatedToken"
+      },
+      "AdminDrainRequest": {
+        "properties": {
+          "draining": {
+            "type": "boolean",
+            "title": "Draining"
+          }
+        },
+        "type": "object",
+        "required": [
+          "draining"
+        ],
+        "title": "AdminDrainRequest"
       },
       "AdminError": {
         "properties": {
@@ -2549,6 +3104,59 @@
         ],
         "title": "AdminImpactWaits"
       },
+      "AdminLogRetention": {
+        "properties": {
+          "total": {
+            "$ref": "#/components/schemas/LogSize"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/LogRetentionChoice"
+            },
+            "type": "array",
+            "title": "Choices"
+          },
+          "default_days": {
+            "type": "integer",
+            "title": "Default Days"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "choices",
+          "default_days"
+        ],
+        "title": "AdminLogRetention"
+      },
+      "AdminLogsCleared": {
+        "properties": {
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          },
+          "days": {
+            "type": "integer",
+            "title": "Days"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "runs",
+          "bytes",
+          "days",
+          "message"
+        ],
+        "title": "AdminLogsCleared"
+      },
       "AdminPrCommit": {
         "properties": {
           "id": {
@@ -3000,6 +3608,35 @@
         ],
         "title": "AdminRepos"
       },
+      "AdminRerunFailed": {
+        "properties": {
+          "rerun_of_run_id": {
+            "type": "string",
+            "title": "Rerun Of Run Id"
+          },
+          "jobs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Jobs"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/AdminRun"
+            },
+            "type": "array",
+            "title": "Runs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rerun_of_run_id",
+          "jobs",
+          "runs"
+        ],
+        "title": "AdminRerunFailed"
+      },
       "AdminRun": {
         "properties": {
           "id": {
@@ -3340,6 +3977,48 @@
         "title": "AdminRun",
         "description": "``/api/v1``'s run, with its statuses listed."
       },
+      "AdminRunActions": {
+        "properties": {
+          "can_rerun_commit": {
+            "type": "boolean",
+            "title": "Can Rerun Commit",
+            "description": "False for fork pull request runs: each needs an admin to approve its commit."
+          },
+          "rerun_jobs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rerun Jobs",
+            "description": "The failed jobs Rerun failed jobs would rerun: empty while active, for fork pull request runs, and when no job failed."
+          }
+        },
+        "type": "object",
+        "required": [
+          "can_rerun_commit",
+          "rerun_jobs"
+        ],
+        "title": "AdminRunActions",
+        "description": "What Run details may offer for a run. Fetched once, and again when the run finishes."
+      },
+      "AdminRunCreated": {
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/AdminRun"
+          },
+          "merged_into_existing": {
+            "type": "boolean",
+            "title": "Merged Into Existing",
+            "description": "True when an identical queued run was returned instead of a new one."
+          }
+        },
+        "type": "object",
+        "required": [
+          "run",
+          "merged_into_existing"
+        ],
+        "title": "AdminRunCreated"
+      },
       "AdminRunDetails": {
         "properties": {
           "run": {
@@ -3541,6 +4220,89 @@
           "log_chars"
         ],
         "title": "AdminRunStep"
+      },
+      "AdminRunsList": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/AdminRun"
+            },
+            "type": "array",
+            "title": "Runs",
+            "description": "The newest 100 runs that match the filters."
+          },
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Repos",
+            "description": "Every repository's name, for the filter and Run workflow."
+          },
+          "selected_repo": {
+            "type": "string",
+            "title": "Selected Repo",
+            "description": "The repo filter as applied, or an empty string."
+          },
+          "selected_status": {
+            "type": "string",
+            "enum": [
+              "",
+              "attention",
+              "queued",
+              "running",
+              "passed",
+              "failed",
+              "cancelled",
+              "timed_out"
+            ],
+            "title": "Selected Status",
+            "description": "The status filter as applied: an unknown one is dropped."
+          },
+          "tab_counts": {
+            "$ref": "#/components/schemas/RunTabCounts",
+            "description": "Among the newest 200 runs of the selected repo."
+          },
+          "tab_total": {
+            "type": "integer",
+            "title": "Tab Total"
+          },
+          "attention_count": {
+            "type": "integer",
+            "title": "Attention Count",
+            "description": "Runs that need you, among the same 200."
+          },
+          "attention_has_failed": {
+            "type": "boolean",
+            "title": "Attention Has Failed",
+            "description": "True when one of them failed or timed out: show the count, in red."
+          },
+          "step_summaries": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RunStepSummary"
+            },
+            "type": "object",
+            "title": "Step Summaries",
+            "description": "By run ID: step results."
+          },
+          "queue": {
+            "$ref": "#/components/schemas/QueueStatusView"
+          }
+        },
+        "type": "object",
+        "required": [
+          "runs",
+          "repos",
+          "selected_repo",
+          "selected_status",
+          "tab_counts",
+          "tab_total",
+          "attention_count",
+          "attention_has_failed",
+          "step_summaries",
+          "queue"
+        ],
+        "title": "AdminRunsList"
       },
       "AdminSession": {
         "properties": {
@@ -3857,6 +4619,107 @@
         ],
         "title": "AdminTokens"
       },
+      "AdminTriggerRun": {
+        "properties": {
+          "repo": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Repo"
+          },
+          "ref": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Ref",
+            "default": "HEAD"
+          },
+          "workflow": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow"
+          },
+          "event": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "private": {
+            "type": "boolean",
+            "title": "Private",
+            "default": false
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
+          "ram_mb": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1048576.0,
+                "minimum": 64.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Mb"
+          },
+          "cpus": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 256.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "repo"
+        ],
+        "title": "AdminTriggerRun",
+        "description": "Run a workflow, as the Run workflow dialog and Re-run commit do. Blank text means unset."
+      },
       "CacheCleared": {
         "properties": {
           "cleared_bytes": {
@@ -4163,6 +5026,87 @@
         "type": "object",
         "title": "LimitsUpdate",
         "description": "Both values are replaced: null clears a limit. Without ``workflow``, the repository's\ndefaults; with it, that workflow's (clearing both removes it)."
+      },
+      "LogRetentionChoice": {
+        "properties": {
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          },
+          "days": {
+            "type": "integer",
+            "title": "Days"
+          }
+        },
+        "type": "object",
+        "required": [
+          "runs",
+          "bytes",
+          "days"
+        ],
+        "title": "LogRetentionChoice"
+      },
+      "LogSize": {
+        "properties": {
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "runs",
+          "bytes"
+        ],
+        "title": "LogSize"
+      },
+      "QueueStatusView": {
+        "properties": {
+          "draining": {
+            "type": "boolean",
+            "title": "Draining"
+          },
+          "drain_started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drain Started At"
+          },
+          "active_runs": {
+            "type": "integer",
+            "title": "Active Runs"
+          },
+          "queued_runs": {
+            "type": "integer",
+            "title": "Queued Runs"
+          },
+          "safe_to_restart": {
+            "type": "boolean",
+            "title": "Safe To Restart",
+            "description": "True while draining once no run is active, so a restart fails no run."
+          }
+        },
+        "type": "object",
+        "required": [
+          "draining",
+          "active_runs",
+          "queued_runs",
+          "safe_to_restart"
+        ],
+        "title": "QueueStatusView"
       },
       "RamSuggestion": {
         "properties": {
@@ -5152,6 +6096,67 @@
           "run_id"
         ],
         "title": "RunStarted"
+      },
+      "RunStepSummary": {
+        "properties": {
+          "passed": {
+            "type": "integer",
+            "title": "Passed"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "passed",
+          "failed",
+          "total"
+        ],
+        "title": "RunStepSummary"
+      },
+      "RunTabCounts": {
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "title": "Queued"
+          },
+          "running": {
+            "type": "integer",
+            "title": "Running"
+          },
+          "passed": {
+            "type": "integer",
+            "title": "Passed"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "cancelled": {
+            "type": "integer",
+            "title": "Cancelled"
+          },
+          "timed_out": {
+            "type": "integer",
+            "title": "Timed Out"
+          }
+        },
+        "type": "object",
+        "required": [
+          "queued",
+          "running",
+          "passed",
+          "failed",
+          "cancelled",
+          "timed_out"
+        ],
+        "title": "RunTabCounts"
       },
       "RunnerSlot": {
         "properties": {

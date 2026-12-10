@@ -7,6 +7,7 @@ They're skipped in the default run, and when the build or Playwright is missing;
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -32,6 +33,11 @@ TEST_PAGES = {
     "/spa-smoke": "/spa-smoke",
     "/spa-smoke/{item}": "/spa-smoke/:item",
     "/spa-theme": "/spa-theme",
+    # The app's real pages (server pattern: app route), served by the app in these tests only
+    # until the switch (ACT-50).
+    "/": "/",
+    "/runs": "/runs",
+    "/runs/{run_id}": "/runs/:runId",
     # ACT-48: the app's Repositories, Limits and Schedules pages.
     "/repos": "/repos",
     "/repos/{repo_id}/limits": "/repos/:repoId/limits",
@@ -43,6 +49,11 @@ TEST_PAGES = {
     "/github": "/github",
     "/impact": "/impact",
 }
+
+# POST-only server actions whose URLs an app page's pattern would also match ("/runs/{run_id}"
+# matches "/runs/trigger"), so the server refuses the pattern while they exist. /admin/api
+# replaces them; ACT-50 removes them. The tests remove them first.
+REPLACED_POST_ROUTES = frozenset({"/runs/trigger", "/runs/clear-logs"})
 
 
 def copy_build_with_test_routes(build_dir: Path, target: Path) -> Path:
@@ -108,8 +119,9 @@ BROWSER_TEST_PASSWORD = "browser-test-password-0123456789"
 
 
 @contextmanager
-def start_live_app(*, password: bool = False) -> Iterator[LiveApp]:
-    """Act-CI on 127.0.0.1 in this process, serving the built app. No worker, no Docker."""
+def start_live_app(*, password: bool = False, **overrides: Any) -> Iterator[LiveApp]:
+    """Act-CI on 127.0.0.1 in this process, serving the built app. No worker, no Docker.
+    ``overrides`` replace Settings fields (for example ``artifacts_max_mb``)."""
     import uvicorn
 
     from act_ci.app import create_app
@@ -136,8 +148,13 @@ def start_live_app(*, password: bool = False) -> Iterator[LiveApp]:
             prune_until="168h",
             enable_worker=False,
         )
+        if overrides:
+            settings = dataclasses.replace(settings, **overrides)
         app = create_app(settings)
         app.state.spa.dist_dir = build_dir
+        app.router.routes[:] = [
+            r for r in app.router.routes if getattr(r, "path", None) not in REPLACED_POST_ROUTES
+        ]
         app.state.spa.add_pages(TEST_PAGES)
         server = uvicorn.Server(
             uvicorn.Config(

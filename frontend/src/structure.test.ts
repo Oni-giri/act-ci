@@ -45,8 +45,15 @@ describe("pages and components (rule 6)", () => {
     }
   });
 
+  it("send every action through useAction, never TanStack's useMutation (lib/action.ts says why)", () => {
+    for (const file of [...sourceFiles("pages"), ...sourceFiles("components"), ...sourceFiles("lib")]) {
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/\buseMutation\s*[(<]|\bnew MutationCache\b|import[^;]*\buseMutation\b|\.mutate\(/);
+    }
+  });
+
   it("every page, and every page shown in a page's place, sets its title (rule 5)", () => {
-    const pages = sourceFiles("pages");
+    // Page modules (they export the route's Component); a page's own parts live beside them.
+    const pages = sourceFiles("pages").filter((f) => /^export function Component\b/m.test(readFileSync(f, "utf8")));
     expect(pages.length).toBeGreaterThan(0);
     const inPlace = ["RouteError.tsx", "BlockedPage.tsx"].map((name) => join(SRC, "components", name));
     for (const file of [...pages, ...inPlace]) expect(readFileSync(file, "utf8"), file).toMatch(/\busePageTitle\(/);
@@ -87,6 +94,8 @@ describe("the build manifest's routes", () => {
       "/repos",
       "/repos/:repoId/limits",
       "/repos/:repoId/schedules",
+      "/runs",
+      "/runs/:runId",
       "/tokens",
     ]);
     expect(pagePaths(routes)).toEqual(pagePaths(routeTree));

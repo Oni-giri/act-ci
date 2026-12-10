@@ -62,13 +62,13 @@ def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
 
     # Hovering a link loads the page's code before the click (the prefetch helper).
     page.evaluate("window.__sameDocument = true")
-    home_chunk = re.compile(r"/ui-assets/app/assets/Home-[\w-]{8}\.js$")
+    home_chunk = re.compile(r"/ui-assets/app/assets/RunsPage-[\w-]{8}\.js$")
     assert not any(home_chunk.search(u) for u in requested)
     link = page.get_by_role("link", name="Go to the start page")
     with page.expect_request(lambda r: bool(home_chunk.search(r.url))):
         link.hover()
     link.click()
-    page.get_by_role("heading", name="Act-CI").wait_for()
+    page.get_by_role("heading", name="Workflow runs").wait_for()
     assert page.url == f"{live_app.url}/"
     assert page.evaluate("window.__sameDocument") is True, "navigation reloaded the page"
 

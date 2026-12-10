@@ -1,6 +1,6 @@
 // Buttons that keep the focus through their action (every page uses these, not `disabled`).
 
-import { useLayoutEffect, type RefObject } from "react";
+import { useLayoutEffect, type MouseEvent, type RefObject } from "react";
 import { Button, cx, type ButtonProps } from "../omakase";
 
 /**
@@ -8,18 +8,18 @@ import { Button, cx, type ButtonProps } from "../omakase";
  * `aria-disabled` and ignores presses, including a form's Enter. It's never `disabled`, since a
  * browser moves the focus off a button the moment it's disabled, to the page itself.
  */
-export function ActionButton({ off, onClick, className, ...rest }: ButtonProps & { off: boolean }) {
-  return (
-    <Button
-      {...rest}
-      className={cx("act-off", className)}
-      aria-disabled={off || undefined}
-      onClick={(event) => {
-        if (off) event.preventDefault();
-        else onClick?.(event);
-      }}
-    />
-  );
+export function ActionButton({ off, plain, onClick, className, ...rest }: ButtonProps & { off: boolean; plain?: boolean }) {
+  const props = {
+    ...rest,
+    className: cx(plain && "om-btn", "act-off", className),
+    "aria-disabled": off || undefined,
+    onClick: (event: MouseEvent<HTMLButtonElement>) => {
+      if (off) event.preventDefault();
+      else onClick?.(event);
+    },
+  };
+  // `plain`: the bare om-btn look (no variant), as some server pages' buttons have.
+  return plain ? <button type="button" {...props} /> : <Button {...props} />;
 }
 
 /** Focus `el` (a section heading) if the focus was lost: on the page itself, or on an element that's gone. */

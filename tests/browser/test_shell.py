@@ -287,9 +287,9 @@ def test_navigation_moves_focus_to_the_heading_and_sets_the_title(shell_app: Liv
     assert page.title() == "Page not found · Act-CI"
     page.evaluate("window.__sameDocument = true")
     page.get_by_role("link", name="Go to the start page").click()
-    page.get_by_role("heading", name="Act-CI", exact=True).wait_for()
+    page.get_by_role("heading", name="Workflow runs", exact=True).wait_for()
     page.wait_for_function("document.activeElement && document.activeElement.tagName === 'H1'")
-    assert page.title() == "Act-CI"
+    assert page.title() == "Workflow runs · Act-CI"
     assert page.evaluate("window.__sameDocument") is True
     page.go_back()
     page.get_by_role("heading", name="Page not found").wait_for()

@@ -718,12 +718,9 @@ def _admin_api_routes(app: FastAPI) -> list[APIRoute]:
 
 def test_every_admin_api_route_declares_its_response_model(app_instance: FastAPI) -> None:
     routes = _admin_api_routes(app_instance)
-    from act_ci import admin_api_repos
-    from act_ci.admin_api_admin import admin_pages_router
+    from act_ci.admin_api_routers import ADMIN_API_ROUTERS
 
-    assert {r.path for r in routes} == {
-        r.path for r in [*admin_api_router.routes, *admin_pages_router.routes, *admin_api_repos.router.routes]
-    }
+    assert {r.path for r in routes} == {r.path for router in ADMIN_API_ROUTERS for r in router.routes}
     for route in routes:
         # Every /admin/api route comes from new_admin_api_router(), with its checks (pages'
         # modules have routers of their own, ACT-47 to ACT-49).

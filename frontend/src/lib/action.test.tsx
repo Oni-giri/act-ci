@@ -256,6 +256,34 @@ describe("useAction", () => {
     errors.mockRestore();
   });
 
+  it("onStart runs only when the request is sent, and onSettled once it ends, even after the page has gone", async () => {
+    const answers = [deferred<Answer>(), deferred<Answer>()];
+    let call = 0;
+    const { action } = await mount(() => answers[call++]!.promise);
+    const log: string[] = [];
+    const handlers = (name: string) => ({
+      onStart: () => log.push(`${name} start`),
+      onSettled: (result: Answer | undefined, error: Error | null) => log.push(`${name} settled ${result?.name ?? "-"} ${error?.message ?? "-"}`),
+    });
+    let first!: Promise<Answer | undefined>;
+    await act(async () => {
+      first = action().run({ id: 1, token: "a" }, handlers("one"));
+      void action().run({ id: 2, token: "b" }, handlers("skipped")); // one is in progress: nothing at all
+    });
+    await act(async () => answers[0]!.resolve({ id: 1, name: "done" }));
+    await first;
+    expect(log).toEqual(["one start", "one settled done -"]);
+    let second!: Promise<Answer | undefined>;
+    await act(async () => {
+      second = action().run({ id: 3, token: "c" }, handlers("two"));
+    });
+    await act(async () => root!.unmount());
+    root = null;
+    await act(async () => answers[1]!.reject(new Error("late")));
+    await second;
+    expect(log).toEqual(["one start", "one settled done -", "two start", "two settled - late"]);
+  });
+
   it("turns a thrown non-Error into an Error for <ActionError> and toasts", async () => {
     const { action } = await mount(() => Promise.reject("plain text"));
     await act(async () => void (await action().run({ id: 1, token: "t" })));
