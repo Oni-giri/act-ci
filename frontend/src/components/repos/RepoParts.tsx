@@ -67,7 +67,7 @@ export function RepoNotFound() {
   return (
     <div className="om-empty">
       This repository doesn't exist, or was removed.{" "}
-      <AppLink href="/repos" className="om-link">
+      <AppLink href="/repos" className="om-link act-link-inline">
         Open the repositories
       </AppLink>
     </div>

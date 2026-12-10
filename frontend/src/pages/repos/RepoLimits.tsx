@@ -111,7 +111,7 @@ function LimitsContent({ data, repoId }: { data: RepoLimits; repoId: string }) {
           )}
         </div>
       </section>
-      <RepoDefaults key={`${data.limits.default_ram_mb}-${data.limits.default_cpus}`} data={data} repoId={repoId} />
+      <RepoDefaults data={data} repoId={repoId} />
       <WorkflowLimits data={data} repoId={repoId} />
       <Suggestions data={data} repoId={repoId} />
     </>
@@ -120,8 +120,19 @@ function LimitsContent({ data, repoId }: { data: RepoLimits; repoId: string }) {
 
 function RepoDefaults({ data, repoId }: { data: RepoLimits; repoId: string }) {
   const save = useSaveLimits(repoId);
-  const [ram, setRam] = useState(data.limits.default_ram_mb == null ? "" : String(data.limits.default_ram_mb));
-  const [cpus, setCpus] = useState(data.limits.default_cpus == null ? "" : formatCpus(data.limits.default_cpus));
+  // What's typed stays while the page refreshes; the fields follow the saved values (after a
+  // save, or Use suggestion) only while they're unchanged.
+  const saved = `${data.limits.default_ram_mb ?? ""}|${data.limits.default_cpus == null ? "" : formatCpus(data.limits.default_cpus)}`;
+  const [base, setBase] = useState(saved);
+  const [ram, setRam] = useState(saved.split("|")[0]!);
+  const [cpus, setCpus] = useState(saved.split("|")[1]!);
+  if (base !== saved) {
+    setBase(saved);
+    if (`${ram}|${cpus}` === base) {
+      setRam(saved.split("|")[0]!);
+      setCpus(saved.split("|")[1]!);
+    }
+  }
   const [problem, setProblem] = useState<string | null>(null);
   const id = useId();
   const submit = (event: FormEvent) => {

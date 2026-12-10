@@ -32,6 +32,10 @@ TEST_PAGES = {
     "/spa-smoke": "/spa-smoke",
     "/spa-smoke/{item}": "/spa-smoke/:item",
     "/spa-theme": "/spa-theme",
+    # ACT-48: the app's Repositories, Limits and Schedules pages.
+    "/repos": "/repos",
+    "/repos/{repo_id}/limits": "/repos/:repoId/limits",
+    "/repos/{repo_id}/schedules": "/repos/:repoId/schedules",
 }
 
 
