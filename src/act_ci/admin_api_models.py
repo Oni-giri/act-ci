@@ -7,11 +7,19 @@ matches; a test checks their real responses against it.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from act_ci.admin_views import ProjectColor
 from act_ci.failed_tests import RunFailuresResponse
 from act_ci.models import RunArtifactsView, RunPublicView
+
+
+# The app switches on these, so its types list them. ``db.VALID_RUN_STATUSES`` and the statuses
+# the runner gives steps (``service.job_status`` gives a job one of them); tests check both.
+RunStatus = Literal["queued", "running", "passed", "failed", "cancelled", "timed_out"]
+StepStatus = Literal["running", "passed", "failed", "cancelled", "skipped"]
 
 
 class AdminFieldError(BaseModel):
@@ -86,7 +94,7 @@ class AdminRunStep(BaseModel):
     step_id: str
     step_name: str
     stage: str
-    status: str
+    status: StepStatus
     exit_code: int | None
     started_at: str | None
     finished_at: str | None
@@ -97,12 +105,18 @@ class AdminRunStep(BaseModel):
 class AdminRunJob(BaseModel):
     job_id: str
     job_name: str
-    status: str
+    status: StepStatus
     steps: list[AdminRunStep]
 
 
+class AdminRun(RunPublicView):
+    """``/api/v1``'s run, with its statuses listed."""
+
+    status: RunStatus
+
+
 class AdminRunDetails(BaseModel):
-    run: RunPublicView
+    run: AdminRun
     jobs: list[AdminRunJob]
     replacement_workflow: str | None = Field(description="Masked.")
     masker_tag: str
@@ -128,5 +142,5 @@ class AdminStepLog(BaseModel):
 
 class AdminStepLogs(BaseModel):
     run_id: str
-    status: str
+    status: RunStatus
     steps: list[AdminStepLog]

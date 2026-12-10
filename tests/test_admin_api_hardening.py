@@ -4,15 +4,23 @@ is read, a body size cap, error sanitising, the CSRF cookie, the runs index and 
 from __future__ import annotations
 
 import sqlite3
-from typing import Any
+from typing import Any, get_args
 
 import pytest
+from fastapi import FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
+from starlette.responses import PlainTextResponse
+from starlette.routing import BaseRoute, Mount, Route
 
+from act_ci.admin_api import ADMIN_API_PREFIX, is_admin_api_path
+from act_ci.admin_api_models import StepStatus
+from act_ci.admin_api_schema import admin_openapi
 from act_ci.admin_views import SIDEBAR_RUN_LIMIT
 from act_ci.app import create_app
 from act_ci.config import Settings
-from act_ci.db import Database
+from act_ci.db import VALID_RUN_STATUSES, Database
 from act_ci.security import CsrfSigner
+from act_ci.service import job_status
 
 
 # ---- The CSRF cookie ----
@@ -77,3 +85,59 @@ def test_existing_databases_get_the_newest_runs_index(test_settings: Settings) -
     with sqlite3.connect(path) as conn:
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
     assert "idx_runs_created" in names
+
+
+# ---- Statuses in the generated types, and no route that skips the checks ----
+
+
+def _enum(schemas: dict[str, Any], model: str, field: str = "status") -> list[str]:
+    return sorted(schemas[model]["properties"][field]["enum"])
+
+
+def test_statuses_are_literal_unions_in_the_schema() -> None:
+    schemas = admin_openapi()["components"]["schemas"]
+    run_statuses = sorted(VALID_RUN_STATUSES)
+    assert _enum(schemas, "AdminRun") == run_statuses
+    assert _enum(schemas, "AdminStepLogs") == run_statuses
+    step_statuses = ["cancelled", "failed", "passed", "running", "skipped"]
+    assert _enum(schemas, "AdminRunStep") == step_statuses
+    assert _enum(schemas, "AdminRunJob") == step_statuses
+
+
+def test_job_statuses_are_step_statuses() -> None:
+    for steps in ([], ["running"], ["failed"], ["cancelled"], ["skipped"], ["passed"]):
+        assert job_status(steps) in get_args(StepStatus)
+
+
+def _not_fastapi_routes(app: FastAPI) -> list[str]:
+    """Routes that could answer under /admin/api without the router's checks: a plain Starlette
+    ``Route``, or a ``Mount`` whose path covers /admin/api or is inside it."""
+    found = []
+    for ctx in iter_route_contexts(app.routes):
+        route = ctx.original_route
+        if isinstance(route, APIRoute) or not isinstance(route, (Route, Mount)):
+            continue
+        path = ctx.path or ""
+        under = is_admin_api_path(path)
+        covers = isinstance(route, Mount) and (path == "" or is_admin_api_path(path)
+                                               or ADMIN_API_PREFIX.startswith(path + "/"))
+        if under or covers:
+            found.append(f"{type(route).__name__} {path or '/'}")
+    return found
+
+
+def test_no_admin_api_url_is_served_by_anything_but_fastapi_routes(test_settings: Settings) -> None:
+    assert _not_fastapi_routes(create_app(test_settings)) == []
+
+    def extra(route: BaseRoute) -> list[str]:
+        app = create_app(test_settings)
+        app.router.routes.append(route)
+        return _not_fastapi_routes(app)
+
+    page = PlainTextResponse("x")
+    assert extra(Route("/admin/api/plain", lambda request: page)) == ["Route /admin/api/plain"]
+    assert extra(Mount("/admin/api/files", app=page)) == ["Mount /admin/api/files"]
+    assert extra(Mount("/admin", app=page)) == ["Mount /admin"]
+    assert extra(Mount("", app=page)) == ["Mount /"]
+    assert extra(Mount("/static", app=page)) == []
+    assert extra(Route("/admin/apiary", lambda request: page)) == []

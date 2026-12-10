@@ -11,7 +11,7 @@
           "admin-api"
         ],
         "summary": "Admin Session",
-        "description": "A CSRF token for changes, and what the app needs to know about the server.\n\nKeeps a valid CSRF cookie (sets one only when it's missing or malformed), so tabs that ask\nat the same time all get tokens that work.",
+        "description": "A CSRF token for changes, and what the app needs to know about the server.\n\nKeeps a valid CSRF cookie's value (makes a new one only when it's missing or malformed), so\ntabs that ask at the same time all get tokens that work, and sets it again either way so its\nexpiry moves on: a tab that stays open keeps a working cookie.",
         "operationId": "admin_session",
         "responses": {
           "200": {
@@ -323,10 +323,350 @@
         "title": "AdminFieldError",
         "description": "One field that failed validation. Never includes the submitted value."
       },
+      "AdminRun": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "repo": {
+            "type": "string",
+            "title": "Repo"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha"
+          },
+          "workflow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow"
+          },
+          "event": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event"
+          },
+          "private": {
+            "type": "boolean",
+            "title": "Private"
+          },
+          "has_overlay": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Overlay"
+          },
+          "has_replacement_workflow": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Replacement Workflow"
+          },
+          "overlay_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlay Files"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "passed",
+              "failed",
+              "cancelled",
+              "timed_out"
+            ],
+            "title": "Status"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "wait_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wait Reason"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "queue_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Seconds"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Seconds"
+          },
+          "triggered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggered By"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
+          "replaced_by_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaced By Run Id"
+          },
+          "resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunResourceMetricsView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial",
+            "description": "True when only some jobs ran (a job was chosen), so a pass is not a full pass.",
+            "default": false
+          },
+          "reused": {
+            "type": "boolean",
+            "title": "Reused",
+            "description": "True when nothing ran: the result was copied from an identical recent pass.",
+            "default": false
+          },
+          "reused_from_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reused From Run Id"
+          },
+          "merged_into_existing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Into Existing",
+            "description": "Set on a trigger response when an identical queued run was returned instead of a new one."
+          },
+          "rerun_of_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerun Of Run Id",
+            "description": "Set when this partial run reruns a failed job of that run."
+          },
+          "partial_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partial Reason",
+            "description": "Why the run is partial, e.g. 'partial — reruns failed jobs of run run_…'."
+          },
+          "reruns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RerunLinkView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reruns",
+            "description": "Single-run reads only: the runs that rerun this run's failed jobs."
+          },
+          "schedule_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Id",
+            "description": "The schedule that started this run (ACT-39), or null."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "repo",
+          "ref",
+          "commit_sha",
+          "workflow",
+          "event",
+          "private",
+          "status",
+          "exit_code",
+          "created_at",
+          "started_at",
+          "finished_at",
+          "duration_seconds"
+        ],
+        "title": "AdminRun",
+        "description": "``/api/v1``'s run, with its statuses listed."
+      },
       "AdminRunDetails": {
         "properties": {
           "run": {
-            "$ref": "#/components/schemas/RunPublicView"
+            "$ref": "#/components/schemas/AdminRun"
           },
           "jobs": {
             "items": {
@@ -373,6 +713,13 @@
           },
           "status": {
             "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "failed",
+              "cancelled",
+              "skipped"
+            ],
             "title": "Status"
           },
           "steps": {
@@ -444,6 +791,13 @@
           },
           "status": {
             "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "failed",
+              "cancelled",
+              "skipped"
+            ],
             "title": "Status"
           },
           "exit_code": {
@@ -646,6 +1000,14 @@
           },
           "status": {
             "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "passed",
+              "failed",
+              "cancelled",
+              "timed_out"
+            ],
             "title": "Status"
           },
           "steps": {
@@ -1029,337 +1391,6 @@
           "failed_steps"
         ],
         "title": "RunFailuresResponse"
-      },
-      "RunPublicView": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "title": "Id"
-          },
-          "repo": {
-            "type": "string",
-            "title": "Repo"
-          },
-          "ref": {
-            "type": "string",
-            "title": "Ref"
-          },
-          "commit_sha": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Commit Sha"
-          },
-          "workflow": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Workflow"
-          },
-          "event": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Event"
-          },
-          "private": {
-            "type": "boolean",
-            "title": "Private"
-          },
-          "has_overlay": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Has Overlay"
-          },
-          "has_replacement_workflow": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Has Replacement Workflow"
-          },
-          "overlay_files": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Overlay Files"
-          },
-          "status": {
-            "type": "string",
-            "title": "Status"
-          },
-          "exit_code": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exit Code"
-          },
-          "error_message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error Message"
-          },
-          "wait_reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Wait Reason"
-          },
-          "created_at": {
-            "type": "string",
-            "title": "Created At"
-          },
-          "started_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Started At"
-          },
-          "finished_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Finished At"
-          },
-          "queue_seconds": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Queue Seconds"
-          },
-          "duration_seconds": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Duration Seconds"
-          },
-          "triggered_by": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Triggered By"
-          },
-          "group": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Group"
-          },
-          "replaced_by_run_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Replaced By Run Id"
-          },
-          "resources": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RunResourceMetricsView"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "job": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Job"
-          },
-          "partial": {
-            "type": "boolean",
-            "title": "Partial",
-            "description": "True when only some jobs ran (a job was chosen), so a pass is not a full pass.",
-            "default": false
-          },
-          "reused": {
-            "type": "boolean",
-            "title": "Reused",
-            "description": "True when nothing ran: the result was copied from an identical recent pass.",
-            "default": false
-          },
-          "reused_from_run_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reused From Run Id"
-          },
-          "merged_into_existing": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Merged Into Existing",
-            "description": "Set on a trigger response when an identical queued run was returned instead of a new one."
-          },
-          "rerun_of_run_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Rerun Of Run Id",
-            "description": "Set when this partial run reruns a failed job of that run."
-          },
-          "partial_reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Partial Reason",
-            "description": "Why the run is partial, e.g. 'partial — reruns failed jobs of run run_…'."
-          },
-          "reruns": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/RerunLinkView"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reruns",
-            "description": "Single-run reads only: the runs that rerun this run's failed jobs."
-          },
-          "schedule_id": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Schedule Id",
-            "description": "The schedule that started this run (ACT-39), or null."
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "repo",
-          "ref",
-          "commit_sha",
-          "workflow",
-          "event",
-          "private",
-          "status",
-          "exit_code",
-          "created_at",
-          "started_at",
-          "finished_at",
-          "duration_seconds"
-        ],
-        "title": "RunPublicView"
       },
       "RunResourceMetricsView": {
         "properties": {
