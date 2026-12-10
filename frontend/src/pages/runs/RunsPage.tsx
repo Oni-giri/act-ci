@@ -170,8 +170,12 @@ function DrainCard({ queue }: { queue: RunsList["queue"] }) {
 
 function RunsCard({ data, repo, status, loading }: { data: RunsList; repo: string; status: string; loading: boolean }) {
   const go = useGo();
-  const selectedRepo = data.selected_repo;
-  const selectedStatus = data.selected_status;
+  // While another filter's list loads, the page shows the last list (dimmed), but the filters,
+  // tabs and labels already follow the URL, cleaned as the server cleans them.
+  const selectedRepo = loading ? repo : data.selected_repo;
+  const selectedStatus: TabKey = loading
+    ? ((STATUS_OPTIONS.some((o) => o.value === status) ? status : "") as TabKey)
+    : data.selected_status;
   const tab = (key: TabKey) => runsHref(selectedRepo, key);
   const items: TabItem<TabKey>[] = [
     { key: "", label: "All", count: data.tab_total, href: tab("") },
@@ -184,7 +188,6 @@ function RunsCard({ data, repo, status, loading }: { data: RunsList; repo: strin
     },
     ...STATUS_TABS.map((t) => ({ key: t.key, label: t.label, status: t.glyph, count: data.tab_counts[t.key], href: tab(t.key) })),
   ];
-  // While another filter's list loads, the page shows the last one (dimmed): the URL decides.
   const pendingRepo = repo;
   const pendingStatus = status;
 
