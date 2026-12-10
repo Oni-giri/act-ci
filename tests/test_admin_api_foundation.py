@@ -718,7 +718,9 @@ def _admin_api_routes(app: FastAPI) -> list[APIRoute]:
 
 def test_every_admin_api_route_declares_its_response_model(app_instance: FastAPI) -> None:
     routes = _admin_api_routes(app_instance)
-    assert {r.path for r in routes} == {r.path for r in admin_api_router.routes}
+    from act_ci.admin_api_routers import ADMIN_API_ROUTERS
+
+    assert {r.path for r in routes} == {r.path for router in ADMIN_API_ROUTERS for r in router.routes}
     for route in routes:
         # A JSON route declares its model; a non-JSON route would declare its response class.
         assert route.response_model is not None or route.response_class.media_type not in (

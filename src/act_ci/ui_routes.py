@@ -38,6 +38,7 @@ from act_ci.models import (
     TriggerRunRequest,
     ValidationApiError,
 )
+from act_ci.runs_views import runs_list
 from act_ci.security import (
     ADMIN_SESSION_COOKIE_NAME,
     AdminSessionSigner,
@@ -326,58 +327,27 @@ def ui_runs_list(  # sync on purpose: FastAPI runs it in a worker thread, off th
 ) -> HTMLResponse:
     _require_admin_ui(request)
     svc: CiService = request.app.state.service
+    # The same data as /admin/api/runs (runs_views), so both UIs show the same runs and counts.
+    data = runs_list(svc, ADMIN_PRINCIPAL, repo, status)
     repos = svc.list_repos(ADMIN_PRINCIPAL)
-    clean_repo = repo.strip() if repo and repo.strip() else None
-    raw_status = status.strip() if status and status.strip() else None
-    is_attention = raw_status == "attention"
-    clean_status = raw_status if raw_status in VALID_RUN_STATUSES else None
-
-    repo_scoped_runs = svc.list_runs(
-        ADMIN_PRINCIPAL, repo=clean_repo, status=None, limit=200
-    )
-    tab_counts: dict[str, int] = {s: 0 for s in VALID_RUN_STATUSES}
-    for r in repo_scoped_runs:
-        if r.status in tab_counts:
-            tab_counts[r.status] += 1
-
-    attention_runs = _filter_attention_runs(repo_scoped_runs)
-    attention_count = len(attention_runs)
-    attention_has_failed = any(
-        r.status in ("failed", "timed_out") for r in attention_runs
-    )
-
-    if is_attention:
-        runs = attention_runs[:100]
-        selected_status = "attention"
-    else:
-        runs = svc.list_runs(
-            ADMIN_PRINCIPAL, repo=clean_repo, status=clean_status, limit=100
-        )
-        selected_status = clean_status or ""
-
-    step_counts = svc.db.count_run_steps_by_status([r.id for r in runs])
     step_summaries: dict[str, dict[str, int]] = {
-        run_id: {
-            "passed": counts.get("passed", 0),
-            "failed": counts.get("failed", 0),
-            "total": sum(counts.values()),
-        }
-        for run_id, counts in step_counts.items()
+        run_id: {"passed": s.passed, "failed": s.failed, "total": s.total}
+        for run_id, s in data.step_summaries.items()
     }
 
     return _render_template(
         request,
         "runs.html",
         "runs",
-        runs=runs,
+        runs=data.runs,
         repos=repos,
-        selected_repo=clean_repo or "",
-        selected_status=selected_status,
+        selected_repo=data.selected_repo,
+        selected_status=data.selected_status,
         statuses=VALID_RUN_STATUSES,
-        tab_counts=tab_counts,
-        tab_total=len(repo_scoped_runs),
-        attention_count=attention_count,
-        attention_has_failed=attention_has_failed,
+        tab_counts=data.tab_counts,
+        tab_total=data.tab_total,
+        attention_count=data.attention_count,
+        attention_has_failed=data.attention_has_failed,
         step_summaries=step_summaries,
         log_retention=svc.log_retention_summary_admin(),
         queue_status=svc.current_queue_status(),
