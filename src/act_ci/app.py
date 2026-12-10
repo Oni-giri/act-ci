@@ -196,9 +196,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> JSONResponse:
         # Ensure malformed JSON/body on /api/* still records an audit entry!
         path = request.url.path
-        if admin_api.is_admin_api_path(get_route_path(request.scope)):
+        route_path = get_route_path(request.scope)
+        if admin_api.is_admin_api_path(route_path):
             return admin_api.validation_error_response(request, exc)
-        if path.startswith("/api/"):
+        if route_path.startswith("/api/"):
             auth = request.headers.get("authorization")
             try:
                 p = service.authenticate_bearer(

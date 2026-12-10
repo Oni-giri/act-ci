@@ -93,9 +93,13 @@ export function noteSignedOut(ticket?: number): void {
   if (!state.signedOut) set({ ...state, signedOut: true });
 }
 
-/** Shows the full-page message. The first reason wins: a later one never replaces it. */
+/**
+ * Shows the full-page message. The first reason wins, except that "access refused" replaces
+ * "sign in again": signing in can't help then, and the server's message says what will.
+ */
 export function blockApp(next: AppBlock, ticket?: number): void {
-  if (state.block || !failureIsCurrent(ticket)) return;
+  const replaces = state.block?.code === LOGIN_REQUIRED && next.code === ACCESS_REFUSED;
+  if ((state.block && !replaces) || !failureIsCurrent(ticket)) return;
   if (ticket !== undefined) lastOut = Math.max(lastOut, ticket);
   set({ signedOut: state.signedOut || next.code === LOGIN_REQUIRED, block: next });
 }

@@ -396,6 +396,8 @@ describe("messages", () => {
     expect(dismiss.getAttribute("aria-label")).toBe("Dismiss: Couldn't save");
     await act(async () => dismiss.click());
     expect(assertive.textContent).toBe("");
+    // Usable over an open dialog too (Omakase keeps such elements active).
+    expect(view.querySelector(".act-toasts")?.hasAttribute("data-om-keep-active")).toBe(true);
   });
 });
 

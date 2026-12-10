@@ -561,6 +561,30 @@ describe("signed out: the page and what was typed stay", () => {
     expect(currentCsrfToken()).toBe("token-1");
   });
 
+  it("a page's first load answering 401 after a newer request worked doesn't block the app", async () => {
+    let release!: () => void;
+    const fetch = vi.fn(async (url: string) => {
+      if (url.includes("/runs/")) {
+        // Sent while the login had ended; answers after the user signed in again.
+        await new Promise<void>((resolve) => (release = resolve));
+        return json({ detail: "Admin login required", code: "login_required" }, 401);
+      }
+      if (url.endsWith("/session")) return json(SESSION);
+      return json(SHELL);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const client = testClient();
+    const observer = new QueryObserver(client, getQuery("/admin/api/runs/{run_id}", { run_id: "run_1" }));
+    const unsubscribe = observer.subscribe(() => {});
+    await settle();
+    await act(async () => probeSession({ force: true })); // a newer request worked
+    release();
+    await settle();
+    expect(appBlock()).toBeNull();
+    expect(authState().signedOut).toBe(false);
+    unsubscribe();
+  });
+
   it("an old /session answering after a newer one never replaces its answer", async () => {
     const answers: ((r: Response) => void)[] = [];
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => answers.push(resolve))));

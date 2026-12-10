@@ -72,14 +72,27 @@ function Main({ children }: { children: ReactNode }) {
     }
     const el = main.current;
     if (!el) return;
+    // True once focus is really on the heading: a dialog closing in the same render (the phone
+    // menu on Back) keeps <main> inert for a moment, and then hands focus back to its opener.
     const focusHeading = () => {
       const heading = el.querySelector<HTMLElement>("h1");
       if (!heading) return false;
       heading.tabIndex = -1;
       heading.focus({ preventScroll: true });
-      return true;
+      return document.activeElement === heading;
+    };
+    let frames = 0;
+    let frame = 0;
+    const retry = () => {
+      frame = 0;
+      if (focusHeading() || ++frames >= 10) return;
+      frame = requestAnimationFrame(retry);
     };
     if (focusHeading()) return;
+    if (el.querySelector("h1")) {
+      frame = requestAnimationFrame(retry);
+      return () => cancelAnimationFrame(frame);
+    }
     el.focus({ preventScroll: true });
     const observer = new MutationObserver(() => {
       // Only if the user hasn't moved on meanwhile.

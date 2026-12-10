@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ACCESS_REFUSED, appBlock, blockApp, LOGIN_REQUIRED, noteSignedIn, noteSignedOut, requestTicket, resetAppBlock } from "./auth";
 import { activeNav, activeRepo, NAV, repoRunsHref } from "./nav";
 import { dialogOpen, isSearchChord, isSearchSlash, isTypingTarget } from "./shortcuts";
 import { isDark, setTheme, themeChoice, THEME_KEY } from "./theme";
@@ -68,6 +69,15 @@ describe("shortcuts", () => {
     document.body.append(dialog);
     expect(dialogOpen()).toBe(true);
     expect(isSearchSlash(press({ key: "/" }, document.body))).toBe(false);
+  });
+
+  it("Ctrl+K in a text field on a Mac stays the system's delete-to-end-of-line", () => {
+    const input = document.createElement("input");
+    document.body.append(input);
+    expect(isSearchChord(press({ key: "k", ctrlKey: true }, input), true)).toBe(false);
+    expect(isSearchChord(press({ key: "k", metaKey: true }, input), true)).toBe(true);
+    expect(isSearchChord(press({ key: "k", ctrlKey: true }, document.body), true)).toBe(true);
+    expect(isSearchChord(press({ key: "k", ctrlKey: true }, input), false)).toBe(true);
   });
 
   it("Cmd/Ctrl+K, not with Shift or Alt", () => {
@@ -146,5 +156,29 @@ describe("toasts", () => {
     for (const n of [1, 2, 3, 4]) toast.error(`E${n}`);
     expect(toastItems().map((t) => t.message)).toEqual(["E2", "E3", "E4"]);
     expect(toastItems()).toHaveLength(MAX_TOASTS);
+  });
+});
+
+describe("auth", () => {
+  afterEach(() => resetAppBlock());
+
+  it("access refused replaces sign in again, never the other way round", () => {
+    blockApp({ code: LOGIN_REQUIRED, message: "Admin login required" });
+    blockApp({ code: ACCESS_REFUSED, message: "Set a password first." });
+    expect(appBlock()).toEqual({ code: ACCESS_REFUSED, message: "Set a password first." });
+    blockApp({ code: LOGIN_REQUIRED, message: "Admin login required" });
+    expect(appBlock()?.code).toBe(ACCESS_REFUSED);
+  });
+
+  it("a 401 sent before a success changes nothing; one sent after does", () => {
+    const old = requestTicket();
+    const newer = requestTicket();
+    noteSignedIn(newer);
+    noteSignedOut(old);
+    expect(appBlock()).toBeNull();
+    const later = requestTicket();
+    noteSignedOut(later);
+    blockApp({ code: LOGIN_REQUIRED, message: "x" }, later);
+    expect(appBlock()?.code).toBe(LOGIN_REQUIRED);
   });
 });

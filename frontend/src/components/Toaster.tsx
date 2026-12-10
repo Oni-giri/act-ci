@@ -9,7 +9,8 @@ import { StatusGlyph } from "../omakase";
 export function Toaster() {
   const items = useToasts();
   return (
-    <div className="act-toasts">
+    // Usable while a dialog is open (Omakase's dialogs make everything else inert).
+    <div className="act-toasts" data-om-keep-active="">
       <div aria-live="polite" className="act-toast-region">
         {items.filter((it) => it.kind !== "error").map((it) => (
           <Toast key={it.id} item={it} />

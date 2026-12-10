@@ -142,6 +142,14 @@ async def test_root_path_bodies_are_capped_too(stream_app: FastAPI) -> None:
     assert headers[b"cache-control"] == b"no-store"
 
 
+def test_root_path_api_v1_validation_errors_still_check_the_token(test_settings: Settings) -> None:
+    secret = "hunter2-submitted-value"
+    with _root_client(_app(test_settings)) as c:
+        resp = c.post("/u/api/v1/runs", json={"repo": 1, "ref": {"x": secret}})
+    assert resp.status_code == 401
+    assert secret not in resp.text
+
+
 def test_root_path_assets_and_health_need_no_login(test_settings: Settings) -> None:
     with _root_client(_app(test_settings, password=True)) as c:
         assert c.get("/u/healthz").status_code == 200

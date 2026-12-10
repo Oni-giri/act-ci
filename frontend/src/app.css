@@ -198,8 +198,13 @@ body {
   pointer-events: none;
 }
 
+/* A real box (not display: contents), so every screen reader keeps the live regions. */
 .act-toast-region {
-  display: contents;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
 }
 
 .act-toast {

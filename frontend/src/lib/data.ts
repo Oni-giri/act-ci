@@ -67,7 +67,8 @@ export function whileSignedIn<T>(queryFn: (context: QueryFunctionContext) => Pro
       try {
         return await queryFn(context);
       } catch (error) {
-        if (!hasData && isLoginRequired(error) && observed()) {
+        // A 401 older than a request that has since worked changed nothing (auth.ts): not ours to act on.
+        if (!hasData && isLoginRequired(error) && observed() && isSignedOut()) {
           // Its own 401 signed the tab out: wait with the page (loop), or stop the app if there
           // is no page to keep.
           if (isSignedOut() && somethingOnScreen(context.client.getQueryCache())) continue;

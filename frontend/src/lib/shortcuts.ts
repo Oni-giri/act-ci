@@ -31,7 +31,17 @@ export function isSearchSlash(event: KeyboardEvent): boolean {
   );
 }
 
-/** Cmd+K (Mac) or Ctrl+K: opens or closes search, even from a text field. */
-export function isSearchChord(event: KeyboardEvent): boolean {
-  return (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k";
+/** True on a Mac, where Ctrl+K in a text field deletes to the end of the line. */
+export function isMacPlatform(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+}
+
+/**
+ * Cmd+K or Ctrl+K: opens or closes search, even from a text field, except Ctrl+K in a text field
+ * on a Mac (it's the system's "delete to end of line" there).
+ */
+export function isSearchChord(event: KeyboardEvent, mac: boolean = isMacPlatform()): boolean {
+  if (event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return false;
+  if (event.metaKey) return true;
+  return event.ctrlKey && !(mac && isTypingTarget(event.target));
 }
