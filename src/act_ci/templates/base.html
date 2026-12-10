@@ -16,7 +16,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/ui-assets/omakase/css/omakase.css">
+  <link rel="stylesheet" href="/ui-assets/omakase/css/omakase.css?v=0.3.0">
   <style>
     .om-log-pre {
       margin: 0;
@@ -90,27 +90,6 @@
       display: flex;
       flex-direction: column;
       gap: var(--space-1\.5);
-    }
-    /* Browsers pin a bordered select's own arrow to its edge, ignoring padding, so draw ours. */
-    .om-select {
-      position: relative;
-      max-width: 100%;
-    }
-    .om-select > select.om-fld {
-      display: block;
-      max-width: 100%;
-      appearance: none;
-      -webkit-appearance: none;
-      padding-right: 36px;
-      text-overflow: ellipsis;
-    }
-    .om-select > .om-ic {
-      position: absolute;
-      right: 12px;
-      top: 50%;
-      transform: translateY(-50%);
-      color: var(--ink-subtle);
-      pointer-events: none;
     }
     .om-radio-card {
       display: flex;
