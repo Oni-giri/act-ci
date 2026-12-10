@@ -221,6 +221,7 @@ function HeaderActions({ details, actions }: { details: RunDetails; actions: Run
       ) : null}
       {rerunJobs.length > 0 ? (
         <HeaderButton
+          plain
           off={busy}
           title={`Starts one partial run per failed job (${rerunJobs.join(", ")}) at commit ${run.commit_sha ?? ""}. Jobs a failed job needs run again too.`}
           onClick={() =>

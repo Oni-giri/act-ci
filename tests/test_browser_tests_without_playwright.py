@@ -1,34 +1,40 @@
-"""Level 1 collects tests/browser in CI without Playwright installed: no browser test module may
-import Playwright at its top level (import it inside the test or helper that needs it)."""
+"""Level 1 collects tests/browser in CI without Playwright installed: every browser test module,
+and everything it imports, must import without Playwright (import it inside the test or helper
+that needs it)."""
 
 from __future__ import annotations
 
-import ast
+import os
+import subprocess
+import sys
 from pathlib import Path
 
-BROWSER_TESTS = Path(__file__).parent / "browser"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# Blocks every `playwright` import, as on a machine without it, then imports each module.
+CHECK = """
+import importlib, sys
+from importlib.abc import MetaPathFinder
+
+class NoPlaywright(MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name == "playwright" or name.startswith("playwright."):
+            raise ImportError(f"No module named {name!r} (blocked: Level 1 has no Playwright)")
+        return None
+
+for name in [n for n in sys.modules if n == "playwright" or n.startswith("playwright.")]:
+    del sys.modules[name]
+sys.meta_path.insert(0, NoPlaywright())
+for module in sys.argv[1:]:
+    importlib.import_module(module)
+"""
 
 
-def _top_level_imports(tree: ast.Module) -> list[str]:
-    names: list[str] = []
-    # Module-level statements, including those nested in if/try blocks, but not in functions or classes.
-    stack: list[ast.stmt] = list(tree.body)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, ast.Import):
-            names.extend(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            names.append(node.module)
-        elif isinstance(node, (ast.If, ast.Try, ast.With)):
-            for field in ("body", "orelse", "finalbody", "handlers"):
-                for child in getattr(node, field, []):
-                    stack.extend(child.body if isinstance(child, ast.ExceptHandler) else [child])
-    return names
-
-
-def test_no_browser_test_imports_playwright_at_module_level() -> None:
-    files = sorted(BROWSER_TESTS.glob("*.py"))
-    assert files
-    for path in files:
-        imports = _top_level_imports(ast.parse(path.read_text(encoding="utf-8")))
-        assert not [name for name in imports if name.split(".")[0] == "playwright"], path.name
+def test_every_browser_test_module_imports_without_playwright() -> None:
+    modules = [f"tests.browser.{path.stem}" for path in sorted((REPO_ROOT / "tests" / "browser").glob("*.py"))
+               if path.stem != "__init__"]
+    assert "tests.browser.test_runs" in modules
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO_ROOT / "src"), str(REPO_ROOT)])}
+    result = subprocess.run([sys.executable, "-c", CHECK, *modules], cwd=REPO_ROOT, env=env,
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr[-2000:]

@@ -20,7 +20,7 @@ export function toastHandlers<R>(pending: string, done: (result: R) => string, f
       shown = toast.pending(pending);
     },
     onSettled: (result, error) => {
-      if (result !== undefined) shown?.success(done(result));
+      if (error === null) shown?.success(done(result as R));
       else shown?.error(actionMessage(error, failed));
     },
   };

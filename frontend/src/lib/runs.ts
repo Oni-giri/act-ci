@@ -101,15 +101,42 @@ async function send<T>(path: string, method: "POST" | "PUT", body?: unknown): Pr
  * details refetch in the background (with `everything`, reports and actions too), so the action is
  * done when the server answers, not after those refetches.
  */
-function useRunsAction<V, R>(post: (variables: V) => Promise<R>, everything = false, refresh: readonly QueryKey[] = []) {
+function useRunsAction<V, R>(
+  post: (variables: V) => Promise<R>,
+  options: { everything?: boolean; refresh?: readonly QueryKey[]; onDone?: (result: R, client: QueryClient) => void } = {},
+) {
+  const { everything = false, refresh = [], onDone } = options;
   const client = useQueryClient();
-  return useAction<V, R>(async (variables) => {
-    try {
-      return await post(variables);
-    } finally {
-      refreshRuns(client, everything);
-    }
-  }, undefined, refresh);
+  return useAction<V, R>(
+    async (variables) => {
+      try {
+        return await post(variables);
+      } finally {
+        refreshRuns(client, everything);
+      }
+    },
+    onDone && ((result, _variables, c) => onDone(result, c)),
+    refresh,
+  );
+}
+
+const isRunsList = (query: Pick<Query, "queryKey">) => isRunsQuery(query) && !String(query.queryKey[1]).startsWith("/runs/");
+
+/**
+ * The server's answer, shown at once in the cached lists and details (the refetch then catches
+ * up), so a button whose action is done goes away rather than offering it again until then.
+ */
+function cacheRun(client: QueryClient, run: Run): void {
+  client.setQueriesData<RunsList>({ predicate: isRunsList }, (list) =>
+    list ? { ...list, runs: list.runs.map((r) => (r.id === run.id ? { ...r, ...run } : r)) } : list,
+  );
+  client.setQueryData<RunDetails>(["admin-api", `/runs/${encodeURIComponent(run.id)}`], (details) =>
+    details ? { ...details, run: { ...details.run, ...run } } : details,
+  );
+}
+
+function cacheQueue(client: QueryClient, queue: QueueStatus): void {
+  client.setQueriesData<RunsList>({ predicate: isRunsList }, (list) => (list ? { ...list, queue: { ...list.queue, ...queue } } : list));
 }
 
 const runPath = (runId: string, action: string) => `/runs/${encodeURIComponent(runId)}/${action}`;
@@ -121,7 +148,7 @@ export function useTriggerRun() {
 
 /** Stop a run. The answer says whether it stopped already or is stopping. */
 export function useCancelRun() {
-  return useRunsAction((runId: string) => send<Run>(runPath(runId, "cancel"), "POST"));
+  return useRunsAction((runId: string) => send<Run>(runPath(runId, "cancel"), "POST"), { onDone: (run, client) => cacheRun(client, run) });
 }
 
 /** A reused run's Run again: the same commit and settings, never reusing a result. */
@@ -136,7 +163,9 @@ export function useRerunFailed() {
 }
 
 export function useSetDrain() {
-  return useRunsAction((draining: boolean) => send<QueueStatus>("/queue/drain", "PUT", { draining }));
+  return useRunsAction((draining: boolean) => send<QueueStatus>("/queue/drain", "PUT", { draining }), {
+    onDone: (queue, client) => cacheQueue(client, queue),
+  });
 }
 
 export const logRetentionQuery = getQuery("/admin/api/log-retention");
@@ -150,8 +179,7 @@ export function useClearLogs() {
   // Clearing logs changes failed tests and artifacts too.
   return useRunsAction(
     (days: number) => send<ApiOk<"/admin/api/log-retention/clear", "post">>("/log-retention/clear", "POST", { days }),
-    true,
-    [logRetentionQuery.queryKey],
+    { everything: true, refresh: [logRetentionQuery.queryKey] },
   );
 }
 

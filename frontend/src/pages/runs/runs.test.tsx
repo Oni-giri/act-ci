@@ -224,10 +224,34 @@ describe("Runs: Stop run", () => {
     );
     await render("/runs");
     const btn = button("Stop run run_a");
+    const lists = () => calls.filter((c) => c.method === "GET" && new URL(c.url, "http://x").pathname === "/admin/api/runs").length;
+    const before = lists();
     await press(btn);
     expect(active()).toBe(btn);
     expect(isOff(btn)).toBe(false);
     expect(toasts()).toEqual(["error: The run already finished"]);
+    // A failed action may still have changed something: the list is fetched again.
+    expect(lists()).toBe(before + 1);
+  });
+
+  it("goes as soon as the server says the run stopped, without waiting for the list's refetch", async () => {
+    let stopped = false;
+    server((url, method) => {
+      if (method === "POST" && url.endsWith("/cancel")) {
+        stopped = true;
+        return json(run({ status: "cancelled" }));
+      }
+      // The refetch after it never answers.
+      if (stopped && method === "GET" && new URL(url, "http://x").pathname === "/admin/api/runs") return new Promise<Response>(() => {});
+      return undefined;
+    });
+    await render("/runs");
+    const btn = button("Stop run run_a");
+    await press(btn);
+    await frame();
+    expect(btn.isConnected).toBe(false);
+    expect(active().id).toBe("runs-title");
+    expect(document.body.textContent).toContain("Cancelled");
   });
 
   it("settles its toast even when the row went before the answer", async () => {
@@ -347,7 +371,11 @@ describe("Runs: Run workflow", () => {
     expect(isOff(btn)).toBe(true);
     expect(isOff(button("Cancel"))).toBe(true);
     expect(active()).toBe(btn);
-    // Enter in a field doesn't send it again while it's queueing.
+    // Neither a press nor Enter in a field (the browser clicks the submit button) submits it again.
+    let submits = 0;
+    btn.form!.addEventListener("submit", () => submits++);
+    await act(async () => btn.click());
+    expect(submits).toBe(0);
     await act(async () => btn.form!.requestSubmit(btn));
     expect(sent("POST", "/admin/api/runs")).toHaveLength(1);
     await queue.answer(json({ detail: "Drain mode is on", code: "conflict" }, 409));
@@ -356,6 +384,45 @@ describe("Runs: Run workflow", () => {
     expect(isOff(btn)).toBe(false);
     expect(btn.textContent).toBe("Queue run");
     expect(document.body.textContent).toContain("Drain mode is on");
+  });
+});
+
+describe("Runs: Run workflow keeps what was typed", () => {
+  it("after a failed try, closing and reopening keeps it; after a success it starts afresh", async () => {
+    let fail = true;
+    server((url, method) =>
+      method === "POST" && url.endsWith("/admin/api/runs")
+        ? fail
+          ? json({ detail: "Drain mode is on", code: "conflict" }, 409)
+          : json({ run: run({ id: "run_new", status: "queued" }), merged_into_existing: false })
+        : undefined,
+    );
+    const { router } = await render("/runs");
+    const ref = () => document.getElementById("trig-ref") as HTMLInputElement;
+    const typeRef = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(ref(), value);
+        ref().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    await press(button("Run workflow"));
+    await typeRef("feature-x");
+    await press(button("Queue run"));
+    expect(document.body.textContent).toContain("Drain mode is on");
+    await press(button("Cancel"));
+    await settle();
+    await press(button("Run workflow"));
+    expect(ref().value).toBe("feature-x");
+    expect(document.body.textContent).not.toContain("Drain mode is on");
+    fail = false;
+    await press(button("Queue run"));
+    await settle(100);
+    expect(router.state.location.pathname).toBe("/runs/run_new");
+    expect(toasts()).toContain("success: Run run_new queued");
+    await act(async () => void router.navigate("/runs"));
+    await settle(100);
+    await press(button("Run workflow"));
+    expect(ref().value).toBe("HEAD");
   });
 });
 
@@ -393,6 +460,8 @@ describe("Run details", () => {
     expect(btn.textContent).toBe("Queueing…");
     expect(isOff(btn)).toBe(true);
     expect(isOff(button("Rerun failed jobs"))).toBe(true);
+    // The server page's plain button, no variant.
+    expect(button("Rerun failed jobs").className).toBe("om-btn act-off");
     await press(button("Rerun failed jobs")); // ignored while the other queues
     btn.focus();
     expect(sent("POST", "/rerun-failed")).toHaveLength(0);
