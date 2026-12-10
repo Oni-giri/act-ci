@@ -311,9 +311,9 @@ def client_route_key(route: str) -> str:
 def check_routes(page_patterns: Sequence[str], routes: Sequence[str]) -> None:
     """Refuse a build whose routes differ from the server's page URLs.
 
-    Before the switch (no page patterns) the Jinja pages own every URL, so any routes are fine.
-    After it, the two lists must match exactly: a server page the app doesn't know would show
-    its "not found" page, and an app page the server doesn't serve would break on refresh.
+    The two lists must match exactly: a server page the app doesn't know would show its "not
+    found" page, and an app page the server doesn't serve would break on refresh. (An empty
+    ``page_patterns``, as in tests of other parts, accepts any routes.)
     """
     client = {client_route_key(route): route for route in routes}
     if not page_patterns:
@@ -414,7 +414,7 @@ def _flat_routes(routes: Sequence[BaseRoute]) -> Iterator[_FlatRoute]:
 
 
 def _is_page(route: BaseRoute) -> bool:
-    """A server-rendered page (GET, HTML): the kind of route the app's pages replace."""
+    """A server-rendered page (GET, HTML). Only the login page is left (ACT-50)."""
     if not isinstance(route, APIRoute) or "GET" not in (route.methods or set()):
         return False
     response_class = getattr(route.response_class, "value", route.response_class)
@@ -469,8 +469,8 @@ def page_pattern_conflicts(pattern: str, routes: Sequence[BaseRoute]) -> list[st
     """The app's routes a page pattern would take GET requests from (empty when it's safe).
 
     A page pattern is served ahead of the other routes, so it must never match a URL whose GET
-    another route answers today: a download, ``/live``, an action that only accepts POST (whose
-    GET is a 405 today), and so on. Server-rendered pages don't count; the app replaces them.
+    another route answers: a download, the login page, an action that only accepts POST (whose
+    GET is a 405), and so on.
     """
     others = [r for r in _flat_routes(routes) if not isinstance(r.original, _SpaPageRoute)]
     page_regex = compile_path(pattern)[0]
@@ -480,7 +480,7 @@ def page_pattern_conflicts(pattern: str, routes: Sequence[BaseRoute]) -> list[st
         if page_regex.match(url) is None:
             continue
         handler = _get_handler(others, url)
-        if handler is not None and not _is_page(handler.original):
+        if handler is not None:
             methods = ",".join(sorted(handler.methods)) if handler.methods else "any method"
             conflicts.add(f"{handler.path} ({methods})")
     return sorted(conflicts)

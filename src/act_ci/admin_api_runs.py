@@ -1,6 +1,6 @@
 """The Runs and Run details routes of ``/admin/api`` (ACT-47).
 
-They call the same ``CiService`` methods as the Jinja pages, as the admin, with the same checks
+They call the same ``CiService`` methods as ``/api/v1`` and MCP, as the admin, with the same checks
 as every ``/admin/api`` route (``new_admin_api_router``: access, then CSRF and origin for
 changes, before the body is read). Run details, its report and logs are ACT-43's routes in
 ``admin_api``.
@@ -53,7 +53,7 @@ def _plural(n: int, one: str, many: str) -> str:
 
 
 def format_bytes(n: int) -> str:
-    """The same text as the Jinja pages' ``filesize`` filter."""
+    """A size for people: ``512 B``, ``4.0 KB``, ``1.5 MB``, ``2.0 GB``."""
     size = float(n)
     for unit in ("B", "KB", "MB", "GB"):
         if size < 1024 or unit == "GB":

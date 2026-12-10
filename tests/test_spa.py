@@ -1127,3 +1127,15 @@ def test_every_base_image_is_pinned_by_digest() -> None:
     assert len(froms) == 2
     for line in froms:
         assert re.search(r"@sha256:[0-9a-f]{64}\b", line), line
+
+
+def test_a_page_pattern_may_not_shadow_a_server_rendered_page_either(client: TestClient) -> None:
+    """Before the switch a pattern could replace a Jinja page at the same URL. Now that only the
+    login page is server-rendered, a pattern taking any route's GET is refused."""
+    from fastapi.responses import HTMLResponse
+
+    client.app.router.add_api_route(
+        "/legacy-page", lambda: HTMLResponse("<p>old</p>"), methods=["GET"], response_class=HTMLResponse
+    )
+    with pytest.raises(ValueError, match=r"/legacy-page \(GET"):
+        client.app.state.spa.add_pages(["/legacy-page"])
