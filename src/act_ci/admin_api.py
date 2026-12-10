@@ -67,6 +67,8 @@ _STATUS_CODES = {
     503: "unavailable",
 }
 
+# The largest request body: far more than any change needs.
+MAX_BODY_BYTES = 1024 * 1024
 MAX_ID_CHARS = 512
 MAX_STEPS_PARAM_CHARS = live_logs.MAX_LOG_STEPS_PER_REQUEST * (
     2 * MAX_ID_CHARS + CURSOR_CHARS + 64

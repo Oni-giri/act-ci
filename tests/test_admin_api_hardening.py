@@ -3,24 +3,39 @@ is read, a body size cap, error sanitising, the CSRF cookie, the runs index and 
 
 from __future__ import annotations
 
+import json
+import resource
 import sqlite3
-from typing import Any, get_args
+import tracemalloc
+from pathlib import Path
+from typing import Any, Iterator, get_args
 
 import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
+from fastapi.testclient import TestClient
 from starlette.responses import PlainTextResponse
 from starlette.routing import BaseRoute, Mount, Route
 
-from act_ci.admin_api import ADMIN_API_PREFIX, is_admin_api_path
+from act_ci.admin_api import ADMIN_API_PREFIX, MAX_BODY_BYTES, is_admin_api_path
 from act_ci.admin_api_models import StepStatus
 from act_ci.admin_api_schema import admin_openapi
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.admin_views import SIDEBAR_RUN_LIMIT
 from act_ci.app import create_app
 from act_ci.config import Settings
 from act_ci.db import VALID_RUN_STATUSES, Database
-from act_ci.security import CsrfSigner
+from act_ci.security import CSRF_COOKIE_NAME, CsrfSigner
 from act_ci.service import job_status
+from tests.test_admin_api_foundation import (
+    ORIGIN,
+    _app,
+    _error,
+    _post,
+    _token,
+    with_test_routes,
+)
+from tests.test_spa import BUILD_ID, make_app, write_build
 
 
 # ---- The CSRF cookie ----
@@ -141,3 +156,168 @@ def test_no_admin_api_url_is_served_by_anything_but_fastapi_routes(test_settings
     assert extra(Mount("", app=page)) == ["Mount /"]
     assert extra(Mount("/static", app=page)) == []
     assert extra(Route("/admin/apiary", lambda request: page)) == []
+
+
+# ---- Access, origin and CSRF before any body is read, and a size cap ----
+
+
+@pytest.fixture
+def echo_app(test_settings: Settings) -> FastAPI:
+    return _app(test_settings)
+
+
+@pytest.fixture
+def api(echo_app: FastAPI) -> Iterator[TestClient]:
+    with TestClient(echo_app) as c:
+        yield c
+
+
+CROSS_SITE = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
+
+
+def test_another_site_is_origin_rejected_whatever_its_body(api: TestClient) -> None:
+    token = _token(api)
+    for body in ("[" * 100_000, b'{"items": "\xff\xfe"}', "{" * 50_000 + "}" * 50_000):
+        resp = api.post("/admin/api/test/echo", content=body, headers={
+            **CROSS_SITE, CSRF_HEADER: token, "Content-Type": "application/json"})
+        assert _error(resp) == (403, "origin_rejected"), resp.text
+    assert api.app.state.test_calls == []
+
+
+def test_no_token_is_csrf_invalid_whatever_the_body(api: TestClient) -> None:
+    _token(api)  # the CSRF cookie, without its token
+    for body in (b'{"items": "\xff\xfe"}', b"\xff" * 10, "[" * 100_000):
+        resp = api.post("/admin/api/test/echo", content=body,
+                        headers={"Origin": ORIGIN, "Content-Type": "application/json"})
+        assert _error(resp) == (403, "csrf_invalid"), resp.text
+    assert api.app.state.test_calls == []
+
+
+class _Body:
+    """A request body made as it's read, which counts what was read."""
+
+    def __init__(self, total: int, chunk: int = 64 * 1024) -> None:
+        self.total, self.chunk, self.read = total, chunk, 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        while self.read < self.total:
+            piece = b" " * min(self.chunk, self.total - self.read)
+            self.read += len(piece)
+            yield piece
+
+
+def _rss_kib() -> int:
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+
+def test_signed_out_huge_body_is_401_without_reading_it(test_settings: Settings) -> None:
+    c = TestClient(_app(test_settings, password=True), follow_redirects=False)
+    body = _Body(37 * 1024 * 1024)
+    rss = _rss_kib()
+    tracemalloc.start()
+    try:
+        resp = c.post("/admin/api/test/echo", content=body, headers={
+            "Content-Type": "application/json", "Content-Length": str(body.total)})
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert _error(resp) == (401, "login_required")
+    assert body.read == 0
+    assert peak < 2 * 1024 * 1024, peak
+    assert _rss_kib() - rss < 20 * 1024
+
+
+def test_a_body_over_1_mib_is_413_with_the_api_headers(test_settings: Settings,
+                                                        tmp_path: Path) -> None:
+    app = with_test_routes(make_app(test_settings, write_build(tmp_path / "dist")))
+    with TestClient(app) as c:
+        token = _token(c)
+        items = [{"name": "x" * 1000, "count": 1}] * 1000
+        assert len(json.dumps({"items": items})) < MAX_BODY_BYTES
+        ok = _post(c, token, body={"items": items})
+        assert ok.status_code == 200, ok.text
+        body = _Body(MAX_BODY_BYTES + 1)
+        big = c.post("/admin/api/test/echo", content=body, headers={
+            "Origin": ORIGIN, CSRF_HEADER: token, "Content-Type": "application/json",
+            "Content-Length": str(body.total)})
+        assert big.json() == {"detail": "The request is too large: 1 MiB at most",
+                              "code": "too_large"}
+        assert big.status_code == 413 and body.read == 0
+        assert big.headers["x-act-ci-build"] == BUILD_ID
+        assert big.headers["cache-control"] == "no-store"
+        assert big.headers["x-content-type-options"] == "nosniff"
+        assert app.state.test_calls == ["post"]
+
+
+def _scope(headers: dict[str, str], method: str = "POST") -> dict[str, Any]:
+    return {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+        "scheme": "http", "path": "/admin/api/test/echo", "raw_path": b"/admin/api/test/echo",
+        "query_string": b"", "root_path": "",
+        "headers": [(b"host", b"testserver")]
+        + [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        "client": ("127.0.0.1", 50000), "server": ("testserver", 80),
+    }
+
+
+async def _stream(app: FastAPI, scope: dict[str, Any],
+                  chunks: Iterator[bytes]) -> tuple[int, dict[str, Any], int]:
+    """Sends a streamed body with no length. Returns the status, the JSON and the bytes read."""
+    read = 0
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        nonlocal read
+        piece = next(chunks, None)
+        if piece is None:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        read += len(piece)
+        return {"type": "http.request", "body": piece, "more_body": True}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    await app(scope, receive, send)
+    body = b"".join(m.get("body", b"") for m in sent[1:])
+    return sent[0]["status"], json.loads(body), read
+
+
+def _csrf_headers(app: FastAPI) -> dict[str, str]:
+    sid = CsrfSigner.generate_session_id()
+    return {"origin": ORIGIN, "content-type": "application/json",
+            CSRF_HEADER: app.state.csrf.issue(session_id=sid),
+            "cookie": f"{CSRF_COOKIE_NAME}={sid}"}
+
+
+async def test_a_streamed_body_over_1_mib_is_413_after_reading_1_mib(echo_app: FastAPI) -> None:
+    chunk = 64 * 1024
+    endless = iter(lambda: b" " * chunk, None)
+    status, body, read = await _stream(echo_app, _scope(_csrf_headers(echo_app)), endless)
+    assert (status, body["code"]) == (413, "too_large")
+    assert MAX_BODY_BYTES < read <= MAX_BODY_BYTES + chunk
+    assert echo_app.state.test_calls == []
+
+
+async def test_a_streamed_body_under_1_mib_reaches_the_route(echo_app: FastAPI) -> None:
+    text = json.dumps({"items": [{"name": "a", "count": 1}] * 3}).encode()
+    pieces = iter([text[:10], text[10:20], text[20:]])
+    status, body, _ = await _stream(echo_app, _scope(_csrf_headers(echo_app)), pieces)
+    assert (status, body) == (200, {"items": 3})
+
+
+async def test_refused_requests_never_read_the_body(echo_app: FastAPI) -> None:
+    for headers, code in (({"origin": ORIGIN}, "csrf_invalid"),
+                          ({"sec-fetch-site": "cross-site"}, "origin_rejected")):
+        endless = iter(lambda: b"[", None)
+        status, body, read = await _stream(echo_app, _scope(headers), endless)
+        assert (status, body["code"], read) == (403, code, 0)
+
+
+def test_bearer_tokens_are_recorded_once(api: TestClient) -> None:
+    svc = api.app.state.service
+    _, token = svc.create_token(name="agent", role="operator")
+    for method in ("GET", "POST"):
+        resp = api.request(method, "/admin/api/shell", headers={"Authorization": f"Bearer {token}"})
+        assert _error(resp) == (403, "bearer_rejected")
+    results = [a["result"] for a in svc.db.list_audit_logs(limit=50)]
+    assert results.count("denied:admin_route_forbids_bearer") == 2
