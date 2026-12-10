@@ -312,8 +312,8 @@ export function useRunLogs(runId: string, details: RunDetails | undefined, shown
   const shownKey = shown === "all" ? "all" : [...shown].sort().join("\n");
   useEffect(() => {
     if (!details) return;
+    // Always, even with no step shown: the store then stops loading the steps just closed.
     const metas = stepMetas(details, (key) => shown === "all" || shown.has(key));
-    if (metas.length === 0) return;
     store.sync({ steps: metas, maskerTag: details.masker_tag, runEnded: !isActive(details.run.status) });
     // `shown` is compared by its contents (shownKey).
     // eslint-disable-next-line react-hooks/exhaustive-deps
