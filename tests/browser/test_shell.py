@@ -120,12 +120,13 @@ class Watch:
             self.errors.append(f"pageerror: {error}")
 
     def _left_while_loading(self, url: str) -> bool:
-        """The last request for ``url`` was followed by a page load, which cancels it."""
+        """A same-origin fetch WebKit cancelled because the page loaded again. WebKit can cancel
+        it before Playwright sees the request, so all that's checked is that a page load (a reload
+        or a full load) came after a fetch for it might have started: one past the first."""
         origin = self.page.url.split("/", 3)[:3]
-        if url.split("/", 3)[:3] != origin or url not in self.requests:
+        if url.split("/", 3)[:3] != origin:
             return False
-        last = len(self.requests) - 1 - self.requests[::-1].index(url)
-        return "document" in self.requests[last:]
+        return self.requests.count("document") > 1
 
     def check(self) -> None:
         assert self.page.evaluate("window.__csp") == []
