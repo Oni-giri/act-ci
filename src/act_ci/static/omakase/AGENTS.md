@@ -9,14 +9,27 @@ Look at `docs/screenshots/` first to see the target, then read this file. `docs/
 | Stack | Do this |
 | --- | --- |
 | Any HTML | `<link rel="stylesheet" href="css/omakase.css">`, put `class="om-app om-canvas"` on `<body>`. Use the `om-` classes. See `examples/app.html`. |
-| React | Copy `react/` into the app (e.g. `src/omakase/`), import `css/omakase.css` once at the root, wrap the app in `<AppRoot>`. See `examples/react/DetailPage.tsx`. No other dependency. |
+| React 19 | Copy `react/` into the app (e.g. `src/omakase/`), import `css/omakase.css` once at the root, wrap the app in `<AppRoot>`. With a router, add `<OmakaseLinkProvider>` (below). See `examples/react/DetailPage.tsx`. No other dependency. |
 | Tailwind v3 | Also add `presets: [require('./omakase/tokens/tailwind.preset.cjs')]`. Utilities like `bg-surface`, `text-ink-muted`, `rounded-om-xl`, `shadow-om-card` map to the same tokens. |
 | Tailwind v4 | `@import "tailwindcss"; @import "./omakase/css/omakase.css"; @import "./omakase/tokens/tailwind-v4.css";` |
 | npm | `npm i github:Oni-giri/omakase-design`, then import `omakase-design/css` (and `omakase-design/tailwind` for the v3 preset). |
 
 **Theme and density.** Light is the default. Put `data-theme="dark"` (or `"auto"` to follow the OS) on `<html>`; in React use `<AppRoot theme="dark">`. Tools used all day stay dense (the default); consumer-facing or public pages add `om-comfy` next to `om-app` (`<AppRoot density="comfortable">`): 15px text, roomier rows. Never hard-code colours, so both themes keep working.
 
-`css/omakase.css` already contains the fonts (Inter, JetBrains Mono via Google Fonts), the tokens and every component. It is generated: edit `tokens/tokens.json` or `css/components.css`, then run `node scripts/build.mjs`.
+`css/omakase.css` already contains the fonts, the tokens and every component. It is generated: edit `tokens/tokens.json`, `css/fonts.css` or `css/components.css`, then run `node scripts/build.mjs`.
+
+**Fonts.** Inter and JetBrains Mono ship in `fonts/` (variable WOFF2, latin and latin-ext, with their OFL licences); `css/omakase.css` loads them from `../fonts/`. Always copy or serve `css/` and `fonts/` side by side, keep the licence files, and never add a Google Fonts link: nothing should leave the app. Bundlers (Vite, webpack) pick the files up from the CSS `url()`s by themselves.
+
+**Links in React.** `NavItem`, `Breadcrumb` and `StatusTabs` (with `href`s) render a plain `<a>` by default, which reloads the page in a single-page app. Give them the router's link once, near the root, through an adapter defined outside any component (Omakase passes `href`, never imports a router):
+
+```tsx
+import { Link } from 'react-router';
+import { OmakaseLinkProvider, type LinkProps } from './omakase/react';
+function RouterLink({ href, ...rest }: LinkProps) { return <Link to={href} {...rest} />; }
+<OmakaseLinkProvider component={RouterLink}><App /></OmakaseLinkProvider>
+```
+
+They stay real links: Cmd/Ctrl-click and middle-click open a new tab, and the current item has `aria-current="page"`. One component can override it with `linkComponent={…}`.
 
 ## 2. Never
 
@@ -88,7 +101,8 @@ Look at `docs/screenshots/` first to see the target, then read this file. `docs/
 
 - Text contrast is already ≥ 4.5:1 for every text token on white and on the canvas. Do not put text on bloom colours.
 - Every glyph or bar that stands alone needs a text label or `aria-label`; the components do this when you pass a label.
-- Keep the focus ring (`:focus-visible` uses `--accent`). Tabs are `role="tab"`, switches `role="switch"`, dialogs `aria-modal`.
+- Keep the focus ring (`:focus-visible` uses `--accent`). Status tabs are links or buttons, the selected one with `aria-current` (no tab roles: they filter a list, there is no tab panel), switches `role="switch"`, dialogs `aria-modal`.
+- Pop-ups keep focus inside, close with Esc and return focus to what opened them: use `Modal` and `CommandPalette`, which do this, rather than a hand-made overlay.
 - Respect `prefers-reduced-motion` (spinners slow down, skeletons stop).
 
 ## 7. Before you finish, check
