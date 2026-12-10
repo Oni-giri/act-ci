@@ -10,6 +10,7 @@ from __future__ import annotations
 from urllib.parse import quote, urlparse
 
 from fastapi import Request
+from starlette.responses import Response
 
 from act_ci.admin_access import (
     REFUSED_MESSAGE,
@@ -28,6 +29,9 @@ from act_ci.security import (
 
 BEARER_REJECTED_MESSAGE = "Bearer tokens cannot access admin UI routes"
 LOGIN_REQUIRED_MESSAGE = "Admin login required"
+# /admin/api requests that change data send their CSRF token in this header.
+CSRF_HEADER = "X-CSRF-Token"
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 class AdminLoginRedirect(Exception):
@@ -229,3 +233,54 @@ def require_csrf(request: Request, csrf_token: str | None) -> None:
         raise ForbiddenError("Invalid or missing CSRF session cookie")
     if not signer.verify(csrf_token, session_id=session_id):
         raise ForbiddenError("Invalid or missing CSRF token")
+
+
+def csrf_session_id(request: Request) -> tuple[str, bool]:
+    """The browser's CSRF session ID, or a new one. Returns ``(session_id, is_new)``.
+
+    A valid existing cookie is always kept, so pages and tabs that fetch a token at the same time
+    never invalidate each other's tokens."""
+    existing = request.cookies.get(CSRF_COOKIE_NAME)
+    if CsrfSigner.is_valid_session_id(existing):
+        return existing, False  # type: ignore[return-value]
+    signer: CsrfSigner = request.app.state.csrf
+    return signer.generate_session_id(), True
+
+
+def set_csrf_cookie(response: Response, request: Request, session_id: str) -> None:
+    signer: CsrfSigner = request.app.state.csrf
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=session_id,
+        max_age=signer.ttl_seconds,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request),
+        path="/",
+    )
+
+
+def require_admin_api_csrf(request: Request) -> None:
+    """The CSRF and origin checks for every ``/admin/api`` request that may change data.
+
+    A router dependency, so it runs before body validation (and the ``422`` handler runs it too,
+    for bodies FastAPI rejects before any dependency). The origin check comes first:
+
+    - ``403 origin_rejected``: another site sent it (``Sec-Fetch-Site``, ``Origin`` or
+      ``Referer``), with the Safari ``Origin: null`` allowance of ``verify_same_origin_headers``.
+    - ``403 csrf_invalid``: the CSRF cookie or the ``X-CSRF-Token`` header is missing, expired or
+      doesn't match. The app gets a new token from ``/admin/api/session`` and tries once more:
+      nothing was done.
+    """
+    if request.method in SAFE_METHODS:
+        return
+    try:
+        verify_same_origin_headers(request)
+    except ForbiddenError as refused:
+        raise AdminApiError(403, refused.detail, "origin_rejected") from None
+    signer: CsrfSigner = request.app.state.csrf
+    session_id = request.cookies.get(CSRF_COOKIE_NAME) or ""
+    if not CsrfSigner.is_valid_session_id(session_id):
+        raise AdminApiError(403, "Invalid or missing CSRF session cookie", "csrf_invalid")
+    if not signer.verify(request.headers.get(CSRF_HEADER), session_id=session_id):
+        raise AdminApiError(403, "Invalid or missing CSRF token", "csrf_invalid")

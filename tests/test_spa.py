@@ -419,7 +419,7 @@ def test_existing_ui_assets_still_work(spa_client: TestClient) -> None:
         ("GET", "/mcp/nope"),
         ("GET", "/mcp/spa-test"),
         ("GET", "/admin/api"),
-        ("GET", "/admin/api/session"),
+        ("GET", "/admin/api/session/extra"),
         ("GET", "/admin/api/spa-test"),
         ("GET", "/ui-assets/nope.js"),
         ("GET", "/ui-assets/app/spa-test"),

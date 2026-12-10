@@ -15,12 +15,15 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from act_ci import github_store, insights, live_logs, rerun_failed, schedules
+from act_ci.admin_views import filter_attention_runs, shell_summary
 from act_ci.admin_auth import AdminLoginRedirect  # noqa: F401 (app.py imports it from here)
 from act_ci.admin_auth import client_ip_for_login as _client_ip_for_login
+from act_ci.admin_auth import csrf_session_id as _csrf_session_id
 from act_ci.admin_auth import is_https_request as _is_https_request
 from act_ci.admin_auth import require_admin_ui as _require_admin_ui
 from act_ci.admin_auth import require_csrf as _require_csrf
 from act_ci.admin_auth import safe_next_path as _safe_next_path
+from act_ci.admin_auth import set_csrf_cookie as _set_csrf_cookie
 from act_ci.artifacts import download_response
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
 from act_ci.db import VALID_RUN_STATUSES
@@ -37,7 +40,6 @@ from act_ci.models import (
 from act_ci.security import (
     ADMIN_SESSION_COOKIE_NAME,
     AdminSessionSigner,
-    CSRF_COOKIE_NAME,
     CsrfSigner,
     LoginRateLimiter,
 )
@@ -49,13 +51,6 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
-PROJECT_PALETTE = (
-    "var(--project-sky)",
-    "var(--project-pink)",
-    "var(--project-amber)",
-)
-
-
 ui_router = APIRouter(tags=["ui"], dependencies=[Depends(_require_admin_ui)])
 
 ADMIN_PRINCIPAL = Principal(
@@ -66,90 +61,31 @@ ADMIN_PRINCIPAL = Principal(
 )
 
 
-def _is_partial_run(r: Any) -> bool:
-    if isinstance(r, dict):
-        return bool(r.get("job_filter"))
-    return bool(getattr(r, "partial", False))
-
-
-def _filter_attention_runs(runs: list[Any]) -> list[Any]:
-    """Return unresolved failures that need human attention.
-
-    Assuming ``runs`` is ordered newest-first, a ``failed`` or ``timed_out`` run
-    needs attention only when no newer run on the same repository has ``passed``
-    and no newer active or completed run on the same ``(repo, ref)`` supersedes it.
-    """
-    attention: list[Any] = []
-    passed_repos: set[str] = set()
-    seen_refs: set[tuple[str, str]] = set()
-    for r in runs:
-        repo_name = r["repo_name"] if isinstance(r, dict) else r.repo
-        ref = r["requested_ref"] if isinstance(r, dict) else r.ref
-        st = r["status"] if isinstance(r, dict) else r.status
-        key = (repo_name, ref)
-        if st in ("running", "queued"):
-            seen_refs.add(key)
-        elif st == "passed":
-            if _is_partial_run(r):
-                # Only some jobs ran, so this pass doesn't show a failure was fixed.
-                continue
-            passed_repos.add(repo_name)
-            seen_refs.add(key)
-        elif st in ("failed", "timed_out"):
-            if repo_name not in passed_repos and key not in seen_refs:
-                attention.append(r)
-            seen_refs.add(key)
-    return attention
+# "Needs you": shared with /admin/api (admin_views), so both UIs count the same runs.
+_filter_attention_runs = filter_attention_runs
 
 
 def _shell_counts_and_repos(svc: CiService) -> dict[str, Any]:
-    raw_repos = svc.db.list_repos()
-    all_runs = svc.db.list_runs(limit=500)
-    run_counts_by_repo: dict[str, int] = {}
-    status_counts: dict[str, int] = {s: 0 for s in VALID_RUN_STATUSES}
-    for r in all_runs:
-        rname = r["repo_name"]
-        run_counts_by_repo[rname] = run_counts_by_repo.get(rname, 0) + 1
-        st = r["status"]
-        if st in status_counts:
-            status_counts[st] += 1
-
-    att_runs = _filter_attention_runs(all_runs)
-    attention_count = len(att_runs)
-    attention_failed = any(
-        r["status"] in ("failed", "timed_out") for r in att_runs
-    )
-
-    sidebar_repos = []
-    for idx, repo in enumerate(raw_repos):
-        sidebar_repos.append(
-            {
-                "id": repo["id"],
-                "name": repo["name"],
-                "color": PROJECT_PALETTE[idx % len(PROJECT_PALETTE)],
-                "run_count": run_counts_by_repo.get(repo["name"], 0),
-            }
-        )
-
-    tokens = svc.db.list_tokens()
-    active_token_count = sum(1 for t in tokens if not t["revoked_at"])
-    recent_audits = svc.db.list_audit_logs(limit=200)
-    denied_audit_count = sum(
-        1
-        for a in recent_audits
-        if a["result"].startswith(("denied", "unauthorized"))
-    )
-
+    """The sidebar's data for the templates, from the same function as ``/admin/api/shell``."""
+    shell = shell_summary(svc.db)
     return {
-        "sidebar_repos": sidebar_repos,
-        "nav_runs_count": len(all_runs),
-        "nav_attention_count": attention_count,
-        "nav_attention_failed": attention_failed,
-        "nav_repos_count": len(raw_repos),
-        "nav_tokens_count": active_token_count,
-        "nav_denied_count": denied_audit_count,
-        "all_status_counts": status_counts,
-        "all_runs_total": len(all_runs),
+        "sidebar_repos": [
+            {
+                "id": repo.id,
+                "name": repo.name,
+                "color": f"var(--project-{repo.color})",
+                "run_count": repo.run_count,
+            }
+            for repo in shell.repos
+        ],
+        "nav_runs_count": shell.runs,
+        "nav_attention_count": shell.needs_you,
+        "nav_attention_failed": shell.needs_you_failed,
+        "nav_repos_count": shell.repo_count,
+        "nav_tokens_count": shell.active_tokens,
+        "nav_denied_count": shell.blocked_requests,
+        "all_status_counts": shell.status_counts,
+        "all_runs_total": shell.runs,
     }
 
 
@@ -163,13 +99,7 @@ def _render_template(
 ) -> HTMLResponse:
     svc: CiService = request.app.state.service
     signer: CsrfSigner = request.app.state.csrf
-    existing_sid = request.cookies.get(CSRF_COOKIE_NAME)
-    if CsrfSigner.is_valid_session_id(existing_sid):
-        session_id = existing_sid  # type: ignore[assignment]
-        needs_cookie = False
-    else:
-        session_id = signer.generate_session_id()
-        needs_cookie = True
+    session_id, needs_cookie = _csrf_session_id(request)
 
     ctx: dict[str, Any] = {
         "request": request,
@@ -185,15 +115,7 @@ def _render_template(
     resp = HTMLResponse(encode_pieces(pieces), status_code=status_code)
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     if needs_cookie:
-        resp.set_cookie(
-            key=CSRF_COOKIE_NAME,
-            value=session_id,
-            max_age=signer.ttl_seconds,
-            httponly=True,
-            samesite="lax",
-            secure=_is_https_request(request),
-            path="/",
-        )
+        _set_csrf_cookie(resp, request, session_id)
     return resp
 
 
@@ -205,13 +127,7 @@ def _render_login_template(
     status_code: int = 200,
 ) -> HTMLResponse:
     signer: CsrfSigner = request.app.state.csrf
-    existing_sid = request.cookies.get(CSRF_COOKIE_NAME)
-    if CsrfSigner.is_valid_session_id(existing_sid):
-        session_id = existing_sid  # type: ignore[assignment]
-        needs_cookie = False
-    else:
-        session_id = signer.generate_session_id()
-        needs_cookie = True
+    session_id, needs_cookie = _csrf_session_id(request)
 
     ctx: dict[str, Any] = {
         "request": request,
@@ -224,15 +140,7 @@ def _render_login_template(
     )
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     if needs_cookie:
-        resp.set_cookie(
-            key=CSRF_COOKIE_NAME,
-            value=session_id,
-            max_age=signer.ttl_seconds,
-            httponly=True,
-            samesite="lax",
-            secure=_is_https_request(request),
-            path="/",
-        )
+        _set_csrf_cookie(resp, request, session_id)
     return resp
 
 

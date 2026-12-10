@@ -1,9 +1,15 @@
 """The admin JSON API (``/admin/api``), for the admin pages' scripts.
 
-Every route uses the admin pages' access rules (``require_admin_api``), as a router dependency so
-no route can forget it. Errors are ``{"detail", "code"}``. Signed-out and refused clients get
-``401``/``403`` before anything else, including validation errors and unknown URLs. Every
-response is ``Cache-Control: no-store``. ``/api/v1`` errors don't change.
+Every route uses the admin pages' access rules (``require_admin_api``) and, for methods that change
+data, the CSRF and origin checks (``require_admin_api_csrf``), as router dependencies so no route
+can forget them. Errors are ``{"detail", "code"}`` (plus ``fields`` for validation errors, never
+with the submitted values). Signed-out and refused clients get ``401``/``403`` before anything
+else, including validation errors and unknown URLs; requests from other sites get
+``origin_rejected`` before validation too. Every response is ``Cache-Control: no-store`` and
+carries the web interface's build ID (``X-Act-CI-Build``). ``/api/v1`` errors don't change.
+
+Every route declares its ``response_model`` (``admin_api_models``): the React app's types are
+generated from them (``scripts/admin_api_types.py``).
 
 This module also adds frame protection to every HTML page (``SecurityHeadersMiddleware``).
 """
@@ -21,8 +27,26 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from act_ci import live_logs
-from act_ci.admin_auth import AdminApiError, require_admin_api
+from act_ci import __version__, live_logs, spa
+from act_ci.admin_api_models import (
+    AdminError,
+    AdminRunDetails,
+    AdminRunReport,
+    AdminSession,
+    AdminShell,
+    AdminStepLogs,
+    ShellCounts,
+    ShellRepo,
+)
+from act_ci.admin_auth import (
+    AdminApiError,
+    csrf_session_id,
+    require_admin_api,
+    require_admin_api_csrf,
+    set_csrf_cookie,
+)
+from act_ci.admin_views import shell_summary
+from act_ci.security import CsrfSigner
 from act_ci.log_cursors import CURSOR_CHARS
 from act_ci.log_reads import json_response
 from act_ci.models import ApiError
@@ -82,21 +106,72 @@ def _access_problem(request: Request) -> JSONResponse | None:
     return None
 
 
+# A body can fail in many places at once; the first ones are enough to fix it.
+MAX_FIELD_ERRORS = 50
+# Pydantic messages that end with details of the submitted value: keep only the part before.
+_MESSAGES_WITH_VALUE_DETAILS = frozenset({
+    "complex_str_parsing", "date_from_datetime_parsing", "date_parsing",
+    "datetime_from_date_parsing", "datetime_parsing", "get_attribute_error", "json_invalid",
+    "time_delta_parsing", "time_parsing", "url_parsing", "url_syntax_violation", "uuid_parsing",
+})
+_FIXED_MESSAGES = {"union_tag_invalid": "Input tag doesn't match any of the expected tags"}
+_DETAILS_START = re.compile(r"[,:] ")
+# Submitted text shorter than this isn't hidden in messages: it would hide ordinary words.
+MIN_HIDDEN_CHARS = 4
+
+
+def _submitted_strings(value: Any, out: list[str], budget: list[int]) -> None:
+    """The strings inside a submitted value (bounded), to hide from error messages."""
+    if budget[0] <= 0:
+        return
+    budget[0] -= 1
+    if isinstance(value, str):
+        if len(value) >= MIN_HIDDEN_CHARS:
+            out.append(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _submitted_strings(key, out, budget)
+            _submitted_strings(item, out, budget)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _submitted_strings(item, out, budget)
+
+
+def safe_field_error(err: dict[str, Any]) -> dict[str, Any]:
+    """One validation error without the submitted value: ``input`` and ``ctx`` are dropped, and
+    a message that could repeat any of it (a parser's details, a validator's text) loses it."""
+    kind = str(err.get("type", ""))
+    msg = _FIXED_MESSAGES.get(kind) or str(err.get("msg", ""))
+    if kind in _MESSAGES_WITH_VALUE_DETAILS:
+        msg = _DETAILS_START.split(msg, maxsplit=1)[0]
+    submitted: list[str] = []
+    _submitted_strings(err.get("input"), submitted, [1000])
+    for text in sorted(set(submitted), key=len, reverse=True):
+        if text in msg:
+            msg = msg.replace(text, "[hidden]")
+    return {"loc": [str(part) for part in err.get("loc", ())], "msg": msg, "type": kind}
+
+
+def _csrf_problem(request: Request) -> JSONResponse | None:
+    """The CSRF and origin checks' answer if they refuse this request, else ``None``."""
+    try:
+        require_admin_api_csrf(request)
+    except ApiError as denied:
+        return api_error_response(denied)
+    return None
+
+
 def validation_error_response(request: Request, exc: RequestValidationError) -> JSONResponse:
     """A ``422`` with the fields that failed, never the submitted values (``input``, ``ctx``).
 
-    FastAPI can reject a request before the access dependency runs, so check access first."""
-    refused = _access_problem(request)
+    FastAPI can reject a body (malformed JSON) before any dependency runs, so check access, then
+    for a change the origin and CSRF token, first: a client that may not send the request never
+    learns how its body is wrong."""
+    refused = _access_problem(request) or _csrf_problem(request)
     if refused is not None:
         return refused
-    fields = [
-        {
-            "loc": [str(part) for part in err.get("loc", ())],
-            "msg": str(err.get("msg", "")),
-            "type": str(err.get("type", "")),
-        }
-        for err in exc.errors()
-    ]
+    errors = exc.errors()
+    fields = [safe_field_error(err) for err in errors[:MAX_FIELD_ERRORS]]
     return error_response(422, "Invalid request", "invalid_request", fields=fields)
 
 
@@ -136,11 +211,22 @@ def _trailing_slash_response(request: Request) -> JSONResponse:
     return error_response(404, "Not Found", "not_found")
 
 
+def _build_id(scope: Scope) -> str | None:
+    app = scope.get("app")
+    if app is None:
+        return None
+    try:
+        return spa.build_id(app)
+    except Exception:  # noqa: BLE001 - a header must never break the response
+        return None
+
+
 class SecurityHeadersMiddleware:
     """``no-store``, ``nosniff`` and same-origin on every ``/admin/api`` response, and frame
     protection on every HTML page.
 
     Pure ASGI, so it sees the error responses of exception handlers, and streams pass through.
+    ``/admin/api`` responses also get ``X-Act-CI-Build`` when the server has a build.
     Headers a response already sets (such as an artifact download's own CSP) are kept.
     """
 
@@ -162,6 +248,11 @@ class SecurityHeadersMiddleware:
                 if admin_api:
                     for name, value in ADMIN_API_HEADERS:
                         headers[name] = value
+                    # Errors too (401, 403, 404, 500): an old tab learns about an upgrade from
+                    # any answer, and loads the new app at its next navigation.
+                    build = _build_id(scope)
+                    if build is not None:
+                        headers[spa.BUILD_HEADER] = build
                 if headers.get("content-type", "").lower().startswith("text/html"):
                     for name, value in FRAME_HEADERS:
                         if name not in headers:
@@ -182,12 +273,66 @@ class SecurityHeadersMiddleware:
             raise
 
 
-admin_api_router = APIRouter(
-    prefix=ADMIN_API_PREFIX, tags=["admin-api"], dependencies=[Depends(require_admin_api)]
-)
+def new_admin_api_router() -> APIRouter:
+    """A router with ``/admin/api``'s prefix and checks. The app has one (``admin_api_router``);
+    tests use another to add routes of their own."""
+    return APIRouter(
+        prefix=ADMIN_API_PREFIX,
+        tags=["admin-api"],
+        # Access first, then (for changes) origin and CSRF, all before body validation.
+        dependencies=[Depends(require_admin_api), Depends(require_admin_api_csrf)],
+        # In the generated types instead of FastAPI's own 422 body, which /admin/api never sends.
+        responses={
+            "4XX": {"model": AdminError, "description": "Refused or invalid"},
+            "5XX": {"model": AdminError, "description": "Server error"},
+        },
+    )
 
 
-@admin_api_router.get("/runs/{run_id}")
+admin_api_router = new_admin_api_router()
+
+
+@admin_api_router.get("/session", response_model=AdminSession)
+async def admin_session(request: Request, response: Response) -> AdminSession:
+    """A CSRF token for changes, and what the app needs to know about the server.
+
+    Keeps a valid CSRF cookie (sets one only when it's missing or malformed), so tabs that ask
+    at the same time all get tokens that work."""
+    signer: CsrfSigner = request.app.state.csrf
+    session_id, is_new = csrf_session_id(request)
+    if is_new:
+        set_csrf_cookie(response, request, session_id)
+    return AdminSession(
+        csrf_token=signer.issue(session_id=session_id),
+        password_login=getattr(request.app.state, "admin_session", None) is not None,
+        version=__version__,
+        build_id=spa.build_id(request.app),
+    )
+
+
+@admin_api_router.get("/shell", response_model=AdminShell)
+def admin_shell(request: Request) -> AdminShell:
+    """The sidebar's repos and counts, the same as the pages' sidebar (sync: a worker thread)."""
+    shell = shell_summary(request.app.state.service.db)
+    return AdminShell(
+        repos=[
+            ShellRepo(id=r.id, name=r.name, color=r.color, run_count=r.run_count)
+            for r in shell.repos
+        ],
+        counts=ShellCounts(
+            runs=shell.runs,
+            needs_you=shell.needs_you,
+            needs_you_failed=shell.needs_you_failed,
+            repos=shell.repo_count,
+            active_tokens=shell.active_tokens,
+            blocked_requests=shell.blocked_requests,
+        ),
+    )
+
+
+# The run routes build their JSON themselves (in the log read pool for logs): their models
+# describe it for the generated types, and a test checks real responses against them.
+@admin_api_router.get("/runs/{run_id}", response_model=AdminRunDetails)
 def admin_run_details(run_id: str, request: Request) -> Response:
     """Polled: the run, its jobs and steps, without reading any log (sync: a worker thread)."""
     return json_response(
@@ -195,7 +340,7 @@ def admin_run_details(run_id: str, request: Request) -> Response:
     )
 
 
-@admin_api_router.get("/runs/{run_id}/report")
+@admin_api_router.get("/runs/{run_id}/report", response_model=AdminRunReport)
 async def admin_run_report(run_id: str, request: Request) -> Response:
     """The failures summary and kept artifacts, fetched once: it reads every log."""
     return await request.app.state.log_reads.run(_report_response, request, run_id)
@@ -274,7 +419,7 @@ def _parse_steps(raw: str) -> list[live_logs.StepRequest]:
     return wanted
 
 
-@admin_api_router.get("/runs/{run_id}/logs")
+@admin_api_router.get("/runs/{run_id}/logs", response_model=AdminStepLogs)
 async def admin_run_logs(
     run_id: str,
     request: Request,
