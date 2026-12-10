@@ -22,6 +22,13 @@ import { shellQuery } from "./data";
 export interface RunHandlers<R> {
   onSuccess?: (result: R) => void;
   onError?: (error: Error) => void;
+  /**
+   * Called once the request is really sent (not when `run` does nothing because one is in
+   * progress), and `onSettled` once it ends, whatever the outcome, even after the component has
+   * gone: for what outlives the page, such as a pending toast that must not stay pending.
+   */
+  onStart?: () => void;
+  onSettled?: (result: R | undefined, error: Error | null) => void;
 }
 
 export interface Action<V, R> {
@@ -77,6 +84,7 @@ export function useAction<V, R>(
       if (busy.current) return undefined;
       busy.current = true;
       setState({ running: { variables }, error: null });
+      if (handlers?.onStart) follow(handlers.onStart);
       let result: R;
       try {
         result = await latest.current.send(variables);
@@ -86,6 +94,7 @@ export function useAction<V, R>(
         if (mounted.current) setState({ running: null, error });
         refreshAfter(client, latest.current.refresh);
         if (mounted.current) follow(() => handlers?.onError?.(error));
+        if (handlers?.onSettled) follow(() => handlers.onSettled?.(undefined, error));
         return undefined;
       }
       busy.current = false;
@@ -99,6 +108,7 @@ export function useAction<V, R>(
         setState({ running: null, error: null });
         follow(() => handlers?.onSuccess?.(result));
       }
+      if (handlers?.onSettled) follow(() => handlers.onSettled?.(result, null));
       return result;
     },
     [client],

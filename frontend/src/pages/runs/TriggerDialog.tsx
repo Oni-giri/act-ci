@@ -1,6 +1,7 @@
 // Run workflow: the same fields, defaults and hints as the server page's dialog.
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { ActionButton } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { useGo } from "../../lib/nav";
 import { runHref, useTriggerRun, type TriggerRun } from "../../lib/runs";
@@ -67,20 +68,18 @@ export function TriggerDialog({
   const set = <K extends keyof Values>(key: K, value: Values[K]) => setValues((v) => ({ ...v, [key]: value }));
 
   const close = () => {
-    if (trigger.isPending) return;
-    keepTyped.current = trigger.isError;
+    if (trigger.pending) return;
+    keepTyped.current = trigger.error !== null;
     trigger.reset();
     onClose();
   };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (trigger.isPending) return;
-    trigger.mutate(triggerBody(values), {
+    void trigger.run(triggerBody(values), {
       onSuccess: (created) => {
         toast.success(created.merged_into_existing ? `An identical run was already queued: ${created.run.id}` : `Run ${created.run.id} queued`);
         keepTyped.current = false;
-        trigger.reset();
         onClose();
         go(runHref(created.run.id));
       },
@@ -94,12 +93,12 @@ export function TriggerDialog({
       onClose={close}
       footer={
         <>
-          <button type="button" className="om-btn om-btn-g" onClick={close} disabled={trigger.isPending}>
+          <ActionButton off={trigger.pending} onClick={close}>
             Cancel
-          </button>
-          <button type="submit" form={formId} className="om-btn om-btn-p" disabled={trigger.isPending}>
-            {trigger.isPending ? "Queueing…" : "Queue run"}
-          </button>
+          </ActionButton>
+          <ActionButton type="submit" form={formId} variant="primary" off={trigger.pending}>
+            {trigger.pending ? "Queueing…" : "Queue run"}
+          </ActionButton>
         </>
       }
     >

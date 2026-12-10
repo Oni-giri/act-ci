@@ -2,8 +2,9 @@
 // templates/run_detail.html, with live updates (rule 1): run details every 1.5 s while the run
 // is active, then only the logs of the steps shown that may have changed.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { useParams } from "react-router";
+import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { PageLoading } from "../../components/Loading";
@@ -39,6 +40,7 @@ import {
   RunError,
   RunMarks,
   RunRail,
+  RUN_TITLE,
   SlotLifecycle,
   StepsView,
   StopBar,
@@ -108,7 +110,9 @@ function RunDetailsPage({ runId }: { runId: string }) {
             ]}
           />
           <div className="om-page-h act-run-head">
-            <h1 className="om-page-t om-page-t-lg">{title}</h1>
+            <h1 className="om-page-t om-page-t-lg" id={RUN_TITLE} tabIndex={-1}>
+              {title}
+            </h1>
             <div className="act-grow" />
             {details ? (
               <>
@@ -179,21 +183,30 @@ function StatusAnnouncer({ status }: { status: string }) {
   );
 }
 
+/** A header action's button: if it goes while focused (the run's actions changed), the heading takes the focus. */
+function HeaderButton(props: ComponentProps<typeof ActionButton>) {
+  const button = useRef<HTMLButtonElement>(null);
+  useFocusAfterRemoval(button, RUN_TITLE);
+  return <ActionButton ref={button} {...props} />;
+}
+
 function HeaderActions({ details, actions }: { details: RunDetails; actions: RunActions | undefined }) {
   const run = details.run;
   const go = useGo();
   const trigger = useTriggerRun();
   const rerun = useRerunFailed();
   const rerunJobs = actions?.rerun_jobs ?? [];
+  // One header action at a time: both queue runs of this commit.
+  const busy = trigger.pending || rerun.pending;
   return (
     <>
       {actions?.can_rerun_commit ? (
-        <button
-          type="button"
-          className="om-btn om-btn-p"
-          disabled={trigger.isPending}
+        <HeaderButton
+          variant="primary"
+          off={busy}
           onClick={() =>
-            trigger.mutate(rerunCommitBody(run), {
+            void trigger.run(rerunCommitBody(run), {
+              onStart: rerun.reset,
               onSuccess: (created) => {
                 toast.success(
                   created.merged_into_existing ? `An identical run was already queued: ${created.run.id}` : `Run ${created.run.id} queued`,
@@ -203,17 +216,16 @@ function HeaderActions({ details, actions }: { details: RunDetails; actions: Run
             })
           }
         >
-          {trigger.isPending ? "Queueing…" : "Re-run commit"}
-        </button>
+          {trigger.pending ? "Queueing…" : "Re-run commit"}
+        </HeaderButton>
       ) : null}
       {rerunJobs.length > 0 ? (
-        <button
-          type="button"
-          className="om-btn"
-          disabled={rerun.isPending}
+        <HeaderButton
+          off={busy}
           title={`Starts one partial run per failed job (${rerunJobs.join(", ")}) at commit ${run.commit_sha ?? ""}. Jobs a failed job needs run again too.`}
           onClick={() =>
-            rerun.mutate(run.id, {
+            void rerun.run(run.id, {
+              onStart: trigger.reset,
               onSuccess: (result) => {
                 if (result.runs.length === 1) {
                   toast.success(`Run ${result.runs[0]!.id} queued`);
@@ -225,8 +237,8 @@ function HeaderActions({ details, actions }: { details: RunDetails; actions: Run
             })
           }
         >
-          {rerun.isPending ? "Queueing…" : "Rerun failed jobs"}
-        </button>
+          {rerun.pending ? "Queueing…" : "Rerun failed jobs"}
+        </HeaderButton>
       ) : null}
       {trigger.error || rerun.error ? (
         <div className="act-head-error">
@@ -236,4 +248,3 @@ function HeaderActions({ details, actions }: { details: RunDetails; actions: Run
     </>
   );
 }
-

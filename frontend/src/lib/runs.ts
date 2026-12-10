@@ -4,13 +4,14 @@
 
 import {
   queryOptions,
-  useMutation,
   useQuery,
   useQueryClient,
   type Query,
   type QueryClient,
+  type QueryKey,
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useAction } from "./action";
 import { apiRequest, type ApiBody, type ApiOk, type ApiSchema } from "./api";
 import { isSignedOut, subscribeAuth, whenSignedIn } from "./auth";
 import { getQuery, isLoginRequired, polling, whileSignedIn } from "./data";
@@ -95,58 +96,47 @@ async function send<T>(path: string, method: "POST" | "PUT", body?: unknown): Pr
   return apiRequest<T>(path, { method, ...(body === undefined ? {} : { body }) });
 }
 
+/**
+ * A runs action (lib/action.ts): after it, whatever the outcome, the cached run lists and run
+ * details refetch in the background (with `everything`, reports and actions too), so the action is
+ * done when the server answers, not after those refetches.
+ */
+function useRunsAction<V, R>(post: (variables: V) => Promise<R>, everything = false, refresh: readonly QueryKey[] = []) {
+  const client = useQueryClient();
+  return useAction<V, R>(async (variables) => {
+    try {
+      return await post(variables);
+    } finally {
+      refreshRuns(client, everything);
+    }
+  }, undefined, refresh);
+}
+
+const runPath = (runId: string, action: string) => `/runs/${encodeURIComponent(runId)}/${action}`;
+
 /** Run workflow (and Re-run commit). */
 export function useTriggerRun() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (body: TriggerRun) => send<ApiOk<"/admin/api/runs", "post">>("/runs", "POST", body),
-    onSettled: () => {
-      refreshRuns(client);
-    },
-  });
+  return useRunsAction((body: TriggerRun) => send<ApiOk<"/admin/api/runs", "post">>("/runs", "POST", body));
 }
 
 /** Stop a run. The answer says whether it stopped already or is stopping. */
 export function useCancelRun() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (runId: string) => send<Run>(`/runs/${encodeURIComponent(runId)}/cancel`, "POST"),
-    onSettled: () => {
-      refreshRuns(client);
-    },
-  });
+  return useRunsAction((runId: string) => send<Run>(runPath(runId, "cancel"), "POST"));
 }
 
 /** A reused run's Run again: the same commit and settings, never reusing a result. */
 export function useRunAgain() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (runId: string) => send<Run>(`/runs/${encodeURIComponent(runId)}/run-again`, "POST"),
-    onSettled: () => {
-      refreshRuns(client);
-    },
-  });
+  return useRunsAction((runId: string) => send<Run>(runPath(runId, "run-again"), "POST"));
 }
 
 export function useRerunFailed() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (runId: string) =>
-      send<ApiOk<"/admin/api/runs/{run_id}/rerun-failed", "post">>(`/runs/${encodeURIComponent(runId)}/rerun-failed`, "POST"),
-    onSettled: () => {
-      refreshRuns(client);
-    },
-  });
+  return useRunsAction((runId: string) =>
+    send<ApiOk<"/admin/api/runs/{run_id}/rerun-failed", "post">>(runPath(runId, "rerun-failed"), "POST"),
+  );
 }
 
 export function useSetDrain() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (draining: boolean) => send<QueueStatus>("/queue/drain", "PUT", { draining }),
-    onSettled: () => {
-      refreshRuns(client);
-    },
-  });
+  return useRunsAction((draining: boolean) => send<QueueStatus>("/queue/drain", "PUT", { draining }));
 }
 
 export const logRetentionQuery = getQuery("/admin/api/log-retention");
@@ -157,16 +147,12 @@ export function useLogRetention(enabled: boolean) {
 }
 
 export function useClearLogs() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (days: number) =>
-      send<ApiOk<"/admin/api/log-retention/clear", "post">>("/log-retention/clear", "POST", { days }),
-    onSettled: () => {
-      // Clearing logs changes failed tests and artifacts too.
-      refreshRuns(client, true);
-      void client.invalidateQueries({ queryKey: logRetentionQuery.queryKey });
-    },
-  });
+  // Clearing logs changes failed tests and artifacts too.
+  return useRunsAction(
+    (days: number) => send<ApiOk<"/admin/api/log-retention/clear", "post">>("/log-retention/clear", "POST", { days }),
+    true,
+    [logRetentionQuery.queryKey],
+  );
 }
 
 // ---- Run details ----

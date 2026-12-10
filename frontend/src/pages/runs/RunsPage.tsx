@@ -1,7 +1,8 @@
 // Runs (ACT-47): the same tabs, filters, columns, actions and messages as templates/runs.html.
 
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { useSearchParams } from "react-router";
+import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { PageLoading } from "../../components/Loading";
 import { useRefreshError } from "../../lib/data";
@@ -12,9 +13,8 @@ import { formatSeconds, plural, ratioWidths, statusGlyph, statusLabel, triggered
 import { runHref, runsHref, useCancelRun, useRuns, useSetDrain, type Run, type RunsList } from "../../lib/runs";
 import { openSearch } from "../../lib/search";
 import { dialogOpen, isTypingTarget } from "../../lib/shortcuts";
-import { toast } from "../../lib/toasts";
 import { cx, IconIssues, IconSearch, Kbd, Select, StatusTabs, type Status, type TabItem } from "../../omakase";
-import { actionMessage } from "./actionMessage";
+import { toastHandlers } from "./actionMessage";
 import { ClearLogsDialog } from "./ClearLogsDialog";
 import { TriggerDialog } from "./TriggerDialog";
 import "./runs.css";
@@ -64,7 +64,9 @@ export function Component() {
   return (
     <>
       <header className="om-page-h act-runs-head">
-        <h1 className="om-page-t">Workflow runs</h1>
+        <h1 className="om-page-t" id={RUNS_TITLE} tabIndex={-1}>
+          Workflow runs
+        </h1>
         <div className="act-grow" />
         <button type="button" className="om-btn om-btn-g act-search-btn" onClick={openSearch} aria-keyshortcuts="/ Control+K Meta+K">
           <IconSearch size={15} />
@@ -107,33 +109,42 @@ export function Component() {
   );
 }
 
+/** The page's heading: where the focus goes when the button that had it goes. */
+const RUNS_TITLE = "runs-title";
+const DRAIN_TITLE = "drain-title";
+
 function DrainButton() {
   const drain = useSetDrain();
+  const button = useRef<HTMLButtonElement>(null);
+  // Drain mode on: this button goes and the Draining card comes, its heading takes the focus.
+  useFocusAfterRemoval(button, DRAIN_TITLE);
   return (
-    <button
-      type="button"
-      className="om-btn om-btn-g"
+    <ActionButton
+      ref={button}
+      off={drain.pending}
       title="Stop starting new runs so Act-CI can restart without failing any"
-      disabled={drain.isPending}
-      onClick={() => {
-        const t = toast.pending("Turning on drain mode…");
-        drain.mutate(true, {
-          onSuccess: () => t.success("Drain mode on: no new runs start, active runs finish"),
-          onError: (error) => t.error(actionMessage(error, "Couldn't turn on drain mode.")),
-        });
-      }}
+      onClick={() =>
+        void drain.run(
+          true,
+          toastHandlers("Turning on drain mode…", () => "Drain mode on: no new runs start, active runs finish", "Couldn't turn on drain mode."),
+        )
+      }
     >
-      {drain.isPending ? "Draining…" : "Drain"}
-    </button>
+      {drain.pending ? "Draining…" : "Drain"}
+    </ActionButton>
   );
 }
 
 function DrainCard({ queue }: { queue: RunsList["queue"] }) {
   const drain = useSetDrain();
+  const button = useRef<HTMLButtonElement>(null);
+  useFocusAfterRemoval(button, RUNS_TITLE);
   return (
     <section className="om-card" aria-label="Drain mode">
       <div className="om-card-h">
-        <h2 className="om-card-t">Draining</h2>
+        <h2 className="om-card-t" id={DRAIN_TITLE} tabIndex={-1}>
+          Draining
+        </h2>
         {queue.safe_to_restart ? (
           <span className="om-st om-st-ok">Safe to restart</span>
         ) : (
@@ -149,20 +160,15 @@ function DrainCard({ queue }: { queue: RunsList["queue"] }) {
             : "No new runs start. Wait for active runs to finish before you restart; this page checks again every few seconds. "}
           {queue.queued_runs} queued {plural(queue.queued_runs, "run waits", "runs wait")} and will start after the restart, or when you stop draining.
         </p>
-        <button
-          type="button"
-          className="om-btn om-btn-g"
-          disabled={drain.isPending}
-          onClick={() => {
-            const t = toast.pending("Turning off drain mode…");
-            drain.mutate(false, {
-              onSuccess: () => t.success("Drain mode off: queued runs start again"),
-              onError: (error) => t.error(actionMessage(error, "Couldn't turn off drain mode.")),
-            });
-          }}
+        <ActionButton
+          ref={button}
+          off={drain.pending}
+          onClick={() =>
+            void drain.run(false, toastHandlers("Turning off drain mode…", () => "Drain mode off: queued runs start again", "Couldn't turn off drain mode."))
+          }
         >
-          {drain.isPending ? "Stopping…" : "Stop draining"}
-        </button>
+          {drain.pending ? "Stopping…" : "Stop draining"}
+        </ActionButton>
       </div>
     </section>
   );
@@ -416,23 +422,28 @@ export function StepRatio({ passed, failed, total }: { passed: number; failed: n
 
 function StopButton({ runId }: { runId: string }) {
   const cancel = useCancelRun();
+  const button = useRef<HTMLButtonElement>(null);
+  // The run ended (or its row left the list): the page's heading takes the focus.
+  useFocusAfterRemoval(button, RUNS_TITLE);
   return (
-    <button
-      type="button"
-      className="om-btn om-btn-d om-btn-sm"
-      disabled={cancel.isPending}
+    <ActionButton
+      ref={button}
+      variant="danger"
+      size="sm"
+      off={cancel.pending}
       aria-label={`Stop run ${runId}`}
-      onClick={() => {
-        const t = toast.pending(`Stopping run ${runId}…`);
-        cancel.mutate(runId, {
-          onSuccess: (run) =>
-            t.success(run.status === "cancelled" ? `Run ${runId} stopped` : `Stop requested: run ${runId} stops in a moment`),
-          onError: (error) => t.error(actionMessage(error, `Couldn't stop run ${runId}.`)),
-        });
-      }}
+      onClick={() =>
+        void cancel.run(
+          runId,
+          toastHandlers(
+            `Stopping run ${runId}…`,
+            (run) => (run.status === "cancelled" ? `Run ${runId} stopped` : `Stop requested: run ${runId} stops in a moment`),
+            `Couldn't stop run ${runId}.`,
+          ),
+        )
+      }
     >
-      {cancel.isPending ? "Stopping…" : "Stop run"}
-    </button>
+      {cancel.pending ? "Stopping…" : "Stop run"}
+    </ActionButton>
   );
 }
-

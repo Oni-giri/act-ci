@@ -1,6 +1,7 @@
 // The parts of Run details, each the same as its piece of templates/run_detail.html.
 
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
+import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { useAuthState } from "../../lib/auth";
 import { AppLink } from "../../lib/links";
@@ -23,7 +24,7 @@ import { runHref, useCancelRun, useRunAgain, type Run, type RunDetails, type Run
 import { toast } from "../../lib/toasts";
 import { RunSteps, StatusGlyph } from "../../omakase";
 import { LogView } from "./LogView";
-import { actionMessage } from "./actionMessage";
+import { toastHandlers } from "./actionMessage";
 
 function Glyph({ status, label = true }: { status: string; label?: boolean }) {
   return label ? <StatusGlyph status={statusGlyph(status)}>{statusLabel(status)}</StatusGlyph> : <StatusGlyph status={statusGlyph(status)} />;
@@ -77,8 +78,14 @@ export function RunMarks({ details }: { details: RunDetails }) {
   );
 }
 
+/** Run details' heading: where the focus goes when the button that had it goes. */
+export const RUN_TITLE = "run-title";
+
 export function StopBar({ run }: { run: Run }) {
   const cancel = useCancelRun();
+  const button = useRef<HTMLButtonElement>(null);
+  // The run ended, so this bar goes: the page's heading takes the focus.
+  useFocusAfterRemoval(button, RUN_TITLE);
   const text =
     run.status === "queued"
       ? run.wait_reason && run.wait_reason !== "Ready to start"
@@ -89,20 +96,24 @@ export function StopBar({ run }: { run: Run }) {
     <div className="om-card act-bar">
       <span className="om-spin" aria-hidden="true" />
       <span className="act-bar-text">{text}</span>
-      <button
-        type="button"
-        className="om-btn om-btn-d om-btn-sm"
-        disabled={cancel.isPending}
-        onClick={() => {
-          const t = toast.pending("Stopping the run…");
-          cancel.mutate(run.id, {
-            onSuccess: (r) => t.success(r.status === "cancelled" ? "Run stopped" : "Stop requested: the run stops in a moment"),
-            onError: (error) => t.error(actionMessage(error, "Couldn't stop the run.")),
-          });
-        }}
+      <ActionButton
+        ref={button}
+        variant="danger"
+        size="sm"
+        off={cancel.pending}
+        onClick={() =>
+          void cancel.run(
+            run.id,
+            toastHandlers(
+              "Stopping the run…",
+              (r) => (r.status === "cancelled" ? "Run stopped" : "Stop requested: the run stops in a moment"),
+              "Couldn't stop the run.",
+            ),
+          )
+        }
       >
-        {cancel.isPending ? "Stopping…" : "Stop run"}
-      </button>
+        {cancel.pending ? "Stopping…" : "Stop run"}
+      </ActionButton>
     </div>
   );
 }
@@ -151,12 +162,12 @@ export function ReusedCard({ run }: { run: Run }) {
         </span>
         <ActionError error={again.error} />
       </div>
-      <button
-        type="button"
-        className="om-btn om-btn-p om-btn-sm"
-        disabled={again.isPending}
+      <ActionButton
+        variant="primary"
+        size="sm"
+        off={again.pending}
         onClick={() =>
-          again.mutate(run.id, {
+          void again.run(run.id, {
             onSuccess: (next) => {
               toast.success(`Run ${next.id} queued`);
               go(runHref(next.id));
@@ -164,8 +175,8 @@ export function ReusedCard({ run }: { run: Run }) {
           })
         }
       >
-        {again.isPending ? "Queueing…" : "Run again"}
-      </button>
+        {again.pending ? "Queueing…" : "Run again"}
+      </ActionButton>
     </div>
   );
 }
