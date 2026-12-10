@@ -17,7 +17,6 @@ from typing import Any, Iterator
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from playwright.sync_api import expect
 
 from act_ci.db import LOG_CLEARED_PREFIX, STEP_LOG_TRUNCATION_MARKER
 from act_ci.models import TriggerRunRequest
@@ -25,6 +24,14 @@ from act_ci.ui_routes import ADMIN_PRINCIPAL
 from scripts.ui_bench.seed import FAILURE_TEXT
 from tests.browser.conftest import LiveApp, start_live_app
 from tests.browser.test_shell import DESKTOP, PHONE, Watch, _axe, _no_sideways_scroll, _shot
+
+
+def expect(*args: Any, **kwargs: Any) -> Any:
+    """Playwright's expect, imported here, not at the top: Level 1 collects this file without Playwright."""
+    from playwright.sync_api import expect as playwright_expect
+
+    return playwright_expect(*args, **kwargs)
+
 
 pytestmark = pytest.mark.browser
 
@@ -334,9 +341,10 @@ def test_stop_run_without_opening_it(site: Seeded, open_page: Any) -> None:
     page.route(f"**/admin/api/runs/{run_id}/cancel", lambda route: held.append(route))
     button = page.get_by_role("button", name=f"Stop run {run_id}")
     button.click()
-    # Disabled while the server works on it, so a double click sends one request; nothing shows
-    # as done yet.
-    expect(button).to_be_disabled()
+    # Off while the server works on it (aria-disabled, so it keeps the focus), so a double click
+    # sends one request; nothing shows as done yet.
+    expect(button).to_have_attribute("aria-disabled", "true")
+    expect(button).to_be_focused()
     button.click(force=True)
     assert site.run(run_id)["status"] == "queued"
     assert page.get_by_text(f"Run {run_id} stopped").count() == 0
@@ -455,6 +463,71 @@ def test_clear_old_logs_with_hold_to_confirm(site: Seeded, open_page: Any) -> No
     page.get_by_text("Cleared logs from 1 run older than 30 days").wait_for(timeout=5000)
     page.keyboard.up("Space")
     dialog.wait_for(state="detached")
+    assert site.db.get_step_log(old, "build", "1")["log_text"].startswith(LOG_CLEARED_PREFIX)
+
+
+def _focused(page: Any) -> str:
+    """The focused element, as `tag#id "text"`."""
+    return page.evaluate(
+        "() => { const el = document.activeElement;"
+        " return `${el.tagName.toLowerCase()}#${el.id} \"${(el.textContent || '').trim()}\"`; }"
+    )
+
+
+def test_stop_and_clear_old_logs_by_keyboard_keep_the_focus(site: Seeded, open_page: Any) -> None:
+    run_id = site.trigger("beta", ref="stop-by-keyboard")
+    old = site.trigger("beta", ref="ancient-keyboard")
+    site.step(old, "build", "1", "Old", "passed", "old output\n" * 50)
+    site.db.finish_run(old, status="passed", exit_code=0)
+    site.sql("UPDATE runs SET finished_at = '2020-01-01T00:00:00Z' WHERE id = ?", old)
+    page, _ = open_page(f"{site.url}/runs", wait="Workflow runs")
+
+    # Stop: Enter on the row's button. It keeps the focus while the server works on it, a second
+    # Enter sends nothing, and when the run has stopped and the button goes, the page's heading
+    # takes the focus (not the page itself).
+    held: list[Any] = []
+    page.route(f"**/admin/api/runs/{run_id}/cancel", lambda route: held.append(route))
+    stop = page.get_by_role("button", name=f"Stop run {run_id}")
+    stop.focus()
+    page.keyboard.press("Enter")
+    expect(stop).to_have_text("Stopping…")
+    expect(stop).to_have_attribute("aria-disabled", "true")
+    expect(stop).to_be_focused()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(200)
+    assert len(held) == 1
+    held[0].continue_()
+    page.get_by_text(f"Run {run_id} stopped").wait_for()
+    expect(stop).to_have_count(0)
+    _poll(lambda: _focused(page) == 'h1#runs-title "Workflow runs"')
+
+    # Clear old logs: Enter opens it, Space held confirms. The hold button keeps the focus while
+    # it clears; then the dialog closes and gives the focus back to its opener.
+    opener = page.get_by_role("button", name="Clear old logs")
+    opener.focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Clear old logs")
+    hold = dialog.get_by_role("button", name="Hold to clear logs")
+    hold.wait_for()
+    clearing: list[Any] = []
+    page.route("**/admin/api/log-retention/clear", lambda route: clearing.append(route))
+    hold.focus()
+    page.keyboard.down("Space")
+    busy = dialog.get_by_role("button", name="Clearing logs…")
+    busy.wait_for(timeout=5000)
+    page.keyboard.up("Space")
+    expect(busy).to_be_focused()
+    expect(busy).to_have_attribute("aria-disabled", "true")
+    expect(dialog.get_by_role("button", name="Cancel")).to_have_attribute("aria-disabled", "true")
+    # Escape doesn't close it while clearing.
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
+    expect(dialog).to_be_visible()
+    assert len(clearing) == 1
+    clearing[0].continue_()
+    page.get_by_text("Cleared logs from 1 run older than 30 days").wait_for(timeout=5000)
+    dialog.wait_for(state="detached")
+    expect(opener).to_be_focused()
     assert site.db.get_step_log(old, "build", "1")["log_text"].startswith(LOG_CLEARED_PREFIX)
 
 
