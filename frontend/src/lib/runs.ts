@@ -12,7 +12,8 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { apiRequest, type ApiBody, type ApiOk, type ApiSchema } from "./api";
-import { getQuery, polling, whileSignedIn } from "./data";
+import { isSignedOut, subscribeAuth, whenSignedIn } from "./auth";
+import { getQuery, isLoginRequired, polling, whileSignedIn } from "./data";
 import { stepKey, type StepKey, type StepMeta } from "./logMerge";
 import { RunLogStore, type LogFetcher, type LogsResponse, type LogsSnapshot } from "./runLogs";
 import { isActive } from "./runFormat";
@@ -246,10 +247,28 @@ const fetchLogs: LogFetcher = (runId, steps, signal) =>
     { signal },
   );
 
+/**
+ * Signed out isn't a failure (no note, no backoff): the request waits, with nothing sent, until
+ * signed in again, then goes at once. A 401 that signs the tab out while it's sent waits too.
+ */
+export function waitForSignIn(fetcher: LogFetcher): LogFetcher {
+  return async (runId, steps, signal) => {
+    for (;;) {
+      if (isSignedOut()) await whenSignedIn(signal);
+      try {
+        return await fetcher(runId, steps, signal);
+      } catch (error) {
+        if (signal.aborted || !isLoginRequired(error) || !isSignedOut()) throw error;
+      }
+    }
+  };
+}
+
 /** Recently shown runs' logs, so going back to a run shows them at once. */
 const STORES_KEPT = 4;
 const stores = new Map<string, RunLogStore>();
 const watchedClients = new WeakSet<QueryClient>();
+let watchingAuth = false;
 
 export function runLogStore(client: QueryClient, runId: string, fetcher: LogFetcher = fetchLogs): RunLogStore {
   if (!watchedClients.has(client)) {
@@ -266,13 +285,21 @@ export function runLogStore(client: QueryClient, runId: string, fetcher: LogFetc
       }
     });
   }
+  if (!watchingAuth) {
+    watchingAuth = true;
+    // Signed in again: retries waiting from an earlier failure go at once.
+    subscribeAuth(() => {
+      if (isSignedOut()) return;
+      for (const store of stores.values()) store.resume();
+    });
+  }
   let store = stores.get(runId);
   if (store) {
     stores.delete(runId);
     stores.set(runId, store);
     return store;
   }
-  store = new RunLogStore(runId, fetcher);
+  store = new RunLogStore(runId, waitForSignIn(fetcher));
   stores.set(runId, store);
   while (stores.size > STORES_KEPT) {
     const [oldest, old] = stores.entries().next().value as [string, RunLogStore];

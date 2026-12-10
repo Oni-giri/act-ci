@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
-// Live logs through the real useRunLogs: closing every step stops the loading.
+// Live logs through the real useRunLogs: closing every step stops the loading, and a signed-out
+// tab waits for sign-in (no failure, no backoff), then loads at once.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StepsView } from "../pages/runs/RunParts";
 import { ApiError } from "./api";
-import { LOGIN_REQUIRED, isSignedOut, resetAppBlock } from "./auth";
+import { LOGIN_REQUIRED, isSignedOut, noteSignedIn, noteSignedOut, resetAppBlock } from "./auth";
 import { stepKey, type StepKey } from "./logMerge";
 import type { LogFetcher, LogsResponse, LogsSnapshot } from "./runLogs";
 import { resetRunLogStores, runLogStore, useRunLogs, type RunDetails } from "./runs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 
 function details(steps: string[], logChars: number): RunDetails {
   return {
@@ -101,5 +105,72 @@ describe("useRunLogs", () => {
     }
     expect(s.calls).toHaveLength(1);
     expect(snapshot.loading.size).toBe(0);
+  });
+
+  it("waits for sign-in with no failure, then loads open steps at once", async () => {
+    const s = server("hello\n", Infinity);
+    runLogStore(client, "r1", s.fetcher);
+    let shown: ReadonlySet<StepKey> = new Set([stepKey("build", "a")]);
+    const render = mount(() => details(["a", "b"], 6), () => shown);
+    await render();
+    await flush();
+    expect(s.calls).toEqual(["a"]);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    act(() => noteSignedOut());
+    // A step opened while signed out: nothing is sent, nothing failed, no retry is waiting.
+    shown = new Set([stepKey("build", "a"), stepKey("build", "b")]);
+    await render();
+    await act(async () => void (await Promise.resolve()));
+    expect(s.calls).toEqual(["a"]);
+    expect(snapshot.error).toBe(null);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Signed in again: b loads at once, with no timer to wait for.
+    await act(async () => noteSignedIn());
+    await act(async () => void (await Promise.resolve()));
+    vi.useRealTimers();
+    await flush();
+    expect(s.calls).toEqual(["a", "b"]);
+    expect(snapshot.logs.get(stepKey("build", "b"))?.text).toBe("hello\n");
+    expect(snapshot.error).toBe(null);
+  });
+
+  it("a retry waiting from an earlier failure goes at once on signing in again", async () => {
+    let fail = true;
+    const s = server("hello\n", Infinity);
+    const fetcher: LogFetcher = (id, steps, signal) => {
+      if (fail) return Promise.reject(new ApiError(500, "Boom", "server_error"));
+      return s.fetcher(id, steps, signal);
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    runLogStore(client, "r1", fetcher);
+    const render = mount(() => details(["a"], 6), () => new Set([stepKey("build", "a")]));
+    await render();
+    await act(async () => void (await Promise.resolve()));
+    expect(snapshot.error).not.toBe(null);
+    expect(vi.getTimerCount()).toBe(1);
+
+    fail = false;
+    act(() => noteSignedOut());
+    await act(async () => noteSignedIn());
+    await act(async () => void (await Promise.resolve()));
+    vi.useRealTimers();
+    await flush();
+    expect(s.calls).toEqual(["a"]);
+    expect(snapshot.error).toBe(null);
+  });
+});
+
+describe("StepsView", () => {
+  it("shows no failure note while signed out", async () => {
+    const logs: LogsSnapshot = { logs: new Map(), loading: new Set(), error: new Error("x") };
+    const container = document.createElement("div");
+    root = createRoot(container);
+    const view = () => <StepsView details={details(["a"], 6)} open={new Set()} onToggle={() => {}} logs={logs} />;
+    await act(async () => root.render(view()));
+    expect(container.textContent).toContain("Couldn't load some logs");
+    await act(async () => noteSignedOut());
+    expect(container.textContent).not.toContain("Couldn't load some logs");
   });
 });

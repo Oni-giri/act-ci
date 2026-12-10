@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import { ActionError } from "../../components/ActionError";
+import { useAuthState } from "../../lib/auth";
 import { AppLink } from "../../lib/links";
 import { plainLines, plainOutput, stepKey, type StepKey, type StepLog } from "../../lib/logMerge";
 import { useGo } from "../../lib/nav";
@@ -369,6 +370,7 @@ export function StepsView({
   onToggle: (key: StepKey) => void;
   logs: LogsSnapshot;
 }) {
+  const failed = useLogsFailed(logs);
   if (details.jobs.length === 0) {
     return (
       <div className="om-empty">
@@ -378,7 +380,7 @@ export function StepsView({
   }
   return (
     <>
-      {logs.error ? (
+      {failed ? (
         <p className="act-refresh-note" role="status">
           Couldn't load some logs. It'll try again.
         </p>
@@ -449,7 +451,14 @@ function StepLogBody({ log, label, running }: { log: StepLog | undefined; label:
   return <LogView lines={log.lines} text={() => log.text} chars={log.text.length} label={label} follow={running} />;
 }
 
+/** The last log request failed. Not while signed out: the banner says so, and logs wait for sign-in. */
+function useLogsFailed(logs: LogsSnapshot): boolean {
+  const auth = useAuthState();
+  return logs.error != null && !auth.signedOut && auth.block === null;
+}
+
 export function PlainOutput({ details, logs }: { details: RunDetails; logs: LogsSnapshot }) {
+  const failed = useLogsFailed(logs);
   const map = logs.logs;
   const lines = useMemo(() => plainLines(details.jobs, map), [details.jobs, map]);
   const chars = useMemo(() => {
@@ -464,10 +473,10 @@ export function PlainOutput({ details, logs }: { details: RunDetails; logs: Logs
         <h2 className="om-card-t" id="run-raw-t">
           Combined plain-text log
         </h2>
-        {loading && !logs.error ? <span className="om-hint act-push">Loading…</span> : null}
+        {loading && !failed ? <span className="om-hint act-push">Loading…</span> : null}
       </div>
       <div className="om-card-b">
-        {logs.error ? (
+        {failed ? (
           <p className="act-refresh-note" role="status">
             Couldn't load some logs. It'll try again.
           </p>

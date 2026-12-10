@@ -9,7 +9,8 @@
 // - Late answers (to a cursor the step no longer has) change nothing.
 // - Each round works from the latest input, so a step closed meanwhile isn't asked for again.
 // - A failed request is tried again later (longer each time, up to 30 s), never while the tab
-//   is hidden; updates in between only note the new input, so the wait holds.
+//   is hidden; updates in between only note the new input, so the wait holds. Signed out isn't
+//   a failure: the fetcher waits for sign-in (lib/runs.ts), and `resume` cuts a wait short then.
 // - Steps still incomplete after MAX_ROUNDS go on after a short pause, so a finished run's logs
 //   don't stay partial.
 
@@ -116,6 +117,13 @@ export class RunLogStore {
       return;
     }
     void this.loop();
+  }
+
+  /** Signed in again: a retry waiting from an earlier failure goes now (not while hidden). */
+  resume(): void {
+    if (this.retryTimer === null || this.env.hidden()) return;
+    this.clearRetry();
+    if (this.latest) this.sync(this.latest);
   }
 
   /** Stops for good: nothing more is sent, answers still out are dropped. */
