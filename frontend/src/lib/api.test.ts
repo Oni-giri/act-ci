@@ -5,8 +5,11 @@ import {
   LOGIN_RELOAD_INTERVAL_MS,
   LOGIN_RELOAD_KEY,
   reloadForLoginRedirect,
+  resetCsrfState,
+  setCsrfToken,
   type ApiDeps,
 } from "./api";
+import { resetAppBlock } from "./auth";
 import { browser } from "./browser";
 import { buildChanged, resetBuildState } from "./build";
 import { isLoginRedirect } from "./data";
@@ -35,6 +38,8 @@ const json = (body: unknown, init: ResponseInit = {}) =>
 
 afterEach(() => {
   resetBuildState(null);
+  resetCsrfState();
+  resetAppBlock();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -50,11 +55,13 @@ describe("apiRequest", () => {
   });
 
   it("sends JSON bodies", async () => {
+    setCsrfToken("token-1");
     const d = deps(new Response(null, { status: 204 }));
     await expect(apiRequest("/runs", { method: "POST", body: { repo: "a" } }, d)).resolves.toBeUndefined();
     const init = d.fetch.mock.calls[0]![1] as RequestInit;
     expect(init.body).toBe('{"repo":"a"}');
     expect((init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    expect((init.headers as Record<string, string>)["X-CSRF-Token"]).toBe("token-1");
   });
 
   it("turns error bodies into ApiError with the server's code", async () => {

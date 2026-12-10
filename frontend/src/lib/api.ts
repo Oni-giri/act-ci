@@ -1,10 +1,58 @@
 // The only code that talks to /admin/api. Pages never call it directly; they use the data hooks
 // in data.ts (rule 6 of the frontend plan).
+//
+// - Every response's X-Act-CI-Build is noted (build.ts), errors included, so an old tab loads the
+//   new app at its next navigation (buildWatch.ts).
+// - Actions (POST, PUT, DELETE) send X-CSRF-Token. The token comes from GET /session and is kept
+//   in memory only (never in the query cache). When the server answers 403 csrf_invalid (the token
+//   or its cookie expired), the action gets a new token and is sent once more: the server refused
+//   it before doing anything. No other error is ever retried.
+// - 401 login_required and 403 access_refused stop the whole app (auth.ts).
 
+import { useSyncExternalStore } from "react";
+import type { components, paths } from "../api/types";
+import { ACCESS_REFUSED, appBlock, blockApp, LOGIN_REQUIRED } from "./auth";
 import { browser } from "./browser";
 import { BUILD_HEADER, noteServerBuild } from "./build";
 
 export const API_BASE = "/admin/api";
+export const CSRF_HEADER = "X-CSRF-Token";
+export const CSRF_INVALID = "csrf_invalid";
+export const ORIGIN_REJECTED = "origin_rejected";
+
+// ---- Types generated from the server's schema (src/api/types.ts) ----
+
+/** A response or request model of the admin API, by name: ApiSchema<"AdminShell">. */
+export type ApiSchema<N extends keyof components["schemas"]> = components["schemas"][N];
+type Method = "get" | "post" | "put" | "delete" | "patch";
+/** Every admin API URL template, such as "/admin/api/runs/{run_id}". */
+export type ApiPath = keyof paths;
+/** The JSON a route answers with on success. */
+export type ApiOk<P extends ApiPath, M extends Method = "get"> = paths[P][M] extends {
+  responses: { 200: { content: { "application/json": infer T } } };
+}
+  ? T
+  : never;
+/** The JSON body a route takes, or undefined. */
+export type ApiBody<P extends ApiPath, M extends Method> = paths[P][M] extends {
+  requestBody?: { content: { "application/json": infer B } };
+}
+  ? B
+  : undefined;
+type ParamNames<S extends string> = S extends `${string}{${infer N}}${infer Rest}` ? N | ParamNames<Rest> : never;
+/** The values for a template's {placeholders}, or undefined when it has none. */
+export type ApiParams<P extends string> = [ParamNames<P>] extends [never] ? undefined : Record<ParamNames<P>, string>;
+
+/** The path to pass to apiRequest for a template: "/admin/api/runs/{run_id}" -> "/runs/run_1". */
+export function apiPath<P extends ApiPath>(template: P, ...[params]: ApiParams<P> extends undefined ? [] : [ApiParams<P>]): string {
+  if (!template.startsWith(API_BASE + "/")) throw new Error(`Not an admin API URL: ${template}`);
+  const values = (params ?? {}) as Record<string, string>;
+  return template.slice(API_BASE.length).replace(/\{([^}]+)\}/g, (_, name: string) => {
+    const value = values[name];
+    if (value === undefined || value === "") throw new Error(`No value for {${name}} in ${template}`);
+    return encodeURIComponent(value);
+  });
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -24,6 +72,11 @@ export interface ApiRequestInit {
   method?: "GET" | "POST" | "PUT" | "DELETE";
   body?: unknown;
   signal?: AbortSignal;
+  /**
+   * For GET requests made for an action (the CSRF token): a login proxy's redirect is reported
+   * like an action's, without reloading the page.
+   */
+  forAction?: boolean;
 }
 
 export interface ApiDeps {
@@ -75,13 +128,37 @@ export async function apiRequest<T>(
   if (!path.startsWith("/") || path.startsWith("//")) {
     throw new Error(`API paths start with one "/": ${path}`);
   }
+  // Nothing more to send once the login has ended or access was refused (auth.ts).
+  const blocked = appBlock();
+  if (blocked) throw new ApiError(blocked.code === LOGIN_REQUIRED ? 401 : 403, blocked.message, blocked.code);
+  const method = init.method ?? "GET";
+  if (method === "GET") return readResponse<T>(await send(path, method, init, deps, null), method, init, deps);
+  let token = await csrfToken(deps, init.signal);
+  let response = await send(path, method, init, deps, token);
+  if (response.status === 403 && response.type !== "opaqueredirect") {
+    const error = await toApiError(response);
+    if (error.code !== CSRF_INVALID) throw handleError(error);
+    // Refused before doing anything, so sending it once more is safe. Never twice.
+    token = await freshCsrfToken(deps, token);
+    response = await send(path, method, init, deps, token);
+  }
+  return readResponse<T>(response, method, init, deps);
+}
+
+async function send(
+  path: string,
+  method: string,
+  init: ApiRequestInit,
+  deps: ApiDeps,
+  token: string | null,
+): Promise<Response> {
   const headers: Record<string, string> = { Accept: "application/json" };
   let body: string | undefined;
   if (init.body !== undefined) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(init.body);
   }
-  const method = init.method ?? "GET";
+  if (token !== null) headers[CSRF_HEADER] = token;
   const response = await deps.fetch(API_BASE + path, {
     method,
     headers,
@@ -92,10 +169,15 @@ export async function apiRequest<T>(
     cache: "no-store",
     signal: init.signal,
   });
+  noteServerBuild(response.headers.get(BUILD_HEADER));
+  return response;
+}
+
+async function readResponse<T>(response: Response, method: string, init: ApiRequestInit, deps: ApiDeps): Promise<T> {
   if (response.type === "opaqueredirect") {
     // An action (POST, PUT, DELETE) never reloads: the user would lose what they typed. Its form
     // shows the error with a "Sign in again" link (components/ActionError.tsx).
-    if (method !== "GET") {
+    if (method !== "GET" || init.forAction) {
       throw new ApiError(
         0,
         "Your login has expired, so this wasn't saved. Sign in again, then try again.",
@@ -111,10 +193,83 @@ export async function apiRequest<T>(
       LOGIN_REDIRECT,
     );
   }
-  noteServerBuild(response.headers.get(BUILD_HEADER));
-  if (!response.ok) throw await toApiError(response);
+  if (!response.ok) throw handleError(await toApiError(response));
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+/** Stops the app for the errors that mean it can't go on (auth.ts). */
+function handleError(error: ApiError): ApiError {
+  if ((error.status === 401 && error.code === LOGIN_REQUIRED) || (error.status === 403 && error.code === ACCESS_REFUSED)) {
+    setCsrfToken(null);
+    blockApp({ code: error.code, message: error.message });
+  }
+  return error;
+}
+
+// ---- The CSRF token (memory only) ----
+
+export type AdminSession = ApiSchema<"AdminSession">;
+
+let csrf: string | null = null;
+let csrfLoading: Promise<string> | null = null;
+const csrfListeners = new Set<() => void>();
+
+export function currentCsrfToken(): string | null {
+  return csrf;
+}
+
+export function setCsrfToken(token: string | null): void {
+  if (token === csrf) return;
+  csrf = token;
+  for (const listener of [...csrfListeners]) listener();
+}
+
+/** The current token, for a real form that posts to the server (logout, backup download). */
+export function useCsrfToken(): string | null {
+  return useSyncExternalStore(
+    (listener) => {
+      csrfListeners.add(listener);
+      return () => csrfListeners.delete(listener);
+    },
+    currentCsrfToken,
+    currentCsrfToken,
+  );
+}
+
+/** GET /session, keeping its CSRF token. */
+export async function loadSession(
+  deps: ApiDeps = browserDeps(),
+  init: { signal?: AbortSignal; forAction?: boolean } = {},
+): Promise<AdminSession> {
+  const session = await apiRequest<AdminSession>("/session", init, deps);
+  setCsrfToken(session.csrf_token);
+  return session;
+}
+
+function csrfToken(deps: ApiDeps, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  return csrf !== null ? Promise.resolve(csrf) : freshCsrfToken(deps, null);
+}
+
+/**
+ * A token other than `stale`: the current one if something already replaced it, else a new one
+ * from /session. Requests that fail together share one /session request.
+ */
+function freshCsrfToken(deps: ApiDeps, stale: string | null): Promise<string> {
+  if (csrf !== null && csrf !== stale) return Promise.resolve(csrf);
+  csrfLoading ??= loadSession(deps, { forAction: true })
+    .then((session) => session.csrf_token)
+    .finally(() => {
+      csrfLoading = null;
+    });
+  return csrfLoading;
+}
+
+/** For tests only. */
+export function resetCsrfState(): void {
+  csrf = null;
+  csrfLoading = null;
 }
 
 async function toApiError(response: Response): Promise<ApiError> {

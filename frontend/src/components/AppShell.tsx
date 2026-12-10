@@ -1,9 +1,14 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Outlet, useLocation, useNavigation } from "react-router";
+import { useAppBlock } from "../lib/auth";
 import { AppLink } from "../lib/links";
+import { BlockedPage } from "./BlockedPage";
 
-/** The layout around every page. The full sidebar and search come with the admin API (ACT-46). */
+/** The layout around every page. The full sidebar and search come in ACT-46's second phase. */
 export function AppShell() {
+  // Signed out or refused: one full-page message instead of any page (lib/auth.ts).
+  const block = useAppBlock();
+  if (block) return <BlockedPage block={block} />;
   return (
     <div className="om-shell">
       <Header />
