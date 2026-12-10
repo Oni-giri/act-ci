@@ -68,6 +68,10 @@ class AdminQueueLimitsUpdate(AdminQueueLimits):
     """A change to a token's queue limits. A field left out keeps its saved value, so a page
     sends only what was changed and never overwrites a newer value it didn't show."""
 
+    queue_priority: StrictInt | _Typed | None = Field(
+        default=None, description="Left out or null: keep the saved one."
+    )
+
 
 class AdminTokenCreate(AdminQueueLimits):
     name: str = Field(max_length=512)

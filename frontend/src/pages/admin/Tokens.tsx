@@ -19,6 +19,7 @@ import {
   type NewToken,
   type QueueLimits,
 } from "../../lib/admin";
+import { useDraft } from "../../lib/adminDraft";
 import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";
@@ -341,20 +342,24 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
   const revoke = useRevokeToken(token.id);
   const status = useRef<HTMLSpanElement>(null);
   const active = !token.revoked_at;
-  // What's typed; set again from the server's values when they change (a confirmed save, a
-  // refresh). A failed save keeps it.
-  const [maxRuns, setMaxRuns] = useState(String(token.max_active_runs ?? ""));
-  const [priority, setPriority] = useState(String(token.queue_priority));
-  useEffect(() => {
-    setMaxRuns(String(token.max_active_runs ?? ""));
-    setPriority(String(token.queue_priority));
-  }, [token.max_active_runs, token.queue_priority]);
+  // Each field shows the server's value until edited (a refresh updates the others), and a save
+  // sends only the edited ones. A failed save keeps what's typed.
+  const maxRuns = useDraft(String(token.max_active_runs ?? ""));
+  const priority = useDraft(String(token.queue_priority));
   const saveLimits = async (event: FormEvent) => {
     event.preventDefault();
     revoke.reset();
-    const body: QueueLimits = { max_active_runs: wholeOrBlank(maxRuns), queue_priority: wholeOrBlank(priority) ?? 0 };
+    const sent = [maxRuns.edit, priority.edit] as const;
+    const body: QueueLimits = {
+      ...(maxRuns.dirty ? { max_active_runs: wholeOrBlank(maxRuns.value) } : {}),
+      ...(priority.dirty ? { queue_priority: wholeOrBlank(priority.value) ?? 0 } : {}),
+    };
     const result = await save.run(body);
-    if (result) toast.success(`Queue settings saved for ${token.name}`);
+    if (result) {
+      maxRuns.settle(sent[0]);
+      priority.settle(sent[1]);
+      toast.success(`Queue settings saved for ${token.name}`);
+    }
   };
   const doRevoke = async () => {
     save.reset();
@@ -393,8 +398,8 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
                 max={limits.max_active_runs_max}
                 step={1}
                 className="om-fld om-mono act-adm-num"
-                value={maxRuns}
-                onChange={(e) => setMaxRuns(e.target.value)}
+                value={maxRuns.value}
+                onChange={(e) => maxRuns.set(e.target.value)}
                 placeholder="No limit"
                 title="Max active runs"
               />
@@ -409,8 +414,8 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
                 max={limits.priority_max}
                 step={1}
                 className="om-fld om-mono act-adm-num act-adm-num-sm"
-                value={priority}
-                onChange={(e) => setPriority(e.target.value)}
+                value={priority.value}
+                onChange={(e) => priority.set(e.target.value)}
                 title="Queue priority"
               />
               <Button type="submit" size="sm" disabled={save.pending} aria-label={`Save queue limits for ${token.name}`}>

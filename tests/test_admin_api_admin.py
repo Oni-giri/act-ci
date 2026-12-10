@@ -545,8 +545,9 @@ def test_saves_keep_every_field_they_leave_out(gh: TestClient, gh_app: FastAPI) 
     assert (one["max_active_runs"], one["queue_priority"]) == (3, 7)
     two = _send(gh, "PUT", q, {"max_active_runs": 9}).json()
     assert (two["max_active_runs"], two["queue_priority"]) == (9, 7)
-    # An explicit null still means no limit.
-    assert _send(gh, "PUT", q, {"max_active_runs": None}).json()["max_active_runs"] is None
+    # An explicit null still means no limit; a null priority keeps it.
+    three = _send(gh, "PUT", q, {"max_active_runs": None, "queue_priority": None}).json()
+    assert (three["max_active_runs"], three["queue_priority"]) == (None, 7)
 
 
 def test_impact_settings_keep_the_field_left_out(api: TestClient, app_instance: FastAPI) -> None:

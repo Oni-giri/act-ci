@@ -153,7 +153,7 @@ def admin_token_queue_limits(
         svc.set_token_queue_limits_admin(
             token_id,
             max_active_runs=body.max_active_runs if "max_active_runs" in sent else saved.max_active_runs,
-            queue_priority=body.queue_priority if "queue_priority" in sent else saved.queue_priority,
+            queue_priority=saved.queue_priority if body.queue_priority is None else body.queue_priority,
         )
     return _get_token(svc.db, token_id)
 

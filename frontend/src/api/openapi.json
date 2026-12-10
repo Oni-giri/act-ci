@@ -1926,10 +1926,13 @@
               {
                 "type": "string",
                 "maxLength": 32
+              },
+              {
+                "type": "null"
               }
             ],
             "title": "Queue Priority",
-            "default": 0
+            "description": "Left out or null: keep the saved one."
           }
         },
         "additionalProperties": false,

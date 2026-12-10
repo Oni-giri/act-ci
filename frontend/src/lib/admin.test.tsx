@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Component as GitHubPage } from "../pages/admin/GitHub";
+import { Component as ImpactPage } from "../pages/admin/Impact";
 import { Component as TokensPage } from "../pages/admin/Tokens";
 import {
   activityHref,
@@ -13,8 +14,11 @@ import {
   formatBytes,
   formatRate,
   formatWait,
+  githubQuery,
   impactDays,
+  impactQuery,
   lastActivityOffset,
+  tokensQuery,
   wholeOrBlank,
 } from "./admin";
 import { resetCsrfState } from "./api";
@@ -368,3 +372,137 @@ describe("fork-commit approval", () => {
   });
 });
 
+
+// ---- Forms follow the server until edited ----
+
+const field = (el: HTMLElement, selector: string) => el.querySelector(selector) as HTMLInputElement;
+/** The server's data changed (a refresh): put it in the cache, and let the page render it. */
+async function serverSays(client: QueryClient, key: readonly unknown[], data: unknown) {
+  await act(async () => void client.setQueryData(key, data));
+  await flush(2);
+}
+const bodyOf = (url: string) => JSON.parse(sent.filter((r) => r.url === url && r.method === "PUT").at(-1)!.body);
+
+describe("forms show the server's current values", () => {
+  const REPO = { id: 4, name: "app", github_repo: "example/app", pr_auto_run: false, post_statuses: false };
+  const gh = (settings: Partial<typeof SETTINGS>, repo: Partial<typeof REPO> = {}) => ({
+    settings: { ...SETTINGS, has_webhook_secret: true, ...settings },
+    repos: [{ ...REPO, ...repo }],
+    waiting: [],
+    recent: [],
+  });
+
+  it("GitHub: a refresh updates every untouched field, keeps an edited one, and saves send only edits", async () => {
+    stubServer((method, url, body) => {
+      if (method === "GET" && url === "/admin/api/github") return json(gh({}));
+      if (method === "PUT" && url === "/admin/api/github/settings") {
+        return json({ ...SETTINGS, has_webhook_secret: true, has_status_token: true, webhook_enabled: true,
+          public_base_url: JSON.parse(body).public_base_url ?? "https://ci.example.com" });
+      }
+      if (method === "PUT" && url === "/admin/api/github/webhook-settings") {
+        return json({ ...SETTINGS, has_webhook_secret: true, webhook_enabled: true, public_base_url: "https://ci.example.com" });
+      }
+      if (method === "PUT" && url === "/admin/api/github/repos/4") return json({ ...REPO, pr_auto_run: true, post_statuses: true });
+      return json({ detail: "nope", code: "not_found" }, 404);
+    });
+    const { client, el } = await mount("/github", GitHubPage);
+    const webhookBox = () => field(el, "#gh-webhook-secret").closest("form")!.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(field(el, "#gh-base-url").value).toBe("");
+    expect(webhookBox().checked).toBe(false);
+
+    // Changed elsewhere: every field follows.
+    await serverSays(client, githubQuery.queryKey, gh({ public_base_url: "https://ci.example.com", webhook_enabled: true }, { pr_auto_run: true, post_statuses: true }));
+    expect(field(el, "#gh-base-url").value).toBe("https://ci.example.com");
+    expect(webhookBox().checked).toBe(true);
+    expect(field(el, 'input[aria-label="Run new PR commits for app"]').checked).toBe(true);
+    expect(field(el, 'input[aria-label="Post results for app"]').checked).toBe(true);
+
+    // Saving a token, or the webhook secret, leaves the link and the webhook's state alone.
+    type(field(el, "#gh-status-token"), STATUS_TOKEN);
+    await submit(field(el, "#gh-status-token").closest("form"));
+    expect(bodyOf("/admin/api/github/settings")).toEqual({
+      read_token: "", clear_read_token: false, status_token: STATUS_TOKEN, clear_status_token: false,
+    });
+    type(field(el, "#gh-webhook-secret"), WEBHOOK_SECRET);
+    await submit(field(el, "#gh-webhook-secret").closest("form"));
+    expect(bodyOf("/admin/api/github/webhook-settings")).toEqual({ secret: WEBHOOK_SECRET });
+    expect(webhookBox().checked).toBe(true);
+
+    // An edited field is kept through a refresh; the others still follow; a save sends the edit.
+    type(field(el, "#gh-base-url"), "https://mine.example");
+    await act(async () => (field(el, 'input[aria-label="Post results for app"]')).click());
+    await serverSays(client, githubQuery.queryKey, gh({ public_base_url: "https://other.example", webhook_enabled: false }, { pr_auto_run: false, post_statuses: true }));
+    expect(field(el, "#gh-base-url").value).toBe("https://mine.example");
+    expect(webhookBox().checked).toBe(false);
+    expect(field(el, 'input[aria-label="Run new PR commits for app"]').checked).toBe(false);
+    expect(field(el, 'input[aria-label="Post results for app"]').checked).toBe(false);
+    await submit(field(el, "#gh-base-url").closest("form"));
+    expect(bodyOf("/admin/api/github/settings")).toMatchObject({ public_base_url: "https://mine.example" });
+    await act(async () => (el.querySelector('button[aria-label="Save GitHub options for app"]') as HTMLButtonElement).click());
+    await flush();
+    expect(bodyOf("/admin/api/github/repos/4")).toEqual({ post_statuses: false });
+    // Once saved, they follow the server again.
+    await serverSays(client, githubQuery.queryKey, gh({ public_base_url: "https://later.example" }));
+    expect(field(el, "#gh-base-url").value).toBe("https://later.example");
+    expect(field(el, 'input[aria-label="Post results for app"]').checked).toBe(false);
+  });
+
+  it("Impact: the rate and the repositories follow the server until edited", async () => {
+    const impact = (rate: number | null, repoIds: number[]) => ({
+      days: 30, since: "2026-11-10T00:00:00Z", slot_count: 1,
+      waits: { runs: 0, average_seconds: 0, median_seconds: 0, p95_seconds: 0, max_seconds: 0, waited_over_minute: 0 },
+      full_capacity_seconds: 0, full_capacity_share: 0, waiting_seconds: 0, replaced_runs: 0, reused_runs: 0,
+      cost: { configured: rate !== null && repoIds.length > 0, rate_per_minute: rate, repo_ids: repoIds, runs: 0, jobs: 0,
+        minutes: 0, cost: rate === null ? null : 0, repos: [] },
+      window_choices: [7, 30, 90, 365],
+      repos: [{ id: 1, name: "one" }, { id: 2, name: "two" }],
+    });
+    stubServer((method, url, body) => {
+      if (method === "GET" && url === "/admin/api/impact?days=30") return json(impact(null, []));
+      if (method === "PUT" && url === "/admin/api/impact/settings?days=30") return json(impact(0.01, JSON.parse(body).repo_ids));
+      return json({ detail: "nope", code: "not_found" }, 404);
+    });
+    const { client, el } = await mount("/impact", ImpactPage);
+    const box = (id: number) => field(el, `input[name="repo_ids"][value="${id}"]`);
+    expect(field(el, "#impact-rate").value).toBe("");
+    await serverSays(client, impactQuery(30).queryKey, impact(0.008, [1]));
+    expect(field(el, "#impact-rate").value).toBe("0.008");
+    expect([box(1).checked, box(2).checked]).toEqual([true, false]);
+
+    // Ticking a repository keeps it ticked through a refresh, which still updates the rate and the other box.
+    await act(async () => box(2).click());
+    await serverSays(client, impactQuery(30).queryKey, impact(0.01, []));
+    expect(field(el, "#impact-rate").value).toBe("0.01");
+    expect([box(1).checked, box(2).checked]).toEqual([false, true]);
+    await submit(field(el, "#impact-rate").closest("form"));
+    expect(bodyOf("/admin/api/impact/settings?days=30")).toEqual({ repo_ids: [2] });
+
+    // An edited rate is kept; the repositories follow again after the save.
+    type(field(el, "#impact-rate"), "0.5");
+    await serverSays(client, impactQuery(30).queryKey, impact(0.02, [1, 2]));
+    expect(field(el, "#impact-rate").value).toBe("0.5");
+    expect([box(1).checked, box(2).checked]).toEqual([true, true]);
+    await submit(field(el, "#impact-rate").closest("form"));
+    expect(bodyOf("/admin/api/impact/settings?days=30")).toEqual({ rate_per_minute: "0.5" });
+  });
+
+  it("API tokens: queue limits follow the server until edited, and a save sends only the edit", async () => {
+    stubServer((method, url, body) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [TOKEN_ROW], limits: LIMITS });
+      if (method === "PUT" && url === "/admin/api/tokens/7/queue") return json({ ...TOKEN_ROW, max_active_runs: 5, ...JSON.parse(body) });
+      return json({ detail: "nope", code: "not_found" }, 404);
+    });
+    const { client, el } = await mount("/tokens", TokensPage);
+    const max = () => field(el, 'table input[name="max_active_runs"]');
+    const pri = () => field(el, 'table input[name="queue_priority"]');
+    expect([max().value, pri().value]).toEqual(["2", "1"]);
+    const tokens = (row: { max_active_runs: number | null; queue_priority: number }) => ({ tokens: [{ ...TOKEN_ROW, ...row }], limits: LIMITS });
+    await serverSays(client, tokensQuery.queryKey, tokens({ max_active_runs: 5, queue_priority: 3 }));
+    expect([max().value, pri().value]).toEqual(["5", "3"]);
+    type(pri(), "-4");
+    await serverSays(client, tokensQuery.queryKey, tokens({ max_active_runs: null, queue_priority: 9 }));
+    expect([max().value, pri().value]).toEqual(["", "-4"]);
+    await submit(pri().closest("form"));
+    expect(bodyOf("/admin/api/tokens/7/queue")).toEqual({ queue_priority: -4 });
+  });
+});

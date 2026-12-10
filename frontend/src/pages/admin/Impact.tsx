@@ -1,7 +1,7 @@
 // Impact: the period (in the address as ?days=), queue and capacity, the estimated GitHub cost
 // avoided, and the estimate's settings (rate and repositories).
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { type FormEvent, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { ActionError } from "../../components/ActionError";
 import { AdminCard, AdminHeader, AdminPage, TableScroll } from "../../components/AdminParts";
@@ -18,6 +18,7 @@ import {
   useSaveImpactSettings,
   type ImpactPage,
 } from "../../lib/admin";
+import { useDraft, useDraftSet } from "../../lib/adminDraft";
 import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";
@@ -199,22 +200,21 @@ function Cost({ data }: { data: ImpactPage }) {
 function Settings({ data, days }: { data: ImpactPage; days: number }) {
   const save = useSaveImpactSettings(days);
   const toast = useToast();
-  // What's typed stays if saving fails.
-  const [rate, setRate] = useState(data.cost.rate_per_minute === null ? "" : formatRate(data.cost.rate_per_minute));
-  const [chosen, setChosen] = useState<Set<number>>(() => new Set(data.cost.repo_ids));
-  const toggle = (id: number, on: boolean) =>
-    setChosen((old) => {
-      const next = new Set(old);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+  // Each field shows the server's value until edited, and a save sends only what was edited, so
+  // it never undoes a change made elsewhere. What's typed stays if saving fails.
+  const rate = useDraft(data.cost.rate_per_minute === null ? "" : formatRate(data.cost.rate_per_minute));
+  const chosen = useDraftSet(data.cost.repo_ids);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const result = await save.run({ rate_per_minute: rate, repo_ids: [...chosen].sort((a, b) => a - b) });
+    const sent = [rate.edit, chosen.edit] as const;
+    const ids = new Set([...data.repos.map((r) => r.id), ...data.cost.repo_ids]);
+    const result = await save.run({
+      ...(rate.dirty ? { rate_per_minute: rate.value } : {}),
+      ...(chosen.dirty ? { repo_ids: chosen.chosen([...ids].sort((a, b) => a - b)) } : {}),
+    });
     if (result) {
-      setRate(result.cost.rate_per_minute === null ? "" : formatRate(result.cost.rate_per_minute));
-      setChosen(new Set(result.cost.repo_ids));
+      rate.settle(sent[0]);
+      chosen.settle(sent[1]);
       toast.success("Settings saved");
     }
   };
@@ -240,8 +240,8 @@ function Settings({ data, days }: { data: ImpactPage; days: number }) {
               placeholder="0.008"
               autoComplete="off"
               aria-describedby="impact-rate-hint"
-              value={rate}
-              onChange={(e) => setRate(e.target.value)}
+              value={rate.value}
+              onChange={(e) => rate.set(e.target.value)}
             />
             <span className="om-hint" id="impact-rate-hint">
               Use the per-minute price of the GitHub-hosted runner you would otherwise use. Blank turns the estimate off.
@@ -258,7 +258,7 @@ function Settings({ data, days }: { data: ImpactPage; days: number }) {
                       name="repo_ids"
                       value={r.id}
                       checked={chosen.has(r.id)}
-                      onChange={(e) => toggle(r.id, e.target.checked)}
+                      onChange={(e) => chosen.set(r.id, e.target.checked)}
                     />
                     <span>{r.name}</span>
                   </label>

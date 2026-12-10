@@ -2,7 +2,7 @@
 // the GitHub tokens and webhook secret (write-only: shown only as saved or not, kept when left
 // blank, cleared from the form once saved), and recent pull request commits.
 
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { ActionError } from "../../components/ActionError";
 import { AdminCard, AdminHeader, AdminPage, TableScroll } from "../../components/AdminParts";
 import { PageLoading } from "../../components/Loading";
@@ -18,6 +18,7 @@ import {
   type GitHubSettings,
   type PrCommit,
 } from "../../lib/admin";
+import { useDraft } from "../../lib/adminDraft";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
@@ -208,17 +209,21 @@ function Repositories({ data }: { data: GitHubPage }) {
 function RepoRow({ repo }: { repo: GitHubRepo }) {
   const save = useSaveGitHubRepo(repo.id);
   const toast = useToast();
-  // What's ticked; set again from the server's values when they change.
-  const [autoRun, setAutoRun] = useState(repo.pr_auto_run);
-  const [statuses, setStatuses] = useState(repo.post_statuses);
-  useEffect(() => {
-    setAutoRun(repo.pr_auto_run);
-    setStatuses(repo.post_statuses);
-  }, [repo.pr_auto_run, repo.post_statuses]);
+  // Each box shows the server's value until ticked or unticked; a save sends only those.
+  const autoRun = useDraft(repo.pr_auto_run);
+  const statuses = useDraft(repo.post_statuses);
   const usable = repo.github_repo !== null;
   const submit = async () => {
-    const result = await save.run({ pr_auto_run: autoRun, post_statuses: statuses });
-    if (result) toast.success(`Saved ${repo.name}'s GitHub options`);
+    const sent = [autoRun.edit, statuses.edit] as const;
+    const result = await save.run({
+      ...(autoRun.dirty ? { pr_auto_run: autoRun.value } : {}),
+      ...(statuses.dirty ? { post_statuses: statuses.value } : {}),
+    });
+    if (result) {
+      autoRun.settle(sent[0]);
+      statuses.settle(sent[1]);
+      toast.success(`Saved ${repo.name}'s GitHub options`);
+    }
   };
   return (
     <>
@@ -229,18 +234,18 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
           <input
             type="checkbox"
             aria-label={`Run new PR commits for ${repo.name}`}
-            checked={autoRun}
+            checked={autoRun.value}
             disabled={!usable}
-            onChange={(e) => setAutoRun(e.target.checked)}
+            onChange={(e) => autoRun.set(e.target.checked)}
           />
         </td>
         <td>
           <input
             type="checkbox"
             aria-label={`Post results for ${repo.name}`}
-            checked={statuses}
+            checked={statuses.value}
             disabled={!usable}
-            onChange={(e) => setStatuses(e.target.checked)}
+            onChange={(e) => statuses.set(e.target.checked)}
           />
         </td>
         <td className="act-adm-right">
@@ -275,22 +280,24 @@ function TokensForm({ settings }: { settings: GitHubSettings }) {
   const [statusToken, setStatusToken] = useState("");
   const [clearRead, setClearRead] = useState(false);
   const [clearStatus, setClearStatus] = useState(false);
-  const [baseUrl, setBaseUrl] = useState(settings.public_base_url);
+  // The server's link until edited; sent only when edited, so a save never undoes a newer one.
+  const baseUrl = useDraft(settings.public_base_url);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    const sent = baseUrl.edit;
     const result = await save.run({
       read_token: readToken,
       clear_read_token: clearRead,
       status_token: statusToken,
       clear_status_token: clearStatus,
-      public_base_url: baseUrl,
+      ...(baseUrl.dirty ? { public_base_url: baseUrl.value } : {}),
     });
     if (result) {
       setReadToken("");
       setStatusToken("");
       setClearRead(false);
       setClearStatus(false);
-      setBaseUrl(result.public_base_url);
+      baseUrl.settle(sent);
       toast.success("GitHub settings saved");
     }
   };
@@ -375,8 +382,8 @@ function TokensForm({ settings }: { settings: GitHubSettings }) {
               className="om-fld om-mono"
               placeholder="https://ci.example.com"
               aria-describedby="gh-base-url-hint"
-              value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
+              value={baseUrl.value}
+              onChange={(e) => baseUrl.set(e.target.value)}
             />
             <span className="om-hint" id="gh-base-url-hint">
               The address people use to open Act-CI. If set, results on GitHub link to the run page. Leave blank for no
@@ -399,13 +406,15 @@ function WebhookForm({ settings }: { settings: GitHubSettings }) {
   const save = useSaveWebhook();
   const toast = useToast();
   const [secret, setSecret] = useState("");
-  const [enabled, setEnabled] = useState(settings.webhook_enabled);
+  // The server's state until ticked or unticked; sent only then.
+  const enabled = useDraft(settings.webhook_enabled);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const result = await save.run({ enabled, secret });
+    const sent = enabled.edit;
+    const result = await save.run({ ...(enabled.dirty ? { enabled: enabled.value } : {}), secret });
     if (result) {
       setSecret("");
-      setEnabled(result.webhook_enabled);
+      enabled.settle(sent);
       toast.success("Webhook settings saved");
     }
   };
@@ -455,7 +464,7 @@ function WebhookForm({ settings }: { settings: GitHubSettings }) {
             <fieldset className="act-adm-stack act-adm-fieldset">
               <legend className="om-label">Accept webhooks</legend>
               <label className="act-adm-check">
-                <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Turn the
+                <input type="checkbox" checked={enabled.value} onChange={(e) => enabled.set(e.target.checked)} /> Turn the
                 webhook on
               </label>
             </fieldset>
