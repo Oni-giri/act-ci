@@ -1,14 +1,13 @@
 // Data hooks of the admin pages (ACT-49): API tokens, Activity, Backup, GitHub and Impact.
 //
-// Actions here use useAction, not TanStack's useMutation, on purpose: a mutation keeps its
-// variables and result in the mutation cache (for minutes after the page goes), and some of these
-// carry secrets: a new API token's value, GitHub tokens, the webhook secret. useAction keeps them
-// only in the calling component's state, so they go when the page goes, and never reach the query
-// or mutation cache or browser storage. Responses never include a secret except the new token's
-// value, which only the page that created it holds.
+// Actions use the shared useAction (lib/action.ts), which keeps their variables and results out of
+// every cache: some carry secrets (a new API token's value, GitHub tokens, the webhook secret).
+// Responses never include a secret except the new token's value, which only the page that created
+// it holds.
 
-import { useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { useCallback, useState } from "react";
+import { useAction } from "./action";
 import { apiPath, apiRequest, loadSession, type ApiBody, type ApiOk, type ApiSchema } from "./api";
 import {
   ACTIVITY_DEFAULT_LIMIT,
@@ -19,7 +18,7 @@ import {
   tokensQuery,
   type ActivityParams,
 } from "./adminQueries";
-import { polling, shellQuery } from "./data";
+import { polling } from "./data";
 
 export * from "./adminQueries";
 
@@ -34,74 +33,6 @@ export type GitHubSettings = ApiSchema<"AdminGitHubSettings">;
 export type GitHubRepo = ApiSchema<"AdminGitHubRepo">;
 export type PrCommit = ApiSchema<"AdminPrCommit">;
 export type ImpactPage = ApiSchema<"AdminImpact">;
-
-// ---- Actions ----
-
-export interface Action<V, R> {
-  /** Sends it, unless this action is already in progress. Resolves to the result, or undefined if it failed. */
-  run: (variables: V) => Promise<R | undefined>;
-  pending: boolean;
-  /** The last failure, for <ActionError>; cleared by the next run. */
-  error: unknown;
-  reset: () => void;
-}
-
-/**
- * An action (POST, PUT) whose variables and result stay in this component: nothing goes to a
- * cache. Calls `onDone` with the server's answer (to update cached data) before resolving, so
- * nothing shows as done before the server confirms it; a failure there never turns a done action
- * into a failed one. Afterwards, whatever the outcome (rule 4: a failed action may still have
- * changed something), refreshes the sidebar's counts and the `refresh` queries, without waiting.
- */
-export function useAction<V, R>(
-  send: (variables: V) => Promise<R>,
-  onDone?: (result: R, variables: V, client: QueryClient) => void,
-  refresh: readonly QueryKey[] = [],
-): Action<V, R> {
-  const client = useQueryClient();
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const busy = useRef(false);
-  const mounted = useRef(true);
-  const latest = useRef({ send, onDone, refresh });
-  latest.current = { send, onDone, refresh };
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const run = useCallback(
-    async (variables: V): Promise<R | undefined> => {
-      if (busy.current) return undefined;
-      busy.current = true;
-      setPending(true);
-      setError(null);
-      let result: R;
-      try {
-        result = await latest.current.send(variables);
-      } catch (failure) {
-        if (mounted.current) setError(failure);
-        return undefined;
-      } finally {
-        busy.current = false;
-        if (mounted.current) setPending(false);
-        for (const queryKey of [shellQuery.queryKey, ...latest.current.refresh]) {
-          void client.invalidateQueries({ queryKey });
-        }
-      }
-      try {
-        latest.current.onDone?.(result, variables, client);
-      } catch {
-        // Only the cached copy is behind: the refresh above fetches it again.
-      }
-      return result;
-    },
-    [client],
-  );
-  const reset = useCallback(() => setError(null), []);
-  return { run, pending, error, reset };
-}
 
 // ---- API tokens ----
 

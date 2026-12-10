@@ -137,7 +137,7 @@ function RepoDefaults({ data, repoId }: { data: RepoLimits; repoId: string }) {
   const id = useId();
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (save.isPending) return;
+    if (save.pending) return;
     const parsed = parseLimits(ram, cpus);
     if ("problem" in parsed) {
       setProblem(parsed.problem);
@@ -145,7 +145,7 @@ function RepoDefaults({ data, repoId }: { data: RepoLimits; repoId: string }) {
       return;
     }
     setProblem(null);
-    save.mutate(
+    save.run(
       { workflow: null, ...parsed },
       { onSuccess: () => toast.success(parsed.ram_mb === null && parsed.cpus === null ? "Limits cleared" : "Limits saved") },
     );
@@ -202,8 +202,8 @@ function RepoDefaults({ data, repoId }: { data: RepoLimits; repoId: string }) {
           ) : null}
           <ActionError error={save.error} />
           <div className="act-rp-actions">
-            <ActionButton type="submit" variant="primary" off={save.isPending}>
-              {save.isPending ? "Saving…" : "Save repository defaults"}
+            <ActionButton type="submit" variant="primary" off={save.pending}>
+              {save.pending ? "Saving…" : "Save repository defaults"}
             </ActionButton>
           </div>
         </div>
@@ -225,7 +225,7 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (save.isPending) return;
+    if (save.pending) return;
     if (!workflow.trim()) {
       setProblem("Enter the workflow file, for example .github/workflows/ci.yml");
       save.reset();
@@ -238,7 +238,7 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
       return;
     }
     setProblem(null);
-    save.mutate(
+    save.run(
       { workflow: workflow.trim(), ...parsed },
       {
         onSuccess: () => {
@@ -251,8 +251,8 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
     );
   };
   const onClear = (path: string) => {
-    if (clear.isPending) return;
-    clear.mutate(
+    if (clear.pending) return;
+    clear.run(
       { workflow: path, ram_mb: null, cpus: null },
       {
         onSuccess: () => {
@@ -297,8 +297,8 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
                   <CpuText value={w.cpus} />
                 </td>
                 <td className="act-rp-right">
-                  <ActionButton size="sm" off={clear.isPending} onClick={() => onClear(w.workflow)} aria-label={`Clear ${w.workflow}`}>
-                    {clear.isPending && clear.variables?.workflow === w.workflow ? "Clearing…" : "Clear"}
+                  <ActionButton size="sm" off={clear.pending} onClick={() => onClear(w.workflow)} aria-label={`Clear ${w.workflow}`}>
+                    {clear.pending && clear.running?.workflow === w.workflow ? "Clearing…" : "Clear"}
                   </ActionButton>
                 </td>
               </tr>
@@ -363,8 +363,8 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
           ) : null}
           <ActionError error={save.error} />
           <div className="act-rp-actions">
-            <ActionButton type="submit" variant="primary" off={save.isPending}>
-              {save.isPending ? "Saving…" : "Save workflow limits"}
+            <ActionButton type="submit" variant="primary" off={save.pending}>
+              {save.pending ? "Saving…" : "Save workflow limits"}
             </ActionButton>
           </div>
         </div>
@@ -379,9 +379,9 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
   // The row whose Use was pressed: other events of the same workflow aren't "Saving…".
   const [using, setUsing] = useState<RamSuggestion | null>(null);
   const onUse = (sg: RamSuggestion) => {
-    if (accept.isPending || sg.suggested_ram_mb == null) return;
+    if (accept.pending || sg.suggested_ram_mb == null) return;
     setUsing(sg);
-    accept.mutate(
+    accept.run(
       { workflow: sg.workflow, ram_mb: sg.suggested_ram_mb },
       {
         onSuccess: () => {
@@ -458,11 +458,11 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
                   {sg.ready && !sg.over_budget && !sg.same_as_current ? (
                     <ActionButton
                       size="sm"
-                      off={accept.isPending}
+                      off={accept.pending}
                       onClick={() => onUse(sg)}
                       aria-label={`Use ${sg.suggested_ram_mb} MB for ${sg.workflow ?? "all workflows (repository default)"}, ${sg.event}`}
                     >
-                      {accept.isPending && using?.workflow === sg.workflow && using.event === sg.event ? "Saving…" : `Use ${sg.suggested_ram_mb} MB`}
+                      {accept.pending && using?.workflow === sg.workflow && using.event === sg.event ? "Saving…" : `Use ${sg.suggested_ram_mb} MB`}
                     </ActionButton>
                   ) : sg.same_as_current ? (
                     <span className="om-hint">Already set</span>

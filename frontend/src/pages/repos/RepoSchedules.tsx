@@ -115,8 +115,8 @@ function ScheduleList({ data, repoId }: { data: RepoSchedules; repoId: string })
   const remove = useRemoveSchedule(repoId);
   const heading = useRef<HTMLHeadingElement>(null);
   const onRemove = (s: Schedule) => {
-    if (remove.isPending) return;
-    remove.mutate(s.id, {
+    if (remove.pending) return;
+    remove.run(s.id, {
       onSuccess: () => {
         toast.success("Schedule removed");
         // Its row, and the focused Remove button, are gone.
@@ -158,8 +158,8 @@ function ScheduleList({ data, repoId }: { data: RepoSchedules; repoId: string })
                 key={s.id}
                 schedule={s}
                 repoId={repoId}
-                removing={remove.isPending && remove.variables === s.id}
-                removeBusy={remove.isPending}
+                removing={remove.pending && remove.running === s.id}
+                removeBusy={remove.pending}
                 onRemove={() => onRemove(s)}
               />
             ))}
@@ -204,8 +204,8 @@ function ScheduleRow({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (save.isPending) return;
-    save.mutate(
+    if (save.pending) return;
+    save.run(
       { id: schedule.id, body: scheduleBody(fields) },
       {
         onSuccess: (updated) => {
@@ -261,8 +261,8 @@ function ScheduleRow({
         <span className="act-rp-row-actions">
           <span className="om-hint">#{n}</span>
           <form id={formId} onSubmit={submit} noValidate>
-            <ActionButton type="submit" size="sm" off={save.isPending} aria-label={`Save schedule #${n}`}>
-              {save.isPending ? "Saving…" : "Save"}
+            <ActionButton type="submit" size="sm" off={save.pending} aria-label={`Save schedule #${n}`}>
+              {save.pending ? "Saving…" : "Save"}
             </ActionButton>
           </form>
           <ActionButton variant="danger" size="sm" off={removeBusy} onClick={onRemove} aria-label={`Remove schedule #${n}`}>
@@ -285,7 +285,7 @@ function AddSchedule({ data, repoId }: { data: RepoSchedules; repoId: string }) 
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (save.isPending) return;
+    if (save.pending) return;
     const body = scheduleBody(fields);
     if (!body.cron) {
       setProblem("Enter a cron expression, for example 0 3 * * *");
@@ -298,7 +298,7 @@ function AddSchedule({ data, repoId }: { data: RepoSchedules; repoId: string }) 
       return;
     }
     setProblem(null);
-    save.mutate(
+    save.run(
       { id: null, body },
       {
         onSuccess: () => {
@@ -366,8 +366,8 @@ function AddSchedule({ data, repoId }: { data: RepoSchedules; repoId: string }) 
         <ActionError error={save.error} />
         {full ? <p className="om-hint">This repository has {data.max_schedules} schedules, the most it can have.</p> : null}
         <div className="act-rp-actions">
-          <ActionButton type="submit" variant="primary" off={save.isPending}>
-            {save.isPending ? "Adding…" : "Add schedule"}
+          <ActionButton type="submit" variant="primary" off={save.pending}>
+            {save.pending ? "Adding…" : "Add schedule"}
           </ActionButton>
         </div>
       </div>

@@ -140,22 +140,24 @@ when a refresh fails (show `refreshError(result)` as a note). Preload a page's c
 hover or focus with its route's `handle.prefetch` (`lib/prefetch.ts`; never logs).
 
 A page area's hooks go in their own module, for example `lib/repos.ts` (Repositories, Limits and
-Schedules, ACT-48). An action that sends a credential or secret never passes it as mutation
-variables: `useSecretAction` parks the body in a ref that the request empties as it goes out
-(`save.submit(id, body)`), because `useMutation` keeps its last mutation, variables and all, for
-as long as the page is open, whatever `gcTime` says. The form clears those fields after a save and
-keeps them (in React state only) when it fails. A form that's shown next to polled data keeps
-what's typed: it follows the server's changes only in fields that are unchanged, and an edit sends
-only the fields that were changed, so a change made elsewhere meanwhile isn't undone.
+Schedules, ACT-48) and `lib/admin.ts` (API tokens, Activity, Backup, GitHub and Impact, ACT-49).
 
-Actions that carry a secret (a new API token's value, GitHub tokens, the webhook secret) use
-`useAction` (`lib/admin.ts`) instead of TanStack's `useMutation`: a mutation keeps its variables
-and result in the mutation cache for minutes after the page goes, while `useAction` keeps them in
-the component only. It gives `run`, `pending` and `error` (for `<ActionError>`), updates cached
-data from the server's answer before resolving, and refreshes the sidebar (and any queries it's
-given) afterwards, whatever the outcome. The admin pages use it for all their actions. A page that
-shows a secret clears it on `pagehide` (`flushSync`), so Back can't bring it back from the
-back/forward cache after a full page load.
+Every action (POST, PUT, DELETE) uses `useAction` (`lib/action.ts`), never TanStack's
+`useMutation`: a mutation keeps its variables and result in the mutation cache for minutes after
+the page goes (and for as long as the page watches it, whatever `gcTime` says), and many actions
+carry a credential or secret. `useAction(send, onDone?, refresh?)` keeps them in the component
+only. It gives `run(variables, { onSuccess, onError }?)` (resolves to the answer, or `undefined`
+if it failed or another run is in progress), `pending`, `running` (the variables of the run in
+progress, to label its row's button), `error` (for `<ActionError>`) and `reset`. `onDone` puts the
+server's answer in the cache before `run` resolves, so nothing shows as done before the server
+confirms it; afterwards, whatever the outcome, it refreshes the sidebar and the `refresh` queries.
+`lib/action.test.tsx` checks that nothing it's given stays in any cache or browser storage.
+
+A form clears its secret fields after a save and keeps them (in React state only) when it fails. A
+page that shows a secret clears it on `pagehide` (`flushSync`), so Back can't bring it back from the
+back/forward cache after a full page load. A form that's shown next to polled data keeps what's
+typed: it follows the server's changes only in fields that are unchanged, and an edit sends only the
+fields that were changed, so a change made elsewhere meanwhile isn't undone.
 
 ## Build output
 

@@ -150,9 +150,9 @@ function GitConnectionCard({ connection }: { connection: GitConnection }) {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (save.isPending) return;
+    if (save.pending) return;
     const sent = type;
-    save.submit(null, { type: sent, value }, {
+    void save.run({ type: sent, value }, {
       onSuccess: (saved) => {
         setValue("");
         setType(saved.type === "deploy_key" ? "deploy_key" : "token");
@@ -225,8 +225,8 @@ function GitConnectionCard({ connection }: { connection: GitConnection }) {
           </div>
           <ActionError error={save.error} />
           <div className="act-rp-actions">
-            <ActionButton type="submit" off={save.isPending}>
-              {save.isPending ? "Saving…" : type === "none" ? "Disconnect" : "Save Git connection"}
+            <ActionButton type="submit" off={save.pending}>
+              {save.pending ? "Saving…" : type === "none" ? "Disconnect" : "Save Git connection"}
             </ActionButton>
           </div>
         </div>
@@ -306,7 +306,7 @@ function RepoForm({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (save.isPending || removed) return;
+    if (save.pending || removed) return;
     const result = repoFormBody(form, base, repo, allowDind);
     if ("problem" in result) {
       setProblem(result.problem);
@@ -314,9 +314,8 @@ function RepoForm({
       return;
     }
     setProblem(null);
-    save.submit(
-      repo?.id ?? null,
-      result.body,
+    void save.run(
+      { id: repo?.id ?? null, body: result.body },
       {
         onSuccess: () => {
           if (repo) {
@@ -702,8 +701,8 @@ function RepoForm({
                 Discard edits
               </AppLink>
             ) : null}
-            <ActionButton type="submit" variant="primary" off={save.isPending || removed}>
-              {save.isPending ? "Saving…" : repo ? "Save changes" : "Save repository"}
+            <ActionButton type="submit" variant="primary" off={save.pending || removed}>
+              {save.pending ? "Saving…" : repo ? "Save changes" : "Save repository"}
             </ActionButton>
           </div>
         </div>
@@ -746,8 +745,8 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
   const allowDind = data.defaults.allow_dind_jobs;
 
   const onRun = (repo: Repo) => {
-    if (runHead.isPending) return;
-    runHead.mutate(repo.id, {
+    if (runHead.pending) return;
+    runHead.run(repo.id, {
       onSuccess: (started) => go(`/runs/${encodeURIComponent(started.run_id)}`),
       onError: (error) => {
         toast.error(`Couldn't start ${repo.name}: ${error.message}`);
@@ -756,8 +755,8 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
     });
   };
   const onRemove = (repo: Repo) => {
-    if (remove.isPending) return;
-    remove.mutate(repo.id, {
+    if (remove.pending) return;
+    remove.run(repo.id, {
       onSuccess: () => {
         toast.success("Repository removed");
         // Its row (and the focused button) is gone: the form takes focus when it was being
@@ -837,8 +836,8 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                 </td>
                 <td className="act-rp-right">
                   <span className="act-rp-row-actions">
-                    <ActionButton size="sm" off={runHead.isPending} onClick={() => onRun(r)} aria-label={`Run HEAD of ${r.name}`}>
-                      {runHead.isPending && runHead.variables === r.id ? "Starting…" : "Run HEAD"}
+                    <ActionButton size="sm" off={runHead.pending} onClick={() => onRun(r)} aria-label={`Run HEAD of ${r.name}`}>
+                      {runHead.pending && runHead.running === r.id ? "Starting…" : "Run HEAD"}
                     </ActionButton>
                     <AppLink href={`/repos?edit=${r.id}`} className="om-btn om-btn-g om-btn-sm" aria-label={`Edit ${r.name}`}>
                       Edit
@@ -857,8 +856,8 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                       label="Hold to remove"
                       ariaLabel={`Hold to remove ${r.name}`}
                       busyLabel="Removing…"
-                      busy={remove.isPending && remove.variables === r.id}
-                      disabled={remove.isPending}
+                      busy={remove.pending && remove.running === r.id}
+                      disabled={remove.pending}
                       onConfirm={() => onRemove(r)}
                     />
                   </span>
@@ -881,7 +880,7 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
 function DependencyCacheCard({ cache }: { cache: NonNullable<Repos["dependency_cache"]> }) {
   const clear = useClearDependencyCache();
   const onClear = () =>
-    clear.mutate(undefined, {
+    clear.run(undefined, {
       onSuccess: (done) => toast.success(`Cleared ${formatBytes(done.cleared_bytes)} from the dependency cache`),
       onError: (error) => toast.error(error.message || "The dependency cache could not be cleared"),
     });
@@ -899,7 +898,7 @@ function DependencyCacheCard({ cache }: { cache: NonNullable<Repos["dependency_c
           Each repository has its own cache. Runs of the latest commit on a branch save to that branch's entries, and read them
           before the default branch's. If you clear it, later runs may be slower until it's filled again.
         </span>
-        <HoldAction label="Hold to clear cache" busyLabel="Clearing…" busy={clear.isPending} onConfirm={onClear} />
+        <HoldAction label="Hold to clear cache" busyLabel="Clearing…" busy={clear.pending} onConfirm={onClear} />
       </div>
     </section>
   );

@@ -1,15 +1,13 @@
 // Data hooks for the Repositories, Limits and Schedules pages (ACT-48).
 //
-// Credentials and secrets are only ever sent, never kept: the server never returns them, and the
-// actions that carry them (`useSecretAction`) hand the body to the request through a ref that is
-// emptied as the request goes out. The mutation's variables hold only the repository id, so the
-// mutation cache never holds secret text, even while the page keeps watching its last mutation.
+// Credentials and secrets are only ever sent, never kept: the server never returns them, and every
+// action uses the shared useAction (lib/action.ts), which keeps its variables out of every cache.
 // Forms clear their secret fields after a save; nothing goes to browser storage.
 
-import { queryOptions, useMutation, useQuery, useQueryClient, type MutateOptions, type QueryClient } from "@tanstack/react-query";
-import { useCallback, useRef } from "react";
+import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
+import { useAction } from "./action";
 import { apiPath, apiRequest, type ApiBody, type ApiOk, type ApiPath, type ApiSchema } from "./api";
-import { getQuery, polling, shellQuery } from "./data";
+import { getQuery, polling } from "./data";
 
 export type Repos = ApiSchema<"AdminRepos">;
 export type Repo = ApiSchema<"AdminRepo">;
@@ -82,154 +80,101 @@ function putRepo(client: QueryClient, repo: Repo): void {
   });
 }
 
-/**
- * A mutation whose body carries secrets. `submit(variables, body)` parks the body in a ref that the
- * request empties as it goes out: the mutation stores only `variables` (never secret), so neither
- * the mutation cache nor a closure kept by it can hand the body back later.
- */
-function useSecretAction<V, B, R>(
-  run: (variables: V, body: B) => Promise<R>,
-  callbacks: { onSuccess?: (result: R) => unknown; onSettled?: () => unknown },
-) {
-  const parked = useRef<{ body: B } | null>(null);
-  const mutation = useMutation({
-    gcTime: 0,
-    mutationFn: (variables: V) => {
-      const held = parked.current;
-      parked.current = null;
-      return held ? run(variables, held.body) : Promise.reject(new Error("Nothing to send: try again."));
-    },
-    ...callbacks,
-  });
-  const { mutate } = mutation;
-  const submit = useCallback(
-    (variables: V, body: B, options?: MutateOptions<R, Error, V>) => {
-      parked.current = { body };
-      mutate(variables, options);
-    },
-    [mutate],
-  );
-  return { ...mutation, submit };
-}
-
-/** Add (id null) or change a repository. */
+/** Add (id null) or change a repository. The body may carry its credential and webhook secret. */
 export function useSaveRepo() {
-  const client = useQueryClient();
-  return useSecretAction(
-    (id: number | null, body: RepoCreate | RepoUpdate): Promise<Repo> =>
+  return useAction(
+    ({ id, body }: { id: number | null; body: RepoCreate | RepoUpdate }): Promise<Repo> =>
       id === null
         ? send("post", "/admin/api/repos", undefined, body as RepoCreate)
         : send("put", "/admin/api/repos/{repo_id}", { repo_id: String(id) }, body as RepoUpdate),
-    {
-      onSuccess: (repo) => putRepo(client, repo),
-      onSettled: () => client.invalidateQueries({ queryKey: reposQuery.queryKey }),
-    },
+    (repo, _v, client) => putRepo(client, repo),
+    [reposQuery.queryKey],
   );
 }
 
 /** Removes a repository with its runs, schedules and artifacts. */
 export function useRemoveRepo() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: number) => send("delete", "/admin/api/repos/{repo_id}", { repo_id: String(id) }),
-    onSuccess: (removed) =>
+  return useAction(
+    (id: number) => send("delete", "/admin/api/repos/{repo_id}", { repo_id: String(id) }),
+    (removed, _v, client) =>
       client.setQueryData(reposQuery.queryKey, (old: Repos | undefined) =>
         old ? { ...old, repos: old.repos.filter((r) => r.id !== removed.id) } : old,
       ),
-    onSettled: () => client.invalidateQueries({ queryKey: reposQuery.queryKey }),
-  });
+    [reposQuery.queryKey],
+  );
 }
 
 /** Run HEAD: every workflow of the repository's default branch head. */
 export function useRunRepoHead() {
-  return useMutation({
-    mutationFn: (id: number) => send("post", "/admin/api/repos/{repo_id}/run", { repo_id: String(id) }),
-  });
+  return useAction((id: number) => send("post", "/admin/api/repos/{repo_id}/run", { repo_id: String(id) }));
 }
 
 /** Connect, replace (a new value), keep (blank, same type) or disconnect (type none). */
 export function useSaveGitConnection() {
-  const client = useQueryClient();
-  return useSecretAction(
-    (_: null, body: ApiSchema<"GitConnectionUpdate">) => send("put", "/admin/api/git-credential", undefined, body),
-    {
-      onSuccess: (connection) =>
-        client.setQueryData(reposQuery.queryKey, (old: Repos | undefined) => (old ? { ...old, git_connection: connection } : old)),
-      onSettled: () => client.invalidateQueries({ queryKey: reposQuery.queryKey }),
-    },
+  return useAction(
+    (body: ApiSchema<"GitConnectionUpdate">) => send("put", "/admin/api/git-credential", undefined, body),
+    (connection, _v, client) =>
+      client.setQueryData(reposQuery.queryKey, (old: Repos | undefined) => (old ? { ...old, git_connection: connection } : old)),
+    [reposQuery.queryKey],
   );
 }
 
 export function useClearDependencyCache() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: () => send("post", "/admin/api/dependency-cache/clear"),
-    onSettled: () => client.invalidateQueries({ queryKey: reposQuery.queryKey }),
-  });
+  return useAction(() => send("post", "/admin/api/dependency-cache/clear"), undefined, [reposQuery.queryKey]);
 }
 
-function limitsActions(client: QueryClient, repoId: string) {
-  return {
-    onSuccess: (limits: RepoLimits) => client.setQueryData(repoLimitsQuery(repoId).queryKey, limits),
-    onSettled: () => client.invalidateQueries({ queryKey: repoLimitsQuery(repoId).queryKey }),
-  };
+function putLimits(repoId: string) {
+  return (limits: RepoLimits, _v: unknown, client: QueryClient) => client.setQueryData(repoLimitsQuery(repoId).queryKey, limits);
 }
 
 /** Set or clear the repository's defaults (no workflow) or one workflow's limits. */
 export function useSaveLimits(repoId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (body: ApiSchema<"LimitsUpdate">) =>
-      send("put", "/admin/api/repos/{repo_id}/limits", { repo_id: repoId }, body),
-    ...limitsActions(client, repoId),
-  });
+  return useAction(
+    (body: ApiSchema<"LimitsUpdate">) => send("put", "/admin/api/repos/{repo_id}/limits", { repo_id: repoId }, body),
+    putLimits(repoId),
+    [repoLimitsQuery(repoId).queryKey],
+  );
 }
 
 /** Use a suggested RAM limit; the CPU limit stays. */
 export function useAcceptSuggestion(repoId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (body: ApiSchema<"SuggestionAccept">) =>
-      send("post", "/admin/api/repos/{repo_id}/limits/accept", { repo_id: repoId }, body),
-    ...limitsActions(client, repoId),
-  });
+  return useAction(
+    (body: ApiSchema<"SuggestionAccept">) => send("post", "/admin/api/repos/{repo_id}/limits/accept", { repo_id: repoId }, body),
+    putLimits(repoId),
+    [repoLimitsQuery(repoId).queryKey],
+  );
 }
 
 /** Add (id null) or change a schedule. */
 export function useSaveSchedule(repoId: string) {
-  const client = useQueryClient();
   const key = repoSchedulesQuery(repoId).queryKey;
-  return useMutation({
-    mutationFn: ({ id, body }: { id: number | null; body: ScheduleInput }): Promise<Schedule> =>
+  return useAction(
+    ({ id, body }: { id: number | null; body: ScheduleInput }): Promise<Schedule> =>
       id === null
         ? send("post", "/admin/api/repos/{repo_id}/schedules", { repo_id: repoId }, body)
         : send("put", "/admin/api/repos/{repo_id}/schedules/{schedule_id}", { repo_id: repoId, schedule_id: String(id) }, body),
-    onSuccess: (saved) =>
+    (saved, _v, client) =>
       client.setQueryData(key, (old: RepoSchedules | undefined) => {
         if (!old) return old;
         const others = old.schedules.filter((s) => s.id !== saved.id);
         return { ...old, schedules: [...others, saved].sort((a, b) => a.id - b.id) };
       }),
-    onSettled: () => client.invalidateQueries({ queryKey: key }),
-  });
+    [key],
+  );
 }
 
 export function useRemoveSchedule(repoId: string) {
-  const client = useQueryClient();
   const key = repoSchedulesQuery(repoId).queryKey;
-  return useMutation({
-    mutationFn: (id: number) =>
+  return useAction(
+    (id: number) =>
       send("delete", "/admin/api/repos/{repo_id}/schedules/{schedule_id}", { repo_id: repoId, schedule_id: String(id) }),
-    onSuccess: (removed) =>
+    (removed, _v, client) =>
       client.setQueryData(key, (old: RepoSchedules | undefined) =>
         old ? { ...old, schedules: old.schedules.filter((s) => s.id !== removed.id) } : old,
       ),
-    onSettled: () => client.invalidateQueries({ queryKey: key }),
-  });
+    [key],
+  );
 }
-
-/** The sidebar lists repositories: refresh it too (queryClient.ts does after every action). */
-export const sidebarQueryKey = shellQuery.queryKey;
 
 // ---- Formatting (the same as the server's pages) ----
 
