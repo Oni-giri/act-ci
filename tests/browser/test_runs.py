@@ -142,7 +142,7 @@ def _seed(s: Seeded) -> None:
 
 
 @pytest.fixture(scope="module")
-def site() -> Iterator[Seeded]:
+def site(browser_name: str) -> Iterator[Seeded]:
     with start_live_app(artifacts_max_mb=50) as live:
         s = Seeded(live)
         _seed(s)

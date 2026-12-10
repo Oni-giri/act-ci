@@ -1,6 +1,8 @@
-"""Browser tests: the built React app in headless Chromium, against Act-CI started in-process.
+"""Browser tests: the built React app in a headless browser, against Act-CI started in-process.
 
 Run them with ``pytest -m browser`` after building the app (``npm run build`` in ``frontend/``).
+Chromium by default; ``--browser-name firefox`` (or ``webkit``, or ``chromium,firefox,webkit``)
+picks the engines (``playwright install <name>`` first).
 They're skipped in the default run, and when the build or Playwright is missing; set
 ``ACT_CI_REQUIRE_BROWSER_TESTS=1`` (as CI does) to fail instead of skipping.
 """
@@ -8,7 +10,6 @@ They're skipped in the default run, and when the build or Playwright is missing;
 from __future__ import annotations
 
 import dataclasses
-import json
 import os
 import shutil
 import socket
@@ -24,46 +25,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_DIRS = (REPO / "frontend" / "dist", REPO / "src" / "act_ci" / "static" / "app")
-
-# Page URLs the smoke tests serve, and the same pages as app routes. The app has no such pages,
-# so it shows them as "not found", which is what the tests exercise. The server only serves a
-# build whose routes match its page URLs, so the tests use a copy of the build whose manifest
-# lists exactly these.
-TEST_PAGES = {
-    "/spa-smoke": "/spa-smoke",
-    "/spa-smoke/{item}": "/spa-smoke/:item",
-    "/spa-theme": "/spa-theme",
-    # The app's real pages (server pattern: app route), served by the app in these tests only
-    # until the switch (ACT-50).
-    "/": "/",
-    "/runs": "/runs",
-    "/runs/{run_id}": "/runs/:runId",
-    # ACT-48: the app's Repositories, Limits and Schedules pages.
-    "/repos": "/repos",
-    "/repos/{repo_id}/limits": "/repos/:repoId/limits",
-    "/repos/{repo_id}/schedules": "/repos/:repoId/schedules",
-    # ACT-49's pages.
-    "/tokens": "/tokens",
-    "/activity": "/activity",
-    "/backup": "/backup",
-    "/github": "/github",
-    "/impact": "/impact",
-}
-
-# POST-only server actions whose URLs an app page's pattern would also match ("/runs/{run_id}"
-# matches "/runs/trigger"), so the server refuses the pattern while they exist. /admin/api
-# replaces them; ACT-50 removes them. The tests remove them first.
-REPLACED_POST_ROUTES = frozenset({"/runs/trigger", "/runs/clear-logs"})
-
-
-def copy_build_with_test_routes(build_dir: Path, target: Path) -> Path:
-    shutil.copytree(build_dir, target)
-    manifest_path = target / "build-manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["routes"] = sorted(TEST_PAGES.values())
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    return target
-
 
 def find_build() -> Path | None:
     candidates = [Path(os.environ["ACT_CI_UI_DIST"])] if os.environ.get("ACT_CI_UI_DIST") else []
@@ -131,7 +92,8 @@ def start_live_app(*, password: bool = False, **overrides: Any) -> Iterator[Live
     assert found is not None
     port = _free_port()
     with tempfile.TemporaryDirectory(prefix="actci-browser-") as td:
-        build_dir = copy_build_with_test_routes(found, Path(td) / "app")
+        # An unchanged copy, so a rebuild during the run can't change files under the tests.
+        build_dir = Path(shutil.copytree(found, Path(td) / "app"))
         settings = Settings(
             data_dir=Path(td) / "data",
             host="127.0.0.1",
@@ -152,10 +114,6 @@ def start_live_app(*, password: bool = False, **overrides: Any) -> Iterator[Live
             settings = dataclasses.replace(settings, **overrides)
         app = create_app(settings)
         app.state.spa.dist_dir = build_dir
-        app.router.routes[:] = [
-            r for r in app.router.routes if getattr(r, "path", None) not in REPLACED_POST_ROUTES
-        ]
-        app.state.spa.add_pages(TEST_PAGES)
         server = uvicorn.Server(
             uvicorn.Config(
                 app, host="127.0.0.1", port=port, log_level="warning", proxy_headers=False
@@ -175,25 +133,54 @@ def start_live_app(*, password: bool = False, **overrides: Any) -> Iterator[Live
             thread.join(timeout=10)
 
 
+BROWSER_NAMES = ("chromium", "firefox", "webkit")
+
+
+def browser_names(config: pytest.Config) -> list[str]:
+    """The engines ``--browser-name`` asks for (chromium by default), in order, without repeats."""
+    names: list[str] = []
+    for value in config.getoption("--browser-name") or ["chromium"]:
+        for name in (n.strip().lower() for n in value.split(",")):
+            if name not in BROWSER_NAMES:
+                raise pytest.UsageError(f"--browser-name: {name!r} isn't one of {', '.join(BROWSER_NAMES)}")
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    # Several engines: every browser test runs once in each, with its own app (module fixtures
+    # that depend on ``browser_name``), so data one engine's tests change can't affect another's.
+    names = browser_names(metafunc.config)
+    if len(names) > 1 and "browser_name" in metafunc.fixturenames:
+        metafunc.parametrize("browser_name", names, scope="module")
+
+
 @pytest.fixture(scope="module")
-def live_app() -> Iterator[LiveApp]:
+def browser_name(request: pytest.FixtureRequest) -> str:
+    """The one engine asked for (several are parametrized by ``pytest_generate_tests``)."""
+    return browser_names(request.config)[0]
+
+
+@pytest.fixture(scope="module")
+def live_app(browser_name: str) -> Iterator[LiveApp]:
     """Act-CI on 127.0.0.1 in this process, serving the built app. No worker, no Docker."""
     with start_live_app() as app:
         yield app
 
 
 @pytest.fixture(scope="module")
-def browser() -> Iterator[Any]:
+def browser(browser_name: str) -> Iterator[Any]:
     from playwright.sync_api import Error, sync_playwright
 
     with sync_playwright() as pw:
         try:
-            chromium = pw.chromium.launch()
+            launched = getattr(pw, browser_name).launch()
         except Error as exc:
             if _required():
                 raise
-            pytest.skip(f"Chromium isn't available: run `playwright install chromium` ({exc})")
+            pytest.skip(f"{browser_name} isn't available: run `playwright install {browser_name}` ({exc})")
         try:
-            yield chromium
+            yield launched
         finally:
-            chromium.close()
+            launched.close()

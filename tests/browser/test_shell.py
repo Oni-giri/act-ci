@@ -29,6 +29,9 @@ PHONE = {"width": 390, "height": 844}
 DESKTOP = {"width": 1280, "height": 860}
 # The plan's quality gate for JavaScript and CSS on a first visit, gzipped.
 FIRST_LOAD_LIMIT = 150 * 1024
+# A real unknown URL: the server sends the app with status 404, and the app shows "Page not found"
+# in the shell. Most shell tests start here.
+NOT_FOUND_PATH = "/no-such-page"
 SIDEBAR_ORDER = ["Runs", "Needs you", "Repositories", "Impact", "API tokens", "GitHub", "Activity log", "Backup"]
 
 
@@ -58,7 +61,7 @@ def shell_app(live_app: LiveApp) -> LiveApp:
 
 
 @pytest.fixture(scope="module")
-def password_app() -> Iterator[LiveApp]:
+def password_app(browser_name: str) -> Iterator[LiveApp]:
     with start_live_app(password=True) as app:
         yield app
 
@@ -68,8 +71,13 @@ class Watch:
 
     def __init__(self, page: Any) -> None:
         self.errors: list[str] = []
-        page.on("console", lambda m: self.errors.append(f"{m.type}: {m.text}")
-                if m.type in ("error", "warning") else None)
+        # Pages loaded with status 404 on purpose (the app's "Page not found" for an unknown URL):
+        # browsers log that status as a console error, which isn't the app's.
+        self.not_found_documents: set[str] = set()
+        page.on("response", lambda r: self.not_found_documents.add(r.url)
+                if r.status == 404 and r.request.is_navigation_request() and r.frame == page.main_frame
+                else None)
+        page.on("console", self._console)
         page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
         page.add_init_script("""
           window.__csp = [];
@@ -78,6 +86,14 @@ class Watch:
           });
         """)
         self.page = page
+
+    def _console(self, message: Any) -> None:
+        if message.type not in ("error", "warning"):
+            return
+        if (message.text.startswith("Failed to load resource")
+                and message.location.get("url") in self.not_found_documents):
+            return
+        self.errors.append(f"{message.type}: {message.text}")
 
     def check(self) -> None:
         assert self.page.evaluate("window.__csp") == []
@@ -145,7 +161,7 @@ def _label(text: str) -> str:
 
 
 def test_sidebar_matches_the_server_pages(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     nav = page.get_by_role("navigation", name="Main")
     items = nav.locator("a.om-nav")
     labels = [_label(t) for t in items.all_inner_texts()]
@@ -176,7 +192,7 @@ def test_sidebar_matches_the_server_pages(shell_app: LiveApp, open_page: Any) ->
 
 
 def test_sidebar_links_load_the_server_pages(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^Repositories")).click()
     page.wait_for_url(f"{shell_app.url}/repos")
     # The server's page, or the app's once it has one (ACT-48): either way, the Repositories page.
@@ -187,7 +203,7 @@ def test_sidebar_links_load_the_server_pages(shell_app: LiveApp, open_page: Any)
 
 
 def test_themes_light_dark_and_auto_without_a_flash(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x", scheme="dark")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}", scheme="dark")
     html = page.locator("html")
     assert html.get_attribute("data-theme") == "auto"
     theme = page.get_by_role("radiogroup", name="Theme")
@@ -209,15 +225,15 @@ def test_themes_light_dark_and_auto_without_a_flash(shell_app: LiveApp, open_pag
     _shot(page, "desktop-dark")
     # Another tab's choice applies here too.
     other = page.context.new_page()
-    other.goto(f"{shell_app.url}/spa-theme")
-    other.get_by_role("heading", name="Page not found").wait_for()
+    other.goto(f"{shell_app.url}/backup")
+    other.get_by_role("heading", name="Backup", exact=True).wait_for()
     other.get_by_role("radiogroup", name="Theme").get_by_role("radio", name="Auto").click()
     page.wait_for_function("document.documentElement.dataset.theme === 'auto'")
     other.close()
 
 
 def test_search_opens_with_slash_and_ctrl_k_and_enter_goes(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.keyboard.press("/")
     palette = page.get_by_role("dialog", name="Command palette")
     palette.wait_for()
@@ -253,7 +269,7 @@ def test_search_opens_with_slash_and_ctrl_k_and_enter_goes(shell_app: LiveApp, o
 
 
 def test_search_box_shows_one_focus_ring(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.keyboard.press("/")
     palette = page.get_by_role("dialog", name="Command palette")
     palette.wait_for()
@@ -264,7 +280,7 @@ def test_search_box_shows_one_focus_ring(shell_app: LiveApp, open_page: Any) -> 
 
 
 def test_links_in_pages_are_omakase_links(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     link = page.get_by_role("link", name="Go to the start page")
     styles = link.evaluate("""el => ({ color: getComputedStyle(el).color,
         accent: (() => { const p = document.createElement('span'); p.style.color = 'var(--accent-strong)';
@@ -273,7 +289,7 @@ def test_links_in_pages_are_omakase_links(shell_app: LiveApp, open_page: Any) ->
 
 
 def test_search_theme_choice_and_app_pages_through_the_router(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.keyboard.press("Control+k")
     palette = page.get_by_role("dialog", name="Command palette")
     palette.get_by_role("combobox").fill("dark theme")
@@ -283,7 +299,7 @@ def test_search_theme_choice_and_app_pages_through_the_router(shell_app: LiveApp
 
 
 def test_navigation_moves_focus_to_the_heading_and_sets_the_title(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     assert page.title() == "Page not found · Act-CI"
     page.evaluate("window.__sameDocument = true")
     page.get_by_role("link", name="Go to the start page").click()
@@ -298,7 +314,7 @@ def test_navigation_moves_focus_to_the_heading_and_sets_the_title(shell_app: Liv
 
 
 def test_skip_link_goes_to_the_main_content(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.keyboard.press("Tab")
     skip = page.get_by_role("link", name="Skip to content")
     assert skip.evaluate("el => el === document.activeElement")
@@ -307,7 +323,7 @@ def test_skip_link_goes_to_the_main_content(shell_app: LiveApp, open_page: Any) 
 
 
 def test_first_load_is_within_the_size_gate(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     sizes = page.evaluate("""() => performance.getEntriesByType('resource')
         .filter((e) => /\\.(js|css)(\\?|$)/.test(e.name))
         .map((e) => ({ name: e.name, bytes: e.encodedBodySize }))""")
@@ -330,7 +346,7 @@ def test_first_load_is_within_the_size_gate(shell_app: LiveApp, open_page: Any) 
 
 
 def test_phone_nav_fits_and_the_menu_reaches_everything(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x", viewport=PHONE)
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}", viewport=PHONE)
     _no_sideways_scroll(page)
     assert not page.get_by_role("navigation", name="Main").is_visible()
     bar = page.get_by_role("navigation", name="Phone navigation")
@@ -370,7 +386,7 @@ def test_phone_nav_fits_and_the_menu_reaches_everything(shell_app: LiveApp, open
 
 
 def test_phone_dark(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x", viewport=PHONE, theme="dark")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}", viewport=PHONE, theme="dark")
     assert page.locator("html").get_attribute("data-theme") == "dark"
     _no_sideways_scroll(page)
     assert _axe(page) == []
@@ -378,7 +394,7 @@ def test_phone_dark(shell_app: LiveApp, open_page: Any) -> None:
 
 
 def test_phone_menu_dark_and_search_dark(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x", viewport=DESKTOP, theme="dark")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}", viewport=DESKTOP, theme="dark")
     page.keyboard.press("/")
     page.get_by_role("dialog", name="Command palette").wait_for()
     assert _axe(page) == []
@@ -396,9 +412,9 @@ def _sign_in(page: Any, app: LiveApp, next_path: str) -> None:
 
 
 def test_sign_out_shows_with_password_login_and_posts_the_form(password_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{password_app.url}/spa-smoke/x", wait=None)
-    _sign_in(page, password_app, "/spa-smoke/x")
-    page.get_by_role("heading", name="Page not found").wait_for()
+    page, _ = open_page(f"{password_app.url}/backup", wait=None)
+    _sign_in(page, password_app, "/backup")
+    page.get_by_role("heading", name="Backup", exact=True).wait_for()
     sign_out = page.get_by_role("button", name="Sign out")
     sign_out.wait_for()
     page.wait_for_function("document.querySelector('input[name=csrf_token]').value.length > 0")

@@ -15,6 +15,14 @@ from act_ci.app import create_app
 from act_ci.config import Settings
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    # Here, not in tests/browser/conftest.py: pytest reads options only from conftests it loads at
+    # startup, which that one isn't when pytest runs on tests/ (the default).
+    parser.addoption("--browser-name", action="append", default=[], metavar="NAME",
+                     help="browser tests' engine: chromium (default), firefox or webkit; "
+                          "repeat it or separate names with commas to run several")
+
+
 # Settings that could point a test at the user's own Docker or Podman.
 CONTAINER_ENV_VARS = (
     "DOCKER_HOST",
