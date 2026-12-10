@@ -1,5 +1,5 @@
-// The sidebar's links, counts, theme and sign-out: the same sections and order as the server's
-// pages (templates/base.html). The phone menu shows the same content (MobileNav.tsx).
+// The sidebar's links, counts, theme and sign-out. The phone menu shows the same content
+// (MobileNav.tsx).
 
 import type { ReactNode } from "react";
 import { useLocation } from "react-router";

@@ -307,9 +307,9 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_missing_build_returns_503_and_the_api_keeps_working` | GET /runs |  | TODO |
-| `test_no_page_urls_by_default_so_jinja_keeps_every_page` | GET /runs |  | TODO |
-| `test_page_url_does_not_swallow_downloads` | GET /runs/{run_id}/live |  | TODO |
+| `test_missing_build_returns_503_and_the_api_keeps_working` | GET /runs |  | page: same name (page URLs give 503 without a build; /api and /admin/api keep working) |
+| `test_no_page_urls_by_default_so_jinja_keeps_every_page` | GET /runs |  | page: test_the_app_serves_every_admin_page (every page URL serves index.html) and test_no_server_rendered_page_is_left_but_login |
+| `test_page_url_does_not_swallow_downloads` | GET /runs/{run_id}/live |  | page: same name (artifact download still reaches its route); /live removal: test_the_old_live_endpoint_is_gone |
 
 ## tests/test_step_time_and_container_ram.py
 
