@@ -961,3 +961,48 @@ def test_run_details_accessibility_and_phone_layout(site: Seeded, open_page: Any
         _no_sideways_scroll(phone)
         assert _axe(phone) == []
         _shot(phone, f"run-{key}-phone-{scheme}")
+
+
+FIRST_LOADS = [
+    ("run", "failed"), ("run", "logs"), ("run", "nosteps"), ("run", "passed"), ("run", "running"),
+    ("run", "queued"), ("page", "/"), ("page", "/runs"), ("page", "/runs?status=failed"),
+    ("page", "/repos"), ("page", "/tokens"), ("page", "/activity"),
+    ("page", "/backup"), ("page", "/github"), ("page", "/impact"),
+]
+
+
+def test_first_loads_use_every_preload_and_read_each_thing_once(site: Seeded, browser: Any) -> None:
+    """ACT-51: index.html asks the browser to preload the page's first reads; the app's own
+    requests must reuse them (one request each, none unused), on every page and kind of run."""
+    opened = []
+    for kind, value in FIRST_LOADS:
+        url = f"{site.url}/runs/{site.ids[value]}" if kind == "run" else f"{site.url}{value}"
+        context = browser.new_context(viewport=DESKTOP)
+        page = context.new_page()
+        watch = Watch(page)
+        reads: list[str] = []
+        page.on("request", lambda r, reads=reads: reads.append(r.url) if "/admin/api/" in r.url else None)
+        page.goto(url)
+        page.locator("h1").first.wait_for()
+        page.wait_for_timeout(300)
+        # What the first load read, before any refresh (Run details polls a running run).
+        opened.append((url, context, page, watch, list(reads)))
+    # Chromium warns about a preload left unused a few seconds after the load event.
+    opened[-1][2].wait_for_timeout(3_500)
+    for url, context, page, watch, reads in opened:
+        hinted = page.evaluate(
+            "() => [...document.querySelectorAll('link[rel=preload][as=fetch]')].map((l) => l.href)"
+        )
+        assert hinted, url
+        counts = {read: reads.count(read) for read in reads}
+        assert {read: n for read, n in counts.items() if n > 1} == {}, url
+        assert set(hinted) <= set(reads), url
+        if "/runs/run_" in url and any(url.endswith(site.ids[k]) for k in ("failed", "logs", "passed")):
+            # An ended run: its report, actions and open steps' logs came with the page.
+            assert any(h.endswith("/report") for h in hinted), url
+            assert any(h.endswith("/actions") for h in hinted), url
+            assert any("/logs?steps=" in h for h in hinted), url
+        if url.endswith(site.ids["running"]) or url.endswith(site.ids["queued"]):
+            assert not any(h.endswith(("/report", "/actions")) or "/logs?" in h for h in hinted), url
+        watch.check()
+        context.close()
