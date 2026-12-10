@@ -1,3 +1,4 @@
+import { matchPath, matchRoutes } from "react-router";
 import { describe, expect, it } from "vitest";
 import { addBuildMeta, chunkGraph, computeBuildId, inlineScripts, pagePaths, scriptHash } from "./buildinfo.mjs";
 import { checkSizes, CHUNK_LIMIT, FIRST_LOAD_LIMIT, PAGE_LIMIT } from "./check-size.mjs";
@@ -119,20 +120,56 @@ describe("checkSizes", () => {
 });
 
 describe("pagePaths", () => {
-  it("lists leaf and index routes with their full paths, without the catch-all", () => {
-    const routes = [
-      {
-        path: "/",
-        children: [
-          { index: true },
-          { path: "runs", children: [{ index: true }, { path: ":runId" }] },
-          { children: [{ path: "repos/:repoId/limits" }] },
-          { path: "/tokens/" },
-          { path: "*" },
-        ],
-      },
-    ];
-    expect(pagePaths(routes)).toEqual(["/", "/repos/:repoId/limits", "/runs", "/runs/:runId", "/tokens"]);
+  /** @typedef {import("./buildinfo.mjs").RouteLike} RouteLike */
+
+  /** @type {Record<string, RouteLike[]>} */
+  const trees = {
+    "layout with only a param child": [{ path: "/", children: [{ index: true }, { path: "runs", children: [{ path: ":runId" }] }, { path: "*" }] }],
+    "layout with an index child": [{ path: "/", children: [{ path: "runs", children: [{ index: true }, { path: ":runId" }] }] }],
+    "param layout with children": [
+      { path: "/", children: [{ path: "repos/:repoId", children: [{ path: "limits" }, { path: "schedules" }] }, { path: "*" }] },
+    ],
+    "pathless layouts": [
+      { path: "/", children: [{ children: [{ path: "tokens" }, { children: [{ index: true }, { path: "activity" }] }] }, { path: "*" }] },
+    ],
+    "root without index": [{ path: "/", children: [{ path: "runs" }, { path: "*" }] }],
+    "absolute child paths": [{ path: "/", children: [{ path: "/backup", children: [{ path: "restore" }] }] }],
+    "deep nesting": [
+      { path: "/", children: [{ path: "a", children: [{ path: ":b", children: [{ index: true }, { path: "c", children: [{ path: ":d" }] }] }] }] },
+    ],
+  };
+
+  /**
+   * URLs worth asking about: every page path with its parameters filled in, plus one part more
+   * or less, and some that match nothing.
+   * @param {string[]} paths
+   */
+  function urlsFor(paths) {
+    const urls = new Set(["/", "/nope", "/nope/deeper", "/runs/1/2/3"]);
+    for (const path of paths) {
+      const url = path.replace(/:[A-Za-z_][A-Za-z0-9_]*/g, "p1");
+      urls.add(url);
+      urls.add(`${url === "/" ? "" : url}/extra`);
+      urls.add(url.split("/").slice(0, -1).join("/") || "/");
+    }
+    return [...urls];
+  }
+
+  for (const [name, tree] of Object.entries(trees)) {
+    it(`serves exactly the URLs React Router shows a page for: ${name}`, () => {
+      const paths = pagePaths(tree);
+      for (const url of urlsFor(paths)) {
+        const matches = matchRoutes(/** @type {any} */ (tree), url);
+        const appPage = !!matches && matches.length > 0 && matches[matches.length - 1]?.route.path !== "*";
+        const served = paths.some((path) => matchPath({ path, end: true }, url) !== null);
+        expect(served, `${url} (paths: ${paths.join(", ")})`).toBe(appPage);
+      }
+    });
+  }
+
+  it("lists layouts' own paths, index routes at their parent's path, and not the catch-all", () => {
+    expect(pagePaths(/** @type {RouteLike[]} */ (trees["layout with only a param child"]))).toEqual(["/", "/runs", "/runs/:runId"]);
+    expect(pagePaths(/** @type {RouteLike[]} */ (trees["pathless layouts"]))).toEqual(["/", "/activity", "/tokens"]);
   });
 
   it("refuses routes the server can't serve", () => {

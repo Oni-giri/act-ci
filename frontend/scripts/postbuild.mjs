@@ -1,12 +1,11 @@
 // After `vite build`: add the build ID to index.html, write .gz copies of JS and CSS, and write
 // build-manifest.json (build ID, theme-script hash for the CSP, the app's routes, chunk sizes).
-// FastAPI reads the manifest (src/act_ci/spa.py). The routes come from src/routes.tsx itself,
-// loaded with Vite, so they can't drift from the app.
+// FastAPI reads the manifest (src/act_ci/spa.py). The routes come from src/routePaths.ts, the
+// same data routes.tsx builds the router from, so they can't drift from the app.
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync, constants } from "node:zlib";
-import { runnerImport } from "vite";
 import {
   COMPRESSIBLE,
   MANIFEST_NAME,
@@ -29,12 +28,12 @@ function listFiles(dir) {
 }
 
 const graph = chunkGraph(JSON.parse(readFileSync(viteManifestPath, "utf8")));
-/** @type {{ module: { routes: import("./buildinfo.mjs").RouteLike[] } }} */
-const { module: routesModule } = await runnerImport(fileURLToPath(new URL("../src/routes.tsx", import.meta.url)), {
-  configFile: false,
-  logLevel: "error",
-});
-const routes = pagePaths(routesModule.routes);
+// Plain data with no imports, loaded by Node itself (it strips the TypeScript types): no app code
+// runs, so the app may use window, document or Vite aliases at module level.
+const routePathsUrl = new URL("../src/routePaths.ts", import.meta.url).href;
+/** @type {{ routeTree: readonly import("./buildinfo.mjs").RouteLike[] }} */
+const { routeTree } = await import(routePathsUrl);
+const routes = pagePaths(routeTree);
 rmSync(join(dist, ".vite"), { recursive: true, force: true });
 
 const indexPath = join(dist, "index.html");

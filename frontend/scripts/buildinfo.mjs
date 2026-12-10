@@ -120,15 +120,19 @@ function staticClosure(viteManifest, key, loaded) {
 
 /**
  * A React Router route, as far as pagePaths needs it.
- * @typedef {{ path?: string, index?: boolean, children?: RouteLike[] }} RouteLike
+ * @typedef {{ readonly path?: string, readonly index?: boolean, readonly children?: readonly RouteLike[] }} RouteLike
  */
 
 /**
- * The URL paths of the app's pages, from its React Router route tree, for the build manifest.
- * The server checks them against its own page list (SPA_PAGE_PATTERNS in src/act_ci/spa.py).
- * Pages are leaf routes (and index routes); the catch-all "*" (not found) isn't a page. Paths
- * use plain text and ":name" parts only, which the server can serve.
- * @param {RouteLike[]} routes
+ * The URL paths of the app's pages, from its route tree, for the build manifest. The server
+ * checks them against its own page list (SPA_PAGE_PATTERNS in src/act_ci/spa.py).
+ *
+ * The same URLs React Router matches: every route with a path, including layouts with children
+ * (React Router matches "/runs" for a "runs" layout even when only ":runId" is below it); index
+ * routes at their parent's path; pathless layouts only through their children; and not the
+ * catch-all "*" (the "not found" page). Paths use plain text and ":name" parts only, which the
+ * server can serve.
+ * @param {readonly RouteLike[]} routes
  * @param {string} [parent]
  * @returns {string[]}
  */
@@ -137,19 +141,21 @@ export function pagePaths(routes, parent = "/") {
   const paths = new Set();
   for (const route of routes) {
     if (route.path === "*") continue;
-    const path = route.path === undefined || route.index ? parent : joinPath(parent, route.path);
-    if (route.children?.length) {
-      for (const child of pagePaths(route.children, path)) paths.add(child);
-      continue;
-    }
-    for (const part of path.split("/").slice(1)) {
-      if (path !== "/" && !/^(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)$/.test(part)) {
-        throw new Error(`The server can't serve the route ${JSON.stringify(path)}: use plain text and :name parts`);
-      }
-    }
-    paths.add(path);
+    const path = route.index || route.path === undefined ? parent : joinPath(parent, route.path);
+    if (route.index || route.path !== undefined) paths.add(checkServable(path));
+    if (route.children?.length) for (const child of pagePaths(route.children, path)) paths.add(child);
   }
   return [...paths].sort();
+}
+
+/** @param {string} path */
+function checkServable(path) {
+  for (const part of path === "/" ? [] : path.split("/").slice(1)) {
+    if (!/^(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)$/.test(part)) {
+      throw new Error(`The server can't serve the route ${JSON.stringify(path)}: use plain text and :name parts`);
+    }
+  }
+  return path;
 }
 
 /**

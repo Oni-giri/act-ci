@@ -19,7 +19,8 @@ index.html          the page, with the inline theme script (the only inline scri
 vite.config.ts      build (base /ui-assets/app/, vendor chunk) and dev-server proxy
 scripts/            postbuild.mjs (gzip copies, build manifest), check-size.mjs, tests
 src/main.tsx        router, QueryClient, LinkProvider
-src/routes.tsx      every page, each with route.lazy
+src/routePaths.ts   the route tree as plain data (ids, paths, nesting), with no imports
+src/routes.tsx      builds the router from it: each route's component or lazy page module
 src/pages/          one module per page, exporting `Component`
 src/components/     app parts (layout, error and loading states)
 src/lib/            API client, data hooks, links, prefetch, build ID
@@ -28,6 +29,9 @@ src/lib/            API client, data hooks, links, prefetch, build ID
 Rules the unit tests enforce (`src/structure.test.ts`):
 
 - Every page is lazy. Nothing outside `pages/` imports a page module statically.
+- `routePaths.ts` imports nothing. The build reads it with Node alone (no app code runs), so
+  app modules may use `window`, `document` or Vite aliases at module level. Add a page there
+  (its path) and in `routes.tsx` (its module); the type check requires both.
 - Pages and components get data through hooks in `lib/data.ts`, never `fetch` or `lib/api.ts`
   directly, and never use `dangerouslySetInnerHTML`.
 - Links use `<AppLink href>`. `main.tsx` provides React Router's `Link` through `LinkProvider`;
@@ -51,8 +55,9 @@ npm run dev         # dev server, see below
 
 - `index.html`, with `<meta name="act-ci-build">` added.
 - `assets/<name>-<hash>.js|css` and a `.gz` copy of each (Node's zlib, level 9).
-- `build-manifest.json`: the build ID, the theme script's SHA-256, the app's page routes (read
-  from `src/routes.tsx` with Vite, so they can't drift), the entry, the first-load and lazy chunks,
+- `build-manifest.json`: the build ID, the theme script's SHA-256, the app's page URLs (from
+  `src/routePaths.ts`, the tree the router is built from, so they can't drift: every route with a
+  path, layouts included, as React Router matches them), the entry, the first-load and lazy chunks,
   each page's chunks, and every file's size.
 
 The Docker image builds this in a Node stage and copies `dist/` to `src/act_ci/static/app/` before

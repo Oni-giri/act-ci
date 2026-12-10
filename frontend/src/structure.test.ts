@@ -1,9 +1,12 @@
 // Guards the foundation's rules, so later pages can't quietly break them.
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { RouteObject } from "react-router";
 import { describe, expect, it } from "vitest";
-import { routes } from "./routes";
+import { routeTree } from "./routePaths";
+import { buildRoutes, routes } from "./routes";
 
 const SRC = new URL(".", import.meta.url).pathname;
 
@@ -50,8 +53,34 @@ describe("pages and components (rule 6)", () => {
 });
 
 describe("the build manifest's routes", () => {
-  it("are the app's pages, in a form the server can check", async () => {
+  it("come from routePaths.ts, the same tree the router is built from", async () => {
     const { pagePaths } = await import("../scripts/buildinfo.mjs");
-    expect(pagePaths(routes)).toEqual(["/"]);
+    expect(pagePaths(routeTree)).toEqual(["/"]);
+    expect(pagePaths(routes)).toEqual(pagePaths(routeTree));
+    const ids = (list: readonly { id?: string; children?: readonly unknown[] }[]): string[] =>
+      list.flatMap((r) => [r.id ?? "?", ...ids((r.children ?? []) as typeof list)]);
+    expect(ids(routes)).toEqual(ids(routeTree));
+  });
+
+  it("routePaths.ts imports nothing, so the build never runs app code", () => {
+    const text = readFileSync(join(SRC, "routePaths.ts"), "utf8");
+    expect(text).not.toMatch(/^\s*import\b|\bimport\s*\(|^\s*export\s[^;]*\bfrom\s/m);
+    const postbuild = readFileSync(join(SRC, "..", "scripts", "postbuild.mjs"), "utf8");
+    expect(postbuild).not.toMatch(/runnerImport|["'][^"']*\/routes(?:\.tsx)?["']/);
+    expect(postbuild).toMatch(/new URL\("\.\.\/src\/routePaths\.ts"/);
+  });
+
+  it("Node reads routePaths.ts by itself, as postbuild does", () => {
+    const url = pathToFileURL(join(SRC, "routePaths.ts")).href;
+    const out = execFileSync(
+      process.execPath,
+      ["--input-type=module", "-e", `const m = await import(${JSON.stringify(url)}); console.log(JSON.stringify(m.routeTree));`],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+    expect(JSON.parse(out)).toEqual(JSON.parse(JSON.stringify(routeTree)));
+  });
+
+  it("buildRoutes refuses a route without parts", () => {
+    expect(() => buildRoutes([{ id: "missing", path: "x" }], {})).toThrow(/missing/);
   });
 });
