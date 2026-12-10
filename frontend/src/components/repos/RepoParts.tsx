@@ -33,17 +33,21 @@ export function HoldAction({
   label,
   busyLabel,
   busy,
+  disabled = false,
   onConfirm,
 }: {
   label: string;
   busyLabel: string;
+  /** This action is running. */
   busy: boolean;
+  /** Another action of the same kind is running. */
+  disabled?: boolean;
   onConfirm: () => void;
 }) {
-  if (busy) {
+  if (busy || disabled) {
     return (
       <Button variant="danger" size="sm" disabled>
-        {busyLabel}
+        {busy ? busyLabel : label}
       </Button>
     );
   }

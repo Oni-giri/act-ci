@@ -164,9 +164,8 @@ function RepoDefaults({ data, repoId }: { data: RepoLimits; repoId: string }) {
               </label>
               <input
                 id={`${id}-ram`}
-                type="number"
-                min={64}
-                step={1}
+                type="text"
+                inputMode="numeric"
                 className="om-fld om-mono"
                 value={ram}
                 onChange={(e) => setRam(e.target.value)}
@@ -183,9 +182,8 @@ function RepoDefaults({ data, repoId }: { data: RepoLimits; repoId: string }) {
               </label>
               <input
                 id={`${id}-cpus`}
-                type="number"
-                min={0.01}
-                step={0.01}
+                type="text"
+                inputMode="decimal"
                 className="om-fld om-mono"
                 value={cpus}
                 onChange={(e) => setCpus(e.target.value)}
@@ -321,9 +319,8 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
               </label>
               <input
                 id={`${id}-ram`}
-                type="number"
-                min={64}
-                step={1}
+                type="text"
+                inputMode="numeric"
                 className="om-fld om-mono"
                 value={ram}
                 onChange={(e) => setRam(e.target.value)}
@@ -336,9 +333,8 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
               </label>
               <input
                 id={`${id}-cpus`}
-                type="number"
-                min={0.01}
-                step={0.01}
+                type="text"
+                inputMode="decimal"
                 className="om-fld om-mono"
                 value={cpus}
                 onChange={(e) => setCpus(e.target.value)}
@@ -355,7 +351,7 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
               <span>{problem}</span>
             </div>
           ) : null}
-          <ActionError error={save.error ?? clear.error} />
+          <ActionError error={save.error} />
           <div className="act-rp-actions">
             <Button type="submit" variant="primary" disabled={save.isPending}>
               {save.isPending ? "Saving…" : "Save workflow limits"}
@@ -369,8 +365,11 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
 
 function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
   const accept = useAcceptSuggestion(repoId);
+  // The row whose Use was pressed: other events of the same workflow aren't "Saving…".
+  const [using, setUsing] = useState<RamSuggestion | null>(null);
   const onUse = (sg: RamSuggestion) => {
     if (accept.isPending || sg.suggested_ram_mb == null) return;
+    setUsing(sg);
     accept.mutate(
       { workflow: sg.workflow, ram_mb: sg.suggested_ram_mb },
       {
@@ -438,7 +437,7 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
                 <td className="act-rp-right">
                   {sg.ready && !sg.over_budget && !sg.same_as_current ? (
                     <Button size="sm" disabled={accept.isPending} onClick={() => onUse(sg)}>
-                      {accept.isPending && accept.variables?.workflow === sg.workflow ? "Saving…" : `Use ${sg.suggested_ram_mb} MB`}
+                      {accept.isPending && using?.workflow === sg.workflow && using.event === sg.event ? "Saving…" : `Use ${sg.suggested_ram_mb} MB`}
                     </Button>
                   ) : sg.same_as_current ? (
                     <span className="om-hint">Already set</span>

@@ -55,14 +55,36 @@ const WHOLE_FIELDS = [
   ["queue_priority", "Priority must be a whole number"],
 ] as const;
 
+function same(a: RepoFormState[keyof RepoFormState], b: RepoFormState[keyof RepoFormState]): boolean {
+  return Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((v, i) => v === b[i]) : a === b;
+}
+
 /**
- * The body to send, or the first problem with what's typed. For an edit, the fields the form
- * doesn't show are left out, so the server keeps them (the Docker switch when the server doesn't
- * allow it, the default-branch marks and Replace when no secret is saved), and a blank credential
- * is left out, so the saved one stays.
+ * What the form shows after a refresh: a field that is still as it was (`base`, the server's last
+ * values) follows the server's new value (`server`); a field being changed keeps what's typed.
+ */
+export function followServer(form: RepoFormState, base: RepoFormState, server: RepoFormState): RepoFormState {
+  const next = { ...form };
+  for (const key of Object.keys(server) as (keyof RepoFormState)[]) {
+    if (same(form[key], base[key])) (next as Record<string, unknown>)[key] = server[key];
+  }
+  return next;
+}
+
+export function sameRepoForm(a: RepoFormState, b: RepoFormState): boolean {
+  return (Object.keys(a) as (keyof RepoFormState)[]).every((key) => same(a[key], b[key]));
+}
+
+/**
+ * The body to send, or the first problem with what's typed. A new repository sends everything.
+ * An edit sends only what was changed from `base` (the server's values the form shows), so a
+ * change made elsewhere meanwhile is kept, and the server keeps every field left out: a blank
+ * credential keeps the saved one, and the Docker switch and the default-branch marks are only
+ * sent when the form shows them.
  */
 export function repoFormBody(
   form: RepoFormState,
+  base: RepoFormState,
   repo: Repo | null,
   allowDind: boolean,
 ): { body: RepoCreate | RepoUpdate } | { problem: string } {
@@ -97,13 +119,33 @@ export function repoFormBody(
     };
     return { body: created };
   }
-  const update: RepoUpdate = { ...common, replace_secrets: form.replace_secrets && repo.secret_keys.length > 0 };
-  // Blank: left out, so the saved credential stays.
+  const changed = (key: keyof RepoFormState) => !same(form[key], base[key]);
+  const update: Record<string, unknown> = {};
+  const plain = [
+    ["name", "name"],
+    ["git_url", "git_url"],
+    ["default_image", "default_image"],
+    ["timeout_seconds", "timeout_seconds"],
+    ["reuse_hours", "reuse_max_age_hours"],
+    ["max_active_runs", "max_active_runs"],
+    ["queue_priority", "queue_priority"],
+    ["cancel_outdated_branches", "cancel_outdated_branches"],
+    ["default_branch", "default_branch"],
+    ["job_allowed_networks", "job_allowed_networks"],
+    ["runner_build", "runner_build"],
+  ] as const;
+  for (const [key, field] of plain) if (changed(key)) update[field] = common[field];
+  // A pasted credential goes with its type; blank leaves both out, so the saved one stays.
+  if (changed("credential_type") || form.credential_value.trim()) update.credential_type = form.credential_type;
   if (form.credential_value.trim()) update.credential_value = form.credential_value;
+  // Replace is offered only when secrets are saved; it sends the (maybe empty) new lists.
+  const replace = form.replace_secrets && repo.secret_keys.length > 0;
+  if (replace) update.replace_secrets = true;
+  if (replace || form.secrets_text.trim()) update.secrets_text = form.secrets_text;
+  if (replace || form.default_branch_secrets_text.trim()) update.default_branch_secrets_text = form.default_branch_secrets_text;
   // The switch is shown only when the server allows Docker inside jobs.
-  if (allowDind) update.allow_dind = form.allow_dind;
+  if (allowDind && changed("allow_dind")) update.allow_dind = form.allow_dind;
   // The tick boxes are shown only when secrets are saved.
-  if (repo.secret_keys.length > 0) update.default_branch_secret_keys = form.marks;
-  return { body: update };
+  if (repo.secret_keys.length > 0 && changed("marks")) update.default_branch_secret_keys = form.marks;
+  return { body: update as RepoUpdate };
 }
-

@@ -86,11 +86,21 @@ def _admin_principal():  # noqa: ANN202 - imported late: ui_routes imports this 
     return ADMIN_PRINCIPAL
 
 
+# SQLite's largest row id: a bigger one in the address can't exist (and can't be bound).
+MAX_ROW_ID = 2**63 - 1
+
+
 def _repo_or_404(svc: CiService, repo_id: int) -> dict[str, Any]:
-    row = svc.db.get_repo_by_id(repo_id)
+    row = svc.db.get_repo_by_id(repo_id) if 0 < repo_id <= MAX_ROW_ID else None
     if not row:
         raise NotFoundError(f"Repository id={repo_id} not found")
     return row
+
+
+def _schedule_id_or_404(schedule_id: int) -> int:
+    if not 0 < schedule_id <= MAX_ROW_ID:
+        raise NotFoundError("Schedule not found")
+    return schedule_id
 
 
 # ---- Shared with the server's Repositories page ----
@@ -510,6 +520,7 @@ def admin_update_schedule(
 ) -> ScheduleView:
     svc = _svc(request)
     _repo_or_404(svc, repo_id)
+    _schedule_id_or_404(schedule_id)
     return schedules.to_view(
         schedules.update_schedule_admin(svc, repo_id, schedule_id, **_schedule_args(body))
     )
@@ -520,7 +531,7 @@ def admin_delete_schedule(repo_id: int, schedule_id: int, request: Request) -> S
     """Returns the removed schedule."""
     svc = _svc(request)
     _repo_or_404(svc, repo_id)
-    existing = schedules.get_schedule(svc, schedule_id)
+    existing = schedules.get_schedule(svc, _schedule_id_or_404(schedule_id))
     if not existing or int(existing["repo_id"]) != repo_id:
         raise NotFoundError("Schedule not found")
     if not schedules.delete_schedule_admin(svc, repo_id, schedule_id):

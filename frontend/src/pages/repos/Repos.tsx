@@ -27,7 +27,7 @@ import {
   type Repos,
   type RunnerBuildMode,
 } from "../../lib/repos";
-import { initialRepoForm, repoFormBody, type RepoFormState } from "../../lib/repoForm";
+import { followServer, initialRepoForm, repoFormBody, sameRepoForm, type RepoFormState } from "../../lib/repoForm";
 import { toast } from "../../lib/toasts";
 import { Button, Mark, Select, Switch, Textarea } from "../../omakase";
 import "./repos.css";
@@ -96,16 +96,28 @@ function Slots({ slots }: { slots: RepoSlot[] }) {
 // ---- The page's sections ----
 
 function ReposContent({ data, edit }: { data: Repos; edit: string | null }) {
-  const editRepo = edit === null ? null : (data.repos.find((r) => String(r.id) === edit) ?? null);
+  const found = edit === null ? null : (data.repos.find((r) => String(r.id) === edit) ?? null);
+  // The repository being edited, kept when it's removed meanwhile (elsewhere, or from the table
+  // below), so what's typed isn't swapped for an empty "add" form.
+  const lastEdit = useRef<Repo | null>(null);
+  if (found) lastEdit.current = found;
+  else if (edit === null || lastEdit.current?.id !== Number(edit)) lastEdit.current = null;
+  const editRepo = found ?? lastEdit.current;
   // A fresh form after each add, or when the repository being edited changes.
   const [added, setAdded] = useState(0);
+  const formKey = editRepo ? `edit-${editRepo.id}` : `add-${added}`;
+  // Every form after the page's first takes focus on its heading: the one before held the focus
+  // (its Save or Discard button, or an Edit link), and it's gone.
+  const firstKey = useRef(formKey);
   return (
     <>
       <GitConnectionCard connection={data.git_connection} />
       <RepoForm
-        key={editRepo ? `edit-${editRepo.id}` : `add-${added}`}
+        key={formKey}
         data={data}
         repo={editRepo}
+        removed={editRepo !== null && found === null}
+        focus={formKey !== firstKey.current}
         missingEdit={edit !== null && editRepo === null ? edit : null}
         onAdded={() => setAdded((n) => n + 1)}
       />
@@ -119,7 +131,16 @@ function ReposContent({ data, edit }: { data: Repos; edit: string | null }) {
 
 function GitConnectionCard({ connection }: { connection: GitConnection }) {
   const save = useSaveGitConnection();
-  const [type, setType] = useState<GitConnection["type"]>(connection.type === "deploy_key" ? "deploy_key" : "token");
+  // The picker follows the saved type while it's unchanged; Disconnect is offered only while
+  // connected, so it falls back to the saved type when the connection goes away elsewhere.
+  const savedType: GitConnection["type"] = connection.type === "deploy_key" ? "deploy_key" : "token";
+  const [type, setType] = useState<GitConnection["type"]>(savedType);
+  const [baseType, setBaseType] = useState(savedType);
+  if (savedType !== baseType) {
+    setBaseType(savedType);
+    if (type === baseType) setType(savedType);
+  }
+  if (type === "none" && !connection.configured) setType(savedType);
   const [value, setValue] = useState("");
   const typeId = useId();
   const valueId = useId();
@@ -128,7 +149,7 @@ function GitConnectionCard({ connection }: { connection: GitConnection }) {
     event.preventDefault();
     if (save.isPending) return;
     const sent = type;
-    save.mutate(() => ({ type: sent, value }), {
+    save.submit(null, { type: sent, value }, {
       onSuccess: (saved) => {
         setValue("");
         setType(saved.type === "deploy_key" ? "deploy_key" : "token");
@@ -238,17 +259,30 @@ function credentialPlaceholder(form: RepoFormState, repo: Repo | null): string {
 function RepoForm({
   data,
   repo,
+  removed,
+  focus,
   missingEdit,
   onAdded,
 }: {
   data: Repos;
   repo: Repo | null;
+  /** The repository being edited was removed meanwhile: what's typed stays, Save is off. */
+  removed: boolean;
+  /** Take focus on the heading when the form appears. */
+  focus: boolean;
   missingEdit: string | null;
   onAdded: () => void;
 }) {
   const save = useSaveRepo();
   const navigate = useNavigate();
-  const [form, setForm] = useState(() => initialRepoForm(data, repo));
+  // What's typed stays while the list refreshes; a field follows the server only while unchanged.
+  const server = initialRepoForm(data, repo);
+  const [form, setForm] = useState(server);
+  const [base, setBase] = useState(server);
+  if (!removed && !sameRepoForm(server, base)) {
+    setBase(server);
+    setForm(followServer(form, base, server));
+  }
   const [problem, setProblem] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
@@ -256,28 +290,30 @@ function RepoForm({
   const set = <K extends keyof RepoFormState>(key: K, value: RepoFormState[K]) => setForm((old) => ({ ...old, [key]: value }));
   const allowDind = data.defaults.allow_dind_jobs;
 
-  // Edit was clicked lower down: bring the form into view, with focus on its heading. Once, when
-  // the form for this repository appears (it's keyed by the repository), never on a refresh.
+  // Edit was clicked, or the form before this one was saved or discarded: bring the form into
+  // view, with focus on its heading. Once, when the form appears (it's keyed by the repository),
+  // never on a refresh.
   const editing = repo !== null;
   useEffect(() => {
     const el = heading.current;
-    if (!editing || !el || !document.activeElement?.closest("main")) return;
+    if (!el || !(focus || (editing && document.activeElement?.closest("main")))) return;
     el.focus({ preventScroll: true });
     el.scrollIntoView?.({ block: "start", behavior: "auto" });
   }, []);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (save.isPending) return;
-    const result = repoFormBody(form, repo, allowDind);
+    if (save.isPending || removed) return;
+    const result = repoFormBody(form, base, repo, allowDind);
     if ("problem" in result) {
       setProblem(result.problem);
       save.reset();
       return;
     }
     setProblem(null);
-    save.mutate(
-      { id: repo?.id ?? null, body: () => result.body },
+    save.submit(
+      repo?.id ?? null,
+      result.body,
       {
         onSuccess: () => {
           if (repo) {
@@ -303,6 +339,11 @@ function RepoForm({
       </div>
       <form onSubmit={submit} noValidate>
         <div className="om-card-b act-rp-body">
+          {removed ? (
+            <div className="om-alert" role="alert">
+              <span>This repository was removed, so these edits can't be saved. What you typed stays until you leave.</span>
+            </div>
+          ) : null}
           {missingEdit !== null ? (
             <p className="om-hint" role="status">
               Repository id={missingEdit} wasn't found, so this form adds a new repository.
@@ -389,9 +430,8 @@ function RepoForm({
             <Stack id={f("timeout")} label="Run timeout (seconds)">
               <input
                 id={f("timeout")}
-                type="number"
-                min={1}
-                max={data.defaults.max_timeout_seconds}
+                type="text"
+                inputMode="numeric"
                 className="om-fld om-mono"
                 required
                 value={form.timeout_seconds}
@@ -538,9 +578,8 @@ function RepoForm({
           >
             <input
               id={f("reuse")}
-              type="number"
-              min={0}
-              max={data.defaults.max_reuse_hours}
+              type="text"
+              inputMode="numeric"
               className="om-fld om-mono"
               value={form.reuse_hours}
               onChange={(e) => set("reuse_hours", e.target.value)}
@@ -556,9 +595,8 @@ function RepoForm({
             >
               <input
                 id={f("max")}
-                type="number"
-                min={1}
-                max={data.defaults.max_active_runs_limit}
+                type="text"
+                inputMode="numeric"
                 className="om-fld om-mono"
                 value={form.max_active_runs}
                 onChange={(e) => set("max_active_runs", e.target.value)}
@@ -573,9 +611,7 @@ function RepoForm({
             >
               <input
                 id={f("priority")}
-                type="number"
-                min={data.defaults.priority_min}
-                max={data.defaults.priority_max}
+                type="text"
                 className="om-fld om-mono"
                 value={form.queue_priority}
                 onChange={(e) => set("queue_priority", e.target.value)}
@@ -663,7 +699,7 @@ function RepoForm({
                 Discard edits
               </AppLink>
             ) : null}
-            <Button type="submit" variant="primary" disabled={save.isPending}>
+            <Button type="submit" variant="primary" disabled={save.isPending || removed}>
               {save.isPending ? "Saving…" : repo ? "Save changes" : "Save repository"}
             </Button>
           </div>
@@ -703,6 +739,7 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
   const remove = useRemoveRepo();
   const go = useGo();
   const navigate = useNavigate();
+  const heading = useRef<HTMLHeadingElement>(null);
   const allowDind = data.defaults.allow_dind_jobs;
 
   const onRun = (repo: Repo) => {
@@ -713,10 +750,14 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
     });
   };
   const onRemove = (repo: Repo) => {
+    if (remove.isPending) return;
     remove.mutate(repo.id, {
       onSuccess: () => {
         toast.success("Repository removed");
+        // Its row (and the focused button) is gone: the form takes focus when it was being
+        // edited, the table's heading otherwise.
         if (editing === repo.id) void navigate("/repos");
+        else heading.current?.focus();
       },
       onError: (error) => toast.error(`Couldn't remove ${repo.name}: ${error.message}`),
     });
@@ -725,7 +766,9 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
   return (
     <section className="om-card" aria-label="Configured repositories">
       <div className="om-card-h">
-        <h2 className="om-card-t">Configured repositories</h2>
+        <h2 className="om-card-t act-rp-focus" ref={heading} tabIndex={-1}>
+          Configured repositories
+        </h2>
         <span className="om-hint act-rp-meta">{data.repos.length} configured</span>
       </div>
       {data.repos.length ? (
@@ -805,6 +848,7 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                       label="Hold to remove"
                       busyLabel="Removing…"
                       busy={remove.isPending && remove.variables === r.id}
+                      disabled={remove.isPending}
                       onConfirm={() => onRemove(r)}
                     />
                   </span>

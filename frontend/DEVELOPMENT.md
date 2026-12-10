@@ -140,11 +140,13 @@ when a refresh fails (show `refreshError(result)` as a note). Preload a page's c
 hover or focus with its route's `handle.prefetch` (`lib/prefetch.ts`; never logs).
 
 A page area's hooks go in their own module, for example `lib/repos.ts` (Repositories, Limits and
-Schedules, ACT-48). An action that sends a credential or secret takes a function that builds its
-body (`save.mutate(() => body)`) and sets `gcTime: 0`, so neither the mutation cache nor its
-stored variables keep the text; the form clears those fields after a save and keeps them (in
-React state only) when it fails. A form that's shown next to polled data keeps what's typed: it
-copies the server's values once, and follows later changes only while the field is unchanged.
+Schedules, ACT-48). An action that sends a credential or secret never passes it as mutation
+variables: `useSecretAction` parks the body in a ref that the request empties as it goes out
+(`save.submit(id, body)`), because `useMutation` keeps its last mutation, variables and all, for
+as long as the page is open, whatever `gcTime` says. The form clears those fields after a save and
+keeps them (in React state only) when it fails. A form that's shown next to polled data keeps
+what's typed: it follows the server's changes only in fields that are unchanged, and an edit sends
+only the fields that were changed, so a change made elsewhere meanwhile isn't undone.
 
 ## Build output
 

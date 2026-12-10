@@ -468,7 +468,9 @@ def test_remove_run_head_and_csrf(api: Api) -> None:
     for method, path in (("POST", "/repos"), ("PUT", f"/repos/{repo['id']}"), ("DELETE", f"/repos/{repo['id']}"),
                          ("POST", f"/repos/{repo['id']}/run"), ("PUT", "/git-credential"),
                          ("POST", "/dependency-cache/clear"), ("PUT", f"/repos/{repo['id']}/limits"),
-                         ("POST", f"/repos/{repo['id']}/schedules")):
+                         ("POST", f"/repos/{repo['id']}/limits/accept"),
+                         ("POST", f"/repos/{repo['id']}/schedules"), ("PUT", f"/repos/{repo['id']}/schedules/1"),
+                         ("DELETE", f"/repos/{repo['id']}/schedules/1")):
         resp = api.send(method, path, {}, csrf=False)
         assert resp.status_code == 403 and resp.json()["code"] == "csrf_invalid", (method, path)
     resp = api.send("POST", f"/repos/{repo['id']}/run")
@@ -479,6 +481,24 @@ def test_remove_run_head_and_csrf(api: Api) -> None:
     assert resp.status_code == 200 and resp.json() == {"id": repo["id"], "name": "app"}
     assert api.app.state.db.list_repos() == []
     assert api.app.state.db.get_run(run["id"]) is None
+
+
+def test_ids_too_big_for_sqlite_are_not_found(api: Api) -> None:
+    """An id past SQLite's integer range is "not found", never a 500 from the driver."""
+    repo = _create(api)
+    huge = "99999999999999999999"
+    for method, path in (("GET", f"/repos/{huge}/limits"), ("GET", f"/repos/{huge}/schedules"),
+                         ("PUT", f"/repos/{huge}"), ("DELETE", f"/repos/{huge}"), ("POST", f"/repos/{huge}/run"),
+                         ("PUT", f"/repos/{huge}/limits"), ("POST", f"/repos/{huge}/limits/accept"),
+                         ("POST", f"/repos/{huge}/schedules"),
+                         ("PUT", f"/repos/{repo['id']}/schedules/{huge}"), ("DELETE", f"/repos/{repo['id']}/schedules/{huge}")):
+        body = {"cron": "@daily", "ref": "main"} if "schedules" in path and method != "DELETE" else {}
+        if path.endswith("/limits"):
+            body = {"ram_mb": None, "cpus": None}
+        if path.endswith("/accept"):
+            body = {"workflow": "", "ram_mb": 512}
+        resp = api.send(method, path, body) if method != "GET" else api.get(path)
+        assert resp.status_code == 404, (method, path, resp.text)
 
 
 def test_dependency_cache_clear(test_settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,12 +1,13 @@
 // Data hooks for the Repositories, Limits and Schedules pages (ACT-48).
 //
 // Credentials and secrets are only ever sent, never kept: the server never returns them, and the
-// actions that carry them take a function that builds the body when the request goes out
-// (`() => body`), so the mutation's stored variables hold no secret text, and those mutations are
-// dropped from the mutation cache as soon as their form is gone (gcTime 0). Forms clear their
-// secret fields after a save; nothing goes to browser storage.
+// actions that carry them (`useSecretAction`) hand the body to the request through a ref that is
+// emptied as the request goes out. The mutation's variables hold only the repository id, so the
+// mutation cache never holds secret text, even while the page keeps watching its last mutation.
+// Forms clear their secret fields after a save; nothing goes to browser storage.
 
-import { queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient, type MutateOptions, type QueryClient } from "@tanstack/react-query";
+import { useCallback, useRef } from "react";
 import { apiPath, apiRequest, type ApiBody, type ApiOk, type ApiPath, type ApiSchema } from "./api";
 import { getQuery, polling, shellQuery } from "./data";
 
@@ -81,27 +82,49 @@ function putRepo(client: QueryClient, repo: Repo): void {
   });
 }
 
-/** Builds the body as the request goes out, so no secret is kept with the mutation. */
-export type SecretBody<B> = () => B;
-
-export interface SaveRepoVariables {
-  /** null adds a repository. */
-  id: number | null;
-  body: SecretBody<RepoCreate | RepoUpdate>;
+/**
+ * A mutation whose body carries secrets. `submit(variables, body)` parks the body in a ref that the
+ * request empties as it goes out: the mutation stores only `variables` (never secret), so neither
+ * the mutation cache nor a closure kept by it can hand the body back later.
+ */
+function useSecretAction<V, B, R>(
+  run: (variables: V, body: B) => Promise<R>,
+  callbacks: { onSuccess?: (result: R) => unknown; onSettled?: () => unknown },
+) {
+  const parked = useRef<{ body: B } | null>(null);
+  const mutation = useMutation({
+    gcTime: 0,
+    mutationFn: (variables: V) => {
+      const held = parked.current;
+      parked.current = null;
+      return held ? run(variables, held.body) : Promise.reject(new Error("Nothing to send: try again."));
+    },
+    ...callbacks,
+  });
+  const { mutate } = mutation;
+  const submit = useCallback(
+    (variables: V, body: B, options?: MutateOptions<R, Error, V>) => {
+      parked.current = { body };
+      mutate(variables, options);
+    },
+    [mutate],
+  );
+  return { ...mutation, submit };
 }
 
 /** Add (id null) or change a repository. */
 export function useSaveRepo() {
   const client = useQueryClient();
-  return useMutation({
-    gcTime: 0,
-    mutationFn: ({ id, body }: SaveRepoVariables): Promise<Repo> =>
+  return useSecretAction(
+    (id: number | null, body: RepoCreate | RepoUpdate): Promise<Repo> =>
       id === null
-        ? send("post", "/admin/api/repos", undefined, body() as RepoCreate)
-        : send("put", "/admin/api/repos/{repo_id}", { repo_id: String(id) }, body() as RepoUpdate),
-    onSuccess: (repo) => putRepo(client, repo),
-    onSettled: () => client.invalidateQueries({ queryKey: reposQuery.queryKey }),
-  });
+        ? send("post", "/admin/api/repos", undefined, body as RepoCreate)
+        : send("put", "/admin/api/repos/{repo_id}", { repo_id: String(id) }, body as RepoUpdate),
+    {
+      onSuccess: (repo) => putRepo(client, repo),
+      onSettled: () => client.invalidateQueries({ queryKey: reposQuery.queryKey }),
+    },
+  );
 }
 
 /** Removes a repository with its runs, schedules and artifacts. */
@@ -127,14 +150,14 @@ export function useRunRepoHead() {
 /** Connect, replace (a new value), keep (blank, same type) or disconnect (type none). */
 export function useSaveGitConnection() {
   const client = useQueryClient();
-  return useMutation({
-    gcTime: 0,
-    mutationFn: (body: SecretBody<ApiSchema<"GitConnectionUpdate">>) =>
-      send("put", "/admin/api/git-credential", undefined, body()),
-    onSuccess: (connection) =>
-      client.setQueryData(reposQuery.queryKey, (old: Repos | undefined) => (old ? { ...old, git_connection: connection } : old)),
-    onSettled: () => client.invalidateQueries({ queryKey: reposQuery.queryKey }),
-  });
+  return useSecretAction(
+    (_: null, body: ApiSchema<"GitConnectionUpdate">) => send("put", "/admin/api/git-credential", undefined, body),
+    {
+      onSuccess: (connection) =>
+        client.setQueryData(reposQuery.queryKey, (old: Repos | undefined) => (old ? { ...old, git_connection: connection } : old)),
+      onSettled: () => client.invalidateQueries({ queryKey: reposQuery.queryKey }),
+    },
+  );
 }
 
 export function useClearDependencyCache() {
@@ -244,8 +267,7 @@ export function parseWhole(text: string): number | null | "invalid" {
 export function parseNumber(text: string): number | null | "invalid" {
   const t = text.trim();
   if (t === "") return null;
-  const n = Number(t);
-  return Number.isFinite(n) ? n : "invalid";
+  return /^[+-]?(\d+\.?\d*|\.\d+)$/.test(t) ? Number(t) : "invalid";
 }
 
 /** Text with one address or network per line (or spaces, commas) as a list. */

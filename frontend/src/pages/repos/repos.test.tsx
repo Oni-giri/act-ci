@@ -10,7 +10,7 @@ import { resetAppBlock } from "../../lib/auth";
 import { LinkProvider } from "../../lib/links";
 import { AppRoutesProvider } from "../../lib/nav";
 import { createQueryClient } from "../../lib/queryClient";
-import { initialRepoForm, repoFormBody } from "../../lib/repoForm";
+import { followServer, initialRepoForm, repoFormBody } from "../../lib/repoForm";
 import {
   formatBytes,
   formatCpus,
@@ -218,10 +218,24 @@ function button(view: HTMLElement, text: string | RegExp): HTMLButtonElement {
 
 const sent = (method: string, suffix: string) => calls.filter((c) => c.method === method && c.url.endsWith(suffix));
 
-/** Everything the query and mutation caches hold, as text. */
+/**
+ * Everything the query and mutation caches hold, as text. Functions are called, since
+ * JSON.stringify would silently drop them (and a function can hold a secret in its closure).
+ */
 function cachedText(client: QueryClient): string {
+  const reveal = (value: unknown): unknown =>
+    typeof value === "function"
+      ? reveal((value as () => unknown)())
+      : Array.isArray(value)
+        ? value.map(reveal)
+        : value && typeof value === "object"
+          ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, reveal(v)]))
+          : value;
   const queries = client.getQueryCache().getAll().map((q) => q.state.data);
-  const mutations = client.getMutationCache().getAll().map((m) => [m.state.variables, m.state.data, String(m.state.error)]);
+  const mutations = client
+    .getMutationCache()
+    .getAll()
+    .map((m) => [reveal(m.state.variables), m.state.data, String(m.state.error)]);
   return JSON.stringify([queries, mutations]);
 }
 
@@ -280,7 +294,7 @@ describe("the repository form's body", () => {
     const form = { ...initialRepoForm(data, null), name: "new", git_url: "https://x/y.git", secrets_text: "A=1" };
     expect(form.default_image).toBe(data.defaults.default_image);
     expect(form.timeout_seconds).toBe("1800");
-    const result = repoFormBody(form, null, false);
+    const result = repoFormBody(form, form, null, false);
     expect(result).toEqual({
       body: expect.objectContaining({ name: "new", credential_type: "global", credential_value: "", allow_dind: false,
         secrets_text: "A=1", max_active_runs: null, queue_priority: 0, reuse_max_age_hours: 0, default_branch: null,
@@ -288,32 +302,57 @@ describe("the repository form's body", () => {
     });
   });
 
+  it("an edit sends only what was changed, so changes made elsewhere stay", () => {
+    const base = initialRepoForm(data, REPO);
+    expect(repoFormBody(base, base, REPO, false)).toEqual({ body: {} });
+    expect(repoFormBody({ ...base, timeout_seconds: "900" }, base, REPO, false)).toEqual({ body: { timeout_seconds: 900 } });
+  });
+
   it("leaves out a blank credential, so the saved one stays", () => {
     const form = initialRepoForm(data, REPO);
     expect(form.credential_value).toBe("");
-    const result = repoFormBody({ ...form, credential_value: "   " }, REPO, false);
-    expect("body" in result && "credential_value" in result.body).toBe(false);
-    const typed = repoFormBody({ ...form, credential_value: TOKEN }, REPO, false);
-    expect("body" in typed && typed.body.credential_value).toBe(TOKEN);
+    const result = repoFormBody({ ...form, credential_value: "   " }, form, REPO, false);
+    expect(result).toEqual({ body: {} });
+    const typed = repoFormBody({ ...form, credential_value: TOKEN }, form, REPO, false);
+    expect(typed).toEqual({ body: { credential_type: "token", credential_value: TOKEN } });
+    // A new type goes with its value (the server refuses a blank one for token or deploy key).
+    expect(repoFormBody({ ...form, credential_type: "global" }, form, REPO, false)).toEqual({ body: { credential_type: "global" } });
   });
 
   it("sends the tick boxes and Replace only when secrets are saved, and Docker only when allowed", () => {
-    const withSecrets = repoFormBody({ ...initialRepoForm(data, REPO), replace_secrets: true }, REPO, false);
-    expect(withSecrets).toEqual({ body: expect.objectContaining({ default_branch_secret_keys: ["DEPLOY"], replace_secrets: true }) });
-    expect("body" in withSecrets && "allow_dind" in withSecrets.body).toBe(false);
+    const base = initialRepoForm(data, REPO);
+    expect(repoFormBody({ ...base, replace_secrets: true }, base, REPO, false)).toEqual({
+      body: { replace_secrets: true, secrets_text: "", default_branch_secrets_text: "" },
+    });
+    expect(repoFormBody({ ...base, marks: [] }, base, REPO, false)).toEqual({ body: { default_branch_secret_keys: [] } });
+    expect(repoFormBody({ ...base, allow_dind: true }, base, REPO, false)).toEqual({ body: {} });
+    expect(repoFormBody({ ...base, allow_dind: true }, base, REPO, true)).toEqual({ body: { allow_dind: true } });
     const bare = { ...REPO, secret_keys: [], default_branch_secret_keys: [] };
-    const without = repoFormBody({ ...initialRepoForm(data, bare), replace_secrets: true }, bare, true);
-    expect("body" in without && "default_branch_secret_keys" in without.body).toBe(false);
-    expect(without).toEqual({ body: expect.objectContaining({ replace_secrets: false, allow_dind: false }) });
+    const bareBase = initialRepoForm(data, bare);
+    expect(repoFormBody({ ...bareBase, replace_secrets: true, marks: ["X"], secrets_text: "A=1" }, bareBase, bare, true)).toEqual({
+      body: { secrets_text: "A=1" },
+    });
   });
 
   it("sends null to clear, and refuses what isn't a whole number", () => {
-    const form = { ...initialRepoForm(data, REPO), max_active_runs: "", default_branch: " ", job_allowed_networks: "" };
-    expect(repoFormBody(form, REPO, false)).toEqual({
-      body: expect.objectContaining({ max_active_runs: null, default_branch: null, job_allowed_networks: [] }),
+    const repo = { ...REPO, max_active_runs: 3 };
+    const base = initialRepoForm(data, repo);
+    const form = { ...base, max_active_runs: "", default_branch: " ", job_allowed_networks: "" };
+    expect(repoFormBody(form, base, repo, false)).toEqual({
+      body: { max_active_runs: null, default_branch: null, job_allowed_networks: [] },
     });
-    expect(repoFormBody({ ...form, timeout_seconds: "" }, REPO, false)).toEqual({ problem: "Enter a run timeout in seconds" });
-    expect(repoFormBody({ ...form, queue_priority: "1.5" }, REPO, false)).toEqual({ problem: "Priority must be a whole number" });
+    expect(repoFormBody({ ...form, timeout_seconds: "" }, base, repo, false)).toEqual({ problem: "Enter a run timeout in seconds" });
+    expect(repoFormBody({ ...form, queue_priority: "1.5" }, base, repo, false)).toEqual({ problem: "Priority must be a whole number" });
+    expect(repoFormBody({ ...form, timeout_seconds: "2GB" }, base, repo, false)).toEqual({
+      problem: "Run timeout must be a whole number of seconds",
+    });
+  });
+
+  it("follows the server's changes only in fields that weren't changed", () => {
+    const base = initialRepoForm(data, REPO);
+    const server = initialRepoForm(data, { ...REPO, name: "api2", timeout_seconds: 60, default_branch_secret_keys: [] });
+    const next = followServer({ ...base, timeout_seconds: "900", secrets_text: "A=1" }, base, server);
+    expect(next).toEqual({ ...server, timeout_seconds: "900", secrets_text: "A=1" });
   });
 });
 
@@ -373,8 +412,7 @@ describe("Repositories", () => {
     await type(byLabel<HTMLTextAreaElement>(view, "Workflow secrets"), `A=${SECRET}`);
     await click(button(view, "Save changes"));
     const [put] = sent("PUT", "/repos/7");
-    expect(put!.body).toEqual(expect.objectContaining({ secrets_text: `A=${SECRET}`, replace_secrets: false, default_branch_secret_keys: ["DEPLOY"] }));
-    expect(put!.body).not.toHaveProperty("credential_value");
+    expect(put!.body).toEqual({ secrets_text: `A=${SECRET}` });
     expect(router.state.location.pathname + router.state.location.search).toBe("/repos");
     expect(toastItems().map((t) => t.message)).toContain("Repository updated");
     // Nothing typed is kept: not on screen, not in the caches, not in browser storage.
@@ -411,6 +449,12 @@ describe("Repositories", () => {
 
   it("checks numbers before sending anything", async () => {
     const { view } = await render("/repos");
+    // Text fields: a browser can't hand back "" for a number it can't read.
+    expect(byLabel(view, "Run timeout (seconds)").type).toBe("text");
+    await type(byLabel(view, "Max active runs"), "2x");
+    await click(button(view, "Save repository"));
+    expect(view.textContent).toContain("Max active runs must be a whole number, or blank for no limit");
+    await type(byLabel(view, "Max active runs"), "");
     await type(byLabel(view, "Repository name"), "new");
     await type(byLabel(view, "Run timeout (seconds)"), "");
     await click(button(view, "Save repository"));
@@ -519,6 +563,104 @@ describe("Repositories", () => {
     expect(byLabel(view, "Repository name").value).toBe("renamed");
   });
 
+  it("follows changes made elsewhere in untouched fields, and saves only what was changed", async () => {
+    let current = repos();
+    server((url, init) => {
+      if (url.endsWith("/admin/api/repos") && (init.method ?? "GET") === "GET") return json(current);
+      if (init.method === "PUT" && url.endsWith("/repos/7")) return json(REPO);
+      return undefined;
+    });
+    const { view } = await render("/repos?edit=7");
+    await type(byLabel(view, "Run timeout (seconds)"), "900");
+    current = repos({ repos: [{ ...REPO, name: "api2", max_active_runs: 2 }, repos().repos[1]!] });
+    await settle(10_500);
+    expect(byLabel(view, "Repository name").value).toBe("api2");
+    expect(byLabel(view, "Max active runs").value).toBe("2");
+    expect(byLabel(view, "Run timeout (seconds)").value).toBe("900");
+    await click(button(view, "Save changes"));
+    expect(sent("PUT", "/repos/7")[0]!.body).toEqual({ timeout_seconds: 900 });
+  });
+
+  it("keeps what's typed when the repository is removed elsewhere, and won't save it", async () => {
+    let current = repos();
+    server((url, init) => (url.endsWith("/admin/api/repos") && (init.method ?? "GET") === "GET" ? json(current) : undefined));
+    const { view } = await render("/repos?edit=7");
+    await type(byLabel<HTMLTextAreaElement>(view, "Workflow secrets"), `A=${SECRET}`);
+    current = repos({ repos: repos().repos.slice(1) });
+    await settle(10_500);
+    expect(view.textContent).toContain("Edit repository · api");
+    expect(view.textContent).toContain("This repository was removed, so these edits can't be saved.");
+    expect(byLabel<HTMLTextAreaElement>(view, "Workflow secrets").value).toBe(`A=${SECRET}`);
+    expect(button(view, "Save changes").disabled).toBe(true);
+    await click(button(view, "Save changes"));
+    expect(sent("PUT", "/repos/7")).toHaveLength(0);
+  });
+
+  it("moves focus to the new form after saving or discarding", async () => {
+    server((url, init) =>
+      init.method === "PUT" && url.endsWith("/repos/7")
+        ? json(REPO)
+        : init.method === "POST" && url.endsWith("/admin/api/repos")
+          ? json({ ...REPO, id: 11, name: "new" })
+          : undefined,
+    );
+    const { view, router } = await render("/repos?edit=7");
+    const save = button(view, "Save changes");
+    save.focus();
+    await click(save);
+    expect(document.activeElement?.textContent).toBe("Add repository");
+    await type(byLabel(view, "Repository name"), "new");
+    button(view, "Save repository").focus();
+    await click(button(view, "Save repository"));
+    expect(document.activeElement?.textContent).toBe("Add repository");
+    expect(document.activeElement?.tagName).toBe("H2");
+    await act(async () => router.navigate("/repos?edit=7"));
+    await settle();
+    const discard = [...view.querySelectorAll("a")].find((a) => a.textContent === "Discard edits")!;
+    discard.focus();
+    await click(discard);
+    expect(router.state.location.search).toBe("");
+    expect(document.activeElement?.textContent).toBe("Add repository");
+  });
+
+  it("runs one removal at a time, and moves focus to the table after one", async () => {
+    let answer: (r: Response) => void = () => {};
+    let removed = false;
+    server((url, init) => {
+      if (init.method === "DELETE" && url.endsWith("/repos/9")) return new Promise<Response>((r) => (answer = r));
+      if (removed && url.endsWith("/admin/api/repos")) return json(repos({ repos: repos().repos.slice(0, 1) }));
+      return undefined;
+    });
+    const { view } = await render("/repos");
+    const rows = () => [...view.querySelectorAll('section[aria-label="Configured repositories"] tbody tr')];
+    const hold = [...rows()[1]!.querySelectorAll("button")].find((b) => b.textContent === "Hold to remove")!;
+    await act(async () => hold.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await settle(1300);
+    expect(sent("DELETE", "/repos/9")).toHaveLength(1);
+    const other = [...rows()[0]!.querySelectorAll("button")].find((b) => b.textContent === "Hold to remove")!;
+    expect(other.disabled).toBe(true);
+    removed = true;
+    await act(async () => answer(json({ id: 9, name: "web" })));
+    await settle();
+    expect(rows()).toHaveLength(1);
+    expect(document.activeElement?.textContent).toBe("Configured repositories");
+  });
+
+  it("the Git connection's type follows the server while untouched", async () => {
+    let current = repos();
+    server((url, init) => (url.endsWith("/admin/api/repos") && (init.method ?? "GET") === "GET" ? json(current) : undefined));
+    const { view } = await render("/repos");
+    expect(byLabel<HTMLSelectElement>(view, "Credential type").value).toBe("token");
+    current = repos({ git_connection: { configured: true, type: "deploy_key", updated_at: null } });
+    await settle(10_500);
+    expect(byLabel<HTMLSelectElement>(view, "Credential type").value).toBe("deploy_key");
+    await type(byLabel<HTMLSelectElement>(view, "Credential type"), "none");
+    current = repos({ git_connection: { configured: false, type: "none", updated_at: null } });
+    await settle(10_500);
+    expect(byLabel<HTMLSelectElement>(view, "Credential type").value).toBe("token");
+    expect(button(view, "Save Git connection")).toBeTruthy();
+  });
+
   it("an unknown ?edit= adds a new repository instead, and says so", async () => {
     const { view } = await render("/repos?edit=999");
     expect(view.textContent).toContain("Add repository");
@@ -550,9 +692,14 @@ describe("Limits", () => {
   it("saves and clears repository defaults, and checks numbers first", async () => {
     server((url, init) => (init.method === "PUT" && url.endsWith("/repos/7/limits") ? json(LIMITS) : undefined));
     const { view } = await render("/repos/7/limits");
-    await type(byLabel(view, "RAM (MB)"), "1.5");
+    expect(byLabel(view, "RAM (MB)").type).toBe("text");
+    await type(byLabel(view, "RAM (MB)"), "2GB");
     await click(button(view, "Save repository defaults"));
     expect(view.textContent).toContain("RAM must be a whole number of MB, or blank");
+    await type(byLabel(view, "RAM (MB)"), "1024");
+    await type(byLabel(view, "CPUs"), "1e");
+    await click(button(view, "Save repository defaults"));
+    expect(view.textContent).toContain("CPUs must be a number, or blank");
     expect(sent("PUT", "/repos/7/limits")).toHaveLength(0);
     await type(byLabel(view, "RAM (MB)"), "");
     await type(byLabel(view, "CPUs"), "");
@@ -580,6 +727,19 @@ describe("Limits", () => {
     await click(button(view, "Use 1300 MB"));
     expect(sent("POST", "/limits/accept")[0]!.body).toEqual({ workflow: ".github/workflows/ci.yml", ram_mb: 1300 });
     expect(toastItems().map((t) => t.message)).toContain("Saved 1300 MB RAM for .github/workflows/ci.yml");
+  });
+
+  it("shows Saving… only on the suggestion whose Use was pressed", async () => {
+    const pr = { ...LIMITS.suggestions[0]!, event: "pull_request", suggested_ram_mb: 1400 };
+    server((url, init) => {
+      if (url.endsWith("/repos/7/limits") && (init.method ?? "GET") === "GET") return json({ ...LIMITS, suggestions: [...LIMITS.suggestions, pr] });
+      if (init.method === "POST" && url.endsWith("/limits/accept")) return new Promise<Response>(() => {});
+      return undefined;
+    });
+    const { view } = await render("/repos/7/limits");
+    await click(button(view, "Use 1400 MB"));
+    const labels = [...view.querySelectorAll('section[aria-label="Suggested RAM limits"] tbody button')].map((b) => b.textContent);
+    expect(labels).toEqual(["Use 1300 MB", "Saving…"]);
   });
 
   it("says when the repository doesn't exist", async () => {
