@@ -127,7 +127,9 @@ How the client talks to it (`lib/api.ts`, `lib/auth.ts`):
   API replaces `ValueError` and `AssertionError` messages with a fixed one, unless the validator
   raises `SafeValueError`. Request bodies are capped at 1 MiB (`413 too_large`).
 - Signing out stays a form POST to `/logout`; `useSignOut()` in `lib/signOut.ts` gives the form
-  its token and clears the cache and token as the form leaves.
+  its token. On submit the app stops sending anything to `/admin/api` and shows no signed-out
+  banner or page (a racing 401 changes nothing); the cache and token are cleared on `pagehide`,
+  and a page restored from the back/forward cache reloads.
 - Every response's `X-Act-CI-Build` (errors too) is noted for `lib/buildWatch.ts`.
 
 Data hooks (`lib/data.ts`): `useSession()` (password login on or off, version, build) and
