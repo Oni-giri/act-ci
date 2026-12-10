@@ -35,7 +35,8 @@ def test_the_schema_has_admin_api_routes_only_and_its_own_error_shape() -> None:
     for path, item in schema["paths"].items():
         for method, operation in item.items():
             responses = operation["responses"]
-            ok = responses["200"]["content"]["application/json"]["schema"]
+            success = next(code for code in responses if code.startswith("2"))  # 200 or 201
+            ok = responses[success]["content"]["application/json"]["schema"]
             assert ok.get("$ref", "").startswith("#/components/schemas/"), (method, path)
             assert responses["4XX"]["content"]["application/json"]["schema"] == {
                 "$ref": "#/components/schemas/AdminError"

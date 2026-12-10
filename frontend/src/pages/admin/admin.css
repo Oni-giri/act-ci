@@ -1,0 +1,360 @@
+/* The admin pages (API tokens, Activity log, Backup, GitHub, Impact). Bundled with their code;
+   the server's pages keep the same rules inline in templates/base.html. Phone layout below 860px. */
+
+.act-adm {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+.act-adm-wide {
+  max-width: none;
+}
+
+.act-adm > *,
+.act-adm .om-card {
+  min-width: 0;
+}
+
+.act-adm-lede {
+  margin: 4px 0 0;
+}
+
+.act-adm-header-end {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.act-adm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.act-adm-body p {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.act-adm-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.act-adm-narrow {
+  max-width: 360px;
+}
+
+.act-adm-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.act-adm-grid-3 {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr);
+  gap: 14px;
+}
+
+.act-adm-grid-tokens {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.act-adm-radio {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.act-adm-radio:has(input:checked) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--accent-wash);
+}
+
+.act-adm-radio-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.act-adm-strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.act-adm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* A table scrolls inside its own box, never the page. Relative, so visually hidden labels
+   (position: absolute) stay inside it instead of widening the page. */
+.act-adm-scroll {
+  position: relative;
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+
+.act-adm-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.act-adm .om-table .act-adm-right {
+  text-align: right;
+}
+
+.act-adm-mono-sm {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12.5px;
+}
+
+.act-adm-time {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--ink-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.act-adm-muted {
+  color: var(--ink-subtle);
+}
+
+.act-adm-inline-form {
+  margin: 0;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.act-adm-num {
+  width: 84px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+
+.act-adm-num-sm {
+  width: 64px;
+}
+
+.act-adm-approver {
+  width: 140px;
+}
+
+.act-adm-padded {
+  padding: 18px;
+}
+
+.act-adm-token {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.act-adm-token-value {
+  user-select: all;
+  word-break: break-all;
+  white-space: normal;
+}
+
+.act-adm-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.act-adm-stat-unit {
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--ink-subtle);
+}
+
+.act-adm-feed {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+}
+
+.act-adm-feed-ref {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.act-adm-feed-time {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--ink-subtle);
+  min-width: 140px;
+  text-align: right;
+}
+
+.act-adm-feed-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.act-adm-dot-space {
+  width: 7px;
+  flex: none;
+}
+
+.act-adm-pager {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.act-adm-cost {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.act-adm-assumptions {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.act-adm-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.act-adm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.act-adm-period {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+}
+
+.act-adm-period .om-label {
+  margin: 0;
+}
+
+.act-adm-wrap {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 860px) {
+  .act-adm-grid-2,
+  .act-adm-grid-3,
+  .act-adm-grid-tokens {
+    grid-template-columns: 1fr;
+  }
+
+  .act-adm-narrow {
+    max-width: none;
+  }
+
+  .act-adm-feed .om-act {
+    flex-wrap: wrap;
+  }
+
+  .act-adm-feed-time {
+    min-width: 0;
+    text-align: left;
+  }
+}
+
+.act-adm-flush {
+  overflow: hidden;
+}
+
+.om-code .act-adm-token-value {
+  white-space: normal;
+  word-break: break-all;
+  overflow-x: visible;
+}
+
+.om-code.act-adm-code {
+  flex-wrap: wrap;
+  padding: 8px 8px 8px 14px;
+}
+
+.act-adm-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.act-adm-fieldset > legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
+
+.act-adm .om-table td.act-adm-error-cell {
+  white-space: normal;
+  height: auto;
+  padding: 8px 14px;
+}
+
+.act-adm .om-table td.act-adm-cell-wrap {
+  white-space: normal;
+}
+
+.act-adm .om-table th.act-adm-row-head {
+  border-top: 1px solid var(--line-soft);
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--ink);
+  white-space: normal;
+}
+
+.act-adm .om-table tr:first-child > th.act-adm-row-head,
+.act-adm .om-table tr:first-child > th.act-adm-row-head + td {
+  border-top: 0;
+}
+
+.act-adm-loadable {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+.act-adm-loadable[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .act-adm-loadable {
+    transition: opacity 0.15s;
+  }
+}

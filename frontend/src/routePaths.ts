@@ -27,6 +27,11 @@ export const routeTree = [
         id: "pages",
         children: [
           { id: "home", index: true },
+          { id: "impact", path: "impact" },
+          { id: "tokens", path: "tokens" },
+          { id: "github", path: "github" },
+          { id: "activity", path: "activity" },
+          { id: "backup", path: "backup" },
           { id: "not-found", path: "*" },
         ],
       },

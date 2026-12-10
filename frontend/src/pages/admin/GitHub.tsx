@@ -1,0 +1,548 @@
+// GitHub: fork commits waiting for approval (approver's name, Approve and run), per-repo settings,
+// the GitHub tokens and webhook secret (write-only: shown only as saved or not, kept when left
+// blank, cleared from the form once saved), and recent pull request commits.
+
+import { useId, useState, type FormEvent } from "react";
+import { ActionError } from "../../components/ActionError";
+import { AdminCard, AdminHeader, AdminPage, TableScroll } from "../../components/AdminParts";
+import { PageLoading } from "../../components/Loading";
+import { PageError, RefreshNote } from "../../components/PageError";
+import {
+  useApproveCommit,
+  useGitHub,
+  useSaveGitHubRepo,
+  useSaveGitHubTokens,
+  useSaveWebhook,
+  type GitHubPage,
+  type GitHubRepo,
+  type GitHubSettings,
+  type PrCommit,
+  useDraft,
+} from "../../lib/admin";
+import { useRefreshError } from "../../lib/data";
+import { AppLink } from "../../lib/links";
+import { useGo } from "../../lib/nav";
+import { usePageTitle } from "../../lib/page";
+import { useToast } from "../../lib/toasts";
+import { Button, EmptyState } from "../../omakase";
+
+export function Component() {
+  usePageTitle("GitHub");
+  const github = useGitHub();
+  const refreshError = useRefreshError(github);
+  const data = github.data;
+  return (
+    <AdminPage>
+      <AdminHeader
+        title="GitHub"
+        lede="Optional: run CI for new pull request commits, approve fork pull requests, and post results to GitHub. Everything here is off until you turn it on."
+      />
+      {data ? (
+        <>
+          <RefreshNote error={refreshError} />
+          <Waiting commits={data.waiting} />
+          <Repositories data={data} />
+          <TokensForm settings={data.settings} />
+          <WebhookForm settings={data.settings} />
+          <Recent commits={data.recent} />
+        </>
+      ) : github.isError ? (
+        <PageError error={github.error} onRetry={() => void github.refetch()} retrying={github.isFetching} />
+      ) : (
+        <PageLoading />
+      )}
+    </AdminPage>
+  );
+}
+
+function Saved({ saved }: { saved: boolean }) {
+  return saved ? <span className="om-mark om-l-sec">saved</span> : null;
+}
+
+// ---- Fork commits waiting for approval ----
+
+function Waiting({ commits }: { commits: PrCommit[] }) {
+  return (
+    <AdminCard
+      title="Fork commits waiting for approval"
+      label="Fork commits waiting for approval"
+      meta={<span className="om-hint act-adm-header-end">{commits.length} waiting</span>}
+    >
+      <p>
+        Code from forks never runs on its own. Approving runs <strong>only this commit</strong>, without secrets, saved
+        credentials or Docker access. Check the changes on GitHub first, including workflow files. Each new commit needs
+        a new approval.
+      </p>
+      {commits.length ? (
+        <TableScroll label="Waiting commits table">
+          <table className="om-table">
+            <thead>
+              <tr>
+                <th scope="col">Repository</th>
+                <th scope="col">Pull request</th>
+                <th scope="col">From</th>
+                <th scope="col">Commit</th>
+                <th scope="col" className="act-adm-right">
+                  Approve
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {commits.map((c) => (
+                <WaitingRow key={c.id} commit={c} />
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
+      ) : (
+        <EmptyState>Nothing waiting.</EmptyState>
+      )}
+    </AdminCard>
+  );
+}
+
+function From({ commit }: { commit: PrCommit }) {
+  return (
+    <>
+      {commit.head_repo || "(deleted fork)"}
+      {commit.head_ref ? `:${commit.head_ref}` : ""}
+    </>
+  );
+}
+
+function WaitingRow({ commit }: { commit: PrCommit }) {
+  const id = useId();
+  const approve = useApproveCommit(commit.id);
+  const toast = useToast();
+  const go = useGo();
+  const [name, setName] = useState("");
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const result = await approve.run(name);
+    if (result) {
+      toast.success(`Approved ${commit.head_sha.slice(0, 12)}: run queued`);
+      go(`/runs/${encodeURIComponent(result.run_id)}`);
+    }
+  };
+  return (
+    <>
+      <tr>
+        <td>{commit.repo_name}</td>
+        <td className="om-mono">#{commit.pr_number}</td>
+        <td className="act-adm-mono-sm">
+          <From commit={commit} />
+        </td>
+        <td className="act-adm-mono-sm">{commit.head_sha}</td>
+        <td className="act-adm-right">
+          <form className="act-adm-inline-form" onSubmit={(e) => void submit(e)}>
+            <label className="om-sr" htmlFor={`${id}-name`}>
+              Your name, to approve {commit.head_sha.slice(0, 12)} of pull request #{commit.pr_number}
+            </label>
+            <input
+              id={`${id}-name`}
+              type="text"
+              name="approved_by"
+              className="om-fld act-adm-approver"
+              required
+              maxLength={64}
+              placeholder="Your name"
+              autoComplete="name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+            <Button type="submit" variant="primary" size="sm" disabled={approve.pending}>
+              {approve.pending ? "Approving…" : "Approve and run"}
+            </Button>
+          </form>
+        </td>
+      </tr>
+      {approve.error ? (
+        <tr>
+          <td colSpan={5} className="act-adm-error-cell">
+            <ActionError error={approve.error} />
+          </td>
+        </tr>
+      ) : null}
+    </>
+  );
+}
+
+// ---- Repositories ----
+
+function Repositories({ data }: { data: GitHubPage }) {
+  return (
+    <AdminCard title="Repositories">
+      <p>
+        <strong>Run new PR commits</strong>: Act-CI checks GitHub every {data.settings.poll_seconds} seconds and runs
+        each new pull request commit once. A newer commit replaces the older run of the same PR. Pull requests already
+        open when you turn this on only run after their next commit. <strong>Post results</strong>: shows each run's
+        result on its commit in GitHub.
+      </p>
+      {data.repos.length ? (
+        <TableScroll label="Repositories table">
+          <table className="om-table">
+            <thead>
+              <tr>
+                <th scope="col">Repository</th>
+                <th scope="col">GitHub</th>
+                <th scope="col">Run new PR commits</th>
+                <th scope="col">Post results</th>
+                <th scope="col" className="act-adm-right">
+                  <span className="om-sr">Save</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.repos.map((repo) => (
+                <RepoRow key={repo.id} repo={repo} />
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
+      ) : (
+        <EmptyState>Add a repository first.</EmptyState>
+      )}
+    </AdminCard>
+  );
+}
+
+function RepoRow({ repo }: { repo: GitHubRepo }) {
+  const save = useSaveGitHubRepo(repo.id);
+  const toast = useToast();
+  // Each box shows the server's value until ticked or unticked; a save sends only those.
+  const autoRun = useDraft(repo.pr_auto_run);
+  const statuses = useDraft(repo.post_statuses);
+  const usable = repo.github_repo !== null;
+  const submit = async () => {
+    const sent = [autoRun.edit, statuses.edit] as const;
+    const result = await save.run({
+      ...(autoRun.dirty ? { pr_auto_run: autoRun.value } : {}),
+      ...(statuses.dirty ? { post_statuses: statuses.value } : {}),
+    });
+    if (result) {
+      autoRun.settle(sent[0]);
+      statuses.settle(sent[1]);
+      toast.success(`Saved ${repo.name}'s GitHub options`);
+    }
+  };
+  return (
+    <>
+      <tr>
+        <td>{repo.name}</td>
+        <td className="act-adm-mono-sm">{repo.github_repo ?? "Not a github.com URL"}</td>
+        <td>
+          <input
+            type="checkbox"
+            aria-label={`Run new PR commits for ${repo.name}`}
+            checked={autoRun.value}
+            disabled={!usable}
+            onChange={(e) => autoRun.set(e.target.checked)}
+          />
+        </td>
+        <td>
+          <input
+            type="checkbox"
+            aria-label={`Post results for ${repo.name}`}
+            checked={statuses.value}
+            disabled={!usable}
+            onChange={(e) => statuses.set(e.target.checked)}
+          />
+        </td>
+        <td className="act-adm-right">
+          <Button
+            size="sm"
+            disabled={!usable || save.pending}
+            onClick={() => void submit()}
+            aria-label={`Save GitHub options for ${repo.name}`}
+          >
+            {save.pending ? "Saving…" : "Save"}
+          </Button>
+        </td>
+      </tr>
+      {save.error ? (
+        <tr>
+          <td colSpan={5} className="act-adm-error-cell">
+            <ActionError error={save.error} />
+          </td>
+        </tr>
+      ) : null}
+    </>
+  );
+}
+
+// ---- Tokens and webhook (write-only secrets) ----
+
+function TokensForm({ settings }: { settings: GitHubSettings }) {
+  const save = useSaveGitHubTokens();
+  const toast = useToast();
+  // The secrets are only ever in these fields' state: never cached or stored, cleared once saved.
+  const [readToken, setReadToken] = useState("");
+  const [statusToken, setStatusToken] = useState("");
+  const [clearRead, setClearRead] = useState(false);
+  const [clearStatus, setClearStatus] = useState(false);
+  // The server's link until edited; sent only when edited, so a save never undoes a newer one.
+  const baseUrl = useDraft(settings.public_base_url);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const sent = baseUrl.edit;
+    const result = await save.run({
+      read_token: readToken,
+      clear_read_token: clearRead,
+      status_token: statusToken,
+      clear_status_token: clearStatus,
+      ...(baseUrl.dirty ? { public_base_url: baseUrl.value } : {}),
+    });
+    if (result) {
+      setReadToken("");
+      setStatusToken("");
+      setClearRead(false);
+      setClearStatus(false);
+      baseUrl.settle(sent);
+      toast.success("GitHub settings saved");
+    }
+  };
+  return (
+    <section className="om-card" aria-labelledby="gh-tokens-title">
+      <div className="om-card-h">
+        <h2 className="om-card-t" id="gh-tokens-title">
+          GitHub tokens
+        </h2>
+      </div>
+      <form onSubmit={(e) => void submit(e)} autoComplete="off">
+        <div className="om-card-b act-adm-body">
+          <p>
+            Two separate fine-grained tokens. Both are encrypted at rest, never shown again, never given to workflows,
+            and masked in logs.
+          </p>
+          <div className="act-adm-grid-tokens">
+            <div className="act-adm-stack">
+              <label htmlFor="gh-read-token" className="om-label">
+                Pull request token (read-only) <Saved saved={settings.has_read_token} />
+              </label>
+              <input
+                id="gh-read-token"
+                type="password"
+                name="read_token"
+                autoComplete="new-password"
+                data-1p-ignore=""
+                data-lpignore="true"
+                className="om-fld om-mono"
+                placeholder={settings.has_read_token ? "Leave blank to keep" : "github_pat_..."}
+                aria-describedby="gh-read-token-hint"
+                value={readToken}
+                onChange={(e) => setReadToken(e.target.value)}
+              />
+              <span className="om-hint" id="gh-read-token-hint">
+                Repository permission <span className="om-mono">Pull requests: Read-only</span>. Optional for public
+                repositories, but without it GitHub allows only 60 checks an hour.
+              </span>
+              {settings.has_read_token ? (
+                <label className="om-hint act-adm-check">
+                  <input type="checkbox" checked={clearRead} onChange={(e) => setClearRead(e.target.checked)} /> Remove
+                  this token
+                </label>
+              ) : null}
+            </div>
+            <div className="act-adm-stack">
+              <label htmlFor="gh-status-token" className="om-label">
+                Commit status token <Saved saved={settings.has_status_token} />
+              </label>
+              <input
+                id="gh-status-token"
+                type="password"
+                name="status_token"
+                autoComplete="new-password"
+                data-1p-ignore=""
+                data-lpignore="true"
+                className="om-fld om-mono"
+                placeholder={settings.has_status_token ? "Leave blank to keep" : "github_pat_..."}
+                aria-describedby="gh-status-token-hint"
+                value={statusToken}
+                onChange={(e) => setStatusToken(e.target.value)}
+              />
+              <span className="om-hint" id="gh-status-token-hint">
+                Only <span className="om-mono">Commit statuses: Read and write</span>. Needed to post results.
+              </span>
+              {settings.has_status_token ? (
+                <label className="om-hint act-adm-check">
+                  <input type="checkbox" checked={clearStatus} onChange={(e) => setClearStatus(e.target.checked)} />{" "}
+                  Remove this token
+                </label>
+              ) : null}
+            </div>
+          </div>
+          <div className="act-adm-stack">
+            <label htmlFor="gh-base-url" className="om-label">
+              Link results to (optional)
+            </label>
+            <input
+              id="gh-base-url"
+              type="text"
+              name="public_base_url"
+              className="om-fld om-mono"
+              placeholder="https://ci.example.com"
+              aria-describedby="gh-base-url-hint"
+              value={baseUrl.value}
+              onChange={(e) => baseUrl.set(e.target.value)}
+            />
+            <span className="om-hint" id="gh-base-url-hint">
+              The address people use to open Act-CI. If set, results on GitHub link to the run page. Leave blank for no
+              link, for example when Act-CI is only on your private network.
+            </span>
+          </div>
+          <ActionError error={save.error} />
+          <div className="act-adm-actions">
+            <Button type="submit" disabled={save.pending}>
+              {save.pending ? "Saving…" : "Save GitHub tokens"}
+            </Button>
+          </div>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function WebhookForm({ settings }: { settings: GitHubSettings }) {
+  const save = useSaveWebhook();
+  const toast = useToast();
+  const [secret, setSecret] = useState("");
+  // The server's state until ticked or unticked; sent only then.
+  const enabled = useDraft(settings.webhook_enabled);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const sent = enabled.edit;
+    const result = await save.run({ ...(enabled.dirty ? { enabled: enabled.value } : {}), secret });
+    if (result) {
+      setSecret("");
+      enabled.settle(sent);
+      toast.success("Webhook settings saved");
+    }
+  };
+  return (
+    <section className="om-card" aria-labelledby="gh-webhook-title">
+      <div className="om-card-h">
+        <h2 className="om-card-t" id="gh-webhook-title">
+          Webhook (optional)
+        </h2>
+        {settings.webhook_enabled ? (
+          <span className="om-st om-st-ok">On</span>
+        ) : (
+          <span className="om-st om-st-open">Off</span>
+        )}
+      </div>
+      <form onSubmit={(e) => void submit(e)} autoComplete="off">
+        <div className="om-card-b act-adm-body">
+          <p className="act-adm-wrap">
+            Only if GitHub can reach this server. Starts PR runs as soon as GitHub sends an event, instead of waiting for
+            the next check. The same rules apply, including fork approvals. Webhook address:{" "}
+            <span className="om-mono">{settings.webhook_path}</span>, content type{" "}
+            <span className="om-mono">application/json</span>, event <span className="om-mono">Pull requests</span>.
+            Expose only this path, never the whole app: see the README.
+          </p>
+          <div className="act-adm-grid-3">
+            <div className="act-adm-stack">
+              <label htmlFor="gh-webhook-secret" className="om-label">
+                Webhook secret <Saved saved={settings.has_webhook_secret} />
+              </label>
+              <input
+                id="gh-webhook-secret"
+                type="password"
+                name="webhook_secret"
+                autoComplete="new-password"
+                data-1p-ignore=""
+                data-lpignore="true"
+                className="om-fld om-mono"
+                placeholder={settings.has_webhook_secret ? "Leave blank to keep" : "At least 16 characters"}
+                aria-describedby="gh-webhook-secret-hint"
+                value={secret}
+                onChange={(e) => setSecret(e.target.value)}
+              />
+              <span className="om-hint" id="gh-webhook-secret-hint">
+                Use the same secret in GitHub. Requests without a valid signature are refused.
+              </span>
+            </div>
+            <fieldset className="act-adm-stack act-adm-fieldset">
+              <legend className="om-label">Accept webhooks</legend>
+              <label className="act-adm-check">
+                <input type="checkbox" checked={enabled.value} onChange={(e) => enabled.set(e.target.checked)} /> Turn the
+                webhook on
+              </label>
+            </fieldset>
+          </div>
+          <ActionError error={save.error} />
+          <div className="act-adm-actions">
+            <Button type="submit" disabled={save.pending}>
+              {save.pending ? "Saving…" : "Save webhook"}
+            </Button>
+          </div>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+// ---- Recent pull request commits ----
+
+function Recent({ commits }: { commits: PrCommit[] }) {
+  return (
+    <section className="om-card act-adm-flush" aria-labelledby="gh-recent-title">
+      <div className="om-card-h">
+        <h2 className="om-card-t" id="gh-recent-title">
+          Recent pull request commits
+        </h2>
+      </div>
+      {commits.length ? (
+        <TableScroll label="Recent commits table">
+          <table className="om-table">
+            <thead>
+              <tr>
+                <th scope="col">Repository</th>
+                <th scope="col">PR</th>
+                <th scope="col">Commit</th>
+                <th scope="col">From</th>
+                <th scope="col">State</th>
+                <th scope="col">Approved by</th>
+                <th scope="col">Run</th>
+              </tr>
+            </thead>
+            <tbody>
+              {commits.map((c) => (
+                <tr key={c.id}>
+                  <td>{c.repo_name}</td>
+                  <td className="om-mono">#{c.pr_number}</td>
+                  <td className="act-adm-mono-sm">{c.head_sha.slice(0, 12)}</td>
+                  <td>
+                    {c.is_fork ? (
+                      <span className="om-mark om-m-block">fork</span>
+                    ) : (
+                      <span className="om-mark om-m-all">same repository</span>
+                    )}
+                  </td>
+                  <td>{c.state.replace(/_/g, " ")}</td>
+                  <td>
+                    {c.approved_by ? (
+                      <>
+                        {c.approved_by} <span className="om-hint">{c.approved_at}</span>
+                      </>
+                    ) : null}
+                  </td>
+                  <td>
+                    {c.run_id ? (
+                      <AppLink className="om-link om-mono" href={`/runs/${encodeURIComponent(c.run_id)}`}>
+                        {c.run_id}
+                      </AppLink>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
+      ) : (
+        <div className="act-adm-padded">
+          <EmptyState>No pull request commits yet.</EmptyState>
+        </div>
+      )}
+    </section>
+  );
+}
