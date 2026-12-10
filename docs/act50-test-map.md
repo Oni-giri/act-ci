@@ -53,8 +53,8 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_run_page_lists_artifacts_and_downloads_them` | GET /runs/{run_id} |  | TODO |
-| `test_run_page_without_artifacts_has_no_artifacts_card` | GET /runs/{run_id} |  | TODO |
+| `test_run_page_lists_artifacts_and_downloads_them` | GET /runs/{run_id} |  | admin-api: test_run_report_lists_artifacts_and_the_admin_downloads_them (GET /admin/api/runs/{run_id}/report; download still GET /runs/{run_id}/artifacts/{file_id}) |
+| `test_run_page_without_artifacts_has_no_artifacts_card` | GET /runs/{run_id} |  | admin-api: test_run_report_without_artifacts_lists_no_files (GET /admin/api/runs/{run_id}/report) |
 
 ## tests/test_backup_restore.py
 
@@ -107,9 +107,9 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_run_page_has_no_summary_for_passed_runs` | GET /runs/{run_id} |  | TODO |
-| `test_run_page_shows_the_summary_as_text` | GET /runs/{run_id} |  | TODO |
-| `test_secrets_are_masked_in_the_summary` | GET /runs/{run_id} | S | TODO |
+| `test_run_page_has_no_summary_for_passed_runs` | GET /runs/{run_id} |  | admin-api: test_run_report_has_no_summary_for_passed_runs (GET /admin/api/runs/{run_id}/report) |
+| `test_run_page_shows_the_summary_as_text` | GET /runs/{run_id} |  | admin-api: test_run_report_gives_the_summary_as_text (GET /admin/api/runs/{run_id}/report: plain text, not HTML) |
+| `test_secrets_are_masked_in_the_summary` | GET /runs/{run_id} | S | admin-api: same test (GET /admin/api/runs/{run_id}/report and /admin/api/runs/{run_id}) |
 
 ## tests/test_fair_queue.py
 
@@ -121,9 +121,9 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_a_missing_artifact_file_is_left_out_of_pages_and_cleaned_up` | GET /runs/{run_id} |  | TODO |
-| `test_backup_has_the_new_tables_and_no_artifact_files_and_restore_drops_missing_ones` | GET /runs/{run_id} |  | TODO |
-| `test_kept_reports_are_masked_with_the_runs_secrets` | GET /runs/{run_id} | S | TODO |
+| `test_a_missing_artifact_file_is_left_out_of_pages_and_cleaned_up` | GET /runs/{run_id} |  | admin-api: test_a_missing_artifact_file_is_left_out_of_listings_and_cleaned_up (GET /admin/api/runs/{run_id}/report) |
+| `test_backup_has_the_new_tables_and_no_artifact_files_and_restore_drops_missing_ones` | GET /runs/{run_id} |  | admin-api: same test (GET /admin/api/runs/{run_id}/report) |
+| `test_kept_reports_are_masked_with_the_runs_secrets` | GET /runs/{run_id} | S | admin-api: same test (GET /admin/api/runs/{run_id}/report: failures text and artifact names) |
 
 ## tests/test_github_fork_approval.py
 
@@ -265,7 +265,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_runner_records_timing_and_sampled_metrics_in_api_and_ui` | GET /runs/{run_id} |  | TODO |
+| `test_runner_records_timing_and_sampled_metrics_in_api_and_ui` | GET /runs/{run_id} |  | admin-api: test_runner_records_timing_and_sampled_metrics_in_api_and_admin_api (GET /admin/api/runs/{run_id}); the "Sampled" labels are only in RunParts.tsx, no vitest |
 
 ## tests/test_run_page_live.py
 
@@ -285,7 +285,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_ui_runs_and_run_detail_live_3c_fields` | GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live |  | TODO |
+| `test_ui_runs_and_run_detail_live_3c_fields` | GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live |  | admin-api: test_admin_api_runs_and_run_details_3c_fields (GET /admin/api/runs, GET /admin/api/runs/{run_id}); the labels ("Measured (cgroup v2)", "OOM killed", "pending slot") are only in React, no vitest |
 
 ## tests/test_schedules.py
 

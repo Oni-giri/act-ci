@@ -156,7 +156,7 @@ def test_docker_stats_sampler_handles_mock_api_and_disappearing_containers() -> 
     assert metrics.measurement_source == MEASUREMENT_SOURCE_SAMPLED
 
 
-def test_runner_records_timing_and_sampled_metrics_in_api_and_ui(
+def test_runner_records_timing_and_sampled_metrics_in_api_and_admin_api(
     tmp_path: Path, monkeypatch
 ) -> None:
     app = create_app(_make_settings(tmp_path))
@@ -248,13 +248,15 @@ def test_runner_records_timing_and_sampled_metrics_in_api_and_ui(
         ).json()
         assert listed[0]["resources"]["peak_ram_bytes"] == 256 * 1024 * 1024
 
-        # Run detail HTML labels values clearly as Sampled
-        html = client.get(f"/runs/{run.id}").text
-        assert "Sampled" in html
-        assert "Peak RAM (sampled)" in html
-        assert "256.0 MB" in html
-        assert "100.0%" in html
-        assert "may miss short peaks and Docker builds" in html
+        # The run page's data: the same sampled values, marked as sampled for its labels
+        details = client.get(f"/admin/api/runs/{run.id}").json()["run"]
+        res = details["resources"]
+        assert res["sampled"] is True
+        assert res["measurement_source"] == "sampled_docker_stats"
+        assert res["peak_ram_bytes"] == 256 * 1024 * 1024
+        assert res["peak_cpu_percent"] == 100.0
+        assert details["queue_seconds"] is not None
+        assert details["duration_seconds"] is not None
 
 
 def test_migration6_upgrades_v5_database(tmp_path: Path) -> None:

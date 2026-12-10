@@ -616,7 +616,9 @@ def test_secrets_are_masked_in_the_summary(app_instance: FastAPI, client: TestCl
     surfaces = [
         client.get(f"/api/v1/runs/{run_id}/failures", headers=headers).text,
         json.dumps(_mcp(client, headers, run_id)),
-        client.get(f"/runs/{run_id}").text,
+        # The run page's failures card and its step names.
+        client.get(f"/admin/api/runs/{run_id}/report").text,
+        client.get(f"/admin/api/runs/{run_id}").text,
     ]
     for text in surfaces:
         assert secret not in text
@@ -624,19 +626,23 @@ def test_secrets_are_masked_in_the_summary(app_instance: FastAPI, client: TestCl
     assert "bad key ***" in surfaces[0]
 
 
-def test_run_page_shows_the_summary_as_text(app_instance: FastAPI, client: TestClient) -> None:
+def test_run_report_gives_the_summary_as_text(app_instance: FastAPI, client: TestClient) -> None:
     log = PYTEST_LOG.replace("assert 3 == 4", "<script>alert(1)</script>")
     run_id = _add_run(app_instance, [_step("test", "1", "Unit", "failed", log)])
-    page = client.get(f"/runs/{run_id}").text
-    assert 'id="run-failures-card"' in page
-    assert "Failed tests" in page
-    assert "Test / Unit: test_add (tests/test_calc.py)" in page
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
-    assert "<script>alert(1)</script>" not in page
+    resp = client.get(f"/admin/api/runs/{run_id}/report")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("application/json")
+    report = resp.json()
+    assert "test_add" in [t["name"] for t in report["failures"]["failed_tests"]]
+    assert "Test / Unit: test_add (tests/test_calc.py)" in report["failures_text"]
+    # Plain text for the app to show as text, never HTML.
+    assert "<script>alert(1)</script>" in report["failures_text"]
+    assert "&lt;script&gt;" not in report["failures_text"]
 
 
-def test_run_page_has_no_summary_for_passed_runs(app_instance: FastAPI, client: TestClient) -> None:
+def test_run_report_has_no_summary_for_passed_runs(app_instance: FastAPI, client: TestClient) -> None:
     run_id = _add_run(app_instance, [_step("test", "1", "Unit", "passed", PYTEST_LOG)])
-    assert 'id="run-failures-card"' not in client.get(f"/runs/{run_id}").text
+    report = client.get(f"/admin/api/runs/{run_id}/report").json()
+    assert report["failures"] is None and report["failures_text"] == ""
     data = client.get(f"/api/v1/runs/{run_id}/failures", headers=_bearer(app_instance)).json()
     assert data["failed_tests"] == [] and data["failed_steps"] == []
