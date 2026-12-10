@@ -59,6 +59,15 @@ describe("pages and components (rule 6)", () => {
     expect(readFileSync(join(SRC, "..", "index.html"), "utf8")).not.toMatch(/<style[\s>]|\sstyle=/);
   });
 
+  it("style every link: an Omakase class, never the browser's default blue", () => {
+    for (const file of [...sourceFiles("pages"), ...sourceFiles("components")]) {
+      const text = readFileSync(file, "utf8");
+      for (const tag of text.matchAll(/<(a|AppLink)\s[^>]*>/g)) {
+        expect(tag[0], file).toMatch(/\bclassName=/);
+      }
+    }
+  });
+
   it("never import page modules statically", () => {
     for (const file of sourceFiles(".").filter((f) => !f.includes("/pages/"))) {
       expect(readFileSync(file, "utf8"), file).not.toMatch(/^import[^;]*from\s+["']\.{1,2}\/(?:\.\.\/)*pages\//m);

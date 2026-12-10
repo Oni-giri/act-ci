@@ -89,7 +89,7 @@ export function RouteError() {
       <h1>Something went wrong</h1>
       <p>{message}</p>
       <p>
-        <AppLink href="/">Go to the start page</AppLink>
+        <AppLink className="om-link" href="/">Go to the start page</AppLink>
       </p>
     </div>
   );

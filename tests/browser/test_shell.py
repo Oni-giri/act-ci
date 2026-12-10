@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -247,6 +248,26 @@ def test_search_opens_with_slash_and_ctrl_k_and_enter_goes(shell_app: LiveApp, o
     page.wait_for_url(f"{shell_app.url}/repos")
 
 
+def test_search_box_shows_one_focus_ring(shell_app: LiveApp, open_page: Any) -> None:
+    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page.keyboard.press("/")
+    palette = page.get_by_role("dialog", name="Command palette")
+    palette.wait_for()
+    combo = palette.get_by_role("combobox")
+    assert combo.evaluate("el => el === document.activeElement")
+    assert combo.evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+    assert palette.evaluate("el => getComputedStyle(el).outlineStyle") == "solid"
+
+
+def test_links_in_pages_are_omakase_links(shell_app: LiveApp, open_page: Any) -> None:
+    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    link = page.get_by_role("link", name="Go to the start page")
+    styles = link.evaluate("""el => ({ color: getComputedStyle(el).color,
+        accent: (() => { const p = document.createElement('span'); p.style.color = 'var(--accent-strong)';
+          document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; })() })""")
+    assert styles["color"] == styles["accent"] != "rgb(0, 0, 238)", styles
+
+
 def test_search_theme_choice_and_app_pages_through_the_router(shell_app: LiveApp, open_page: Any) -> None:
     page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
     page.keyboard.press("Control+k")
@@ -378,7 +399,24 @@ def test_sign_out_shows_with_password_login_and_posts_the_form(password_app: Liv
     sign_out.wait_for()
     page.wait_for_function("document.querySelector('input[name=csrf_token]').value.length > 0")
     assert _axe(page) == []
+    # Nothing races the logout: no API request after the click, and no "Sign in again" page,
+    # even when /logout is slow to answer.
+    api_after: list[str] = []
+    headings: list[str] = []
+    page.on("request", lambda r: api_after.append(f"{r.method} {r.url}") if "/admin/api/" in r.url else None)
+    page.on("console", lambda m: headings.append(m.text[3:]) if m.text.startswith("h1:") else None)
+    page.evaluate("""() => new MutationObserver(() => {
+        for (const h of document.querySelectorAll('h1')) console.log('h1:' + h.textContent);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true })""")
+
+    def slow_logout(route: Any) -> None:
+        time.sleep(0.5)
+        route.continue_()
+
+    page.route(re.compile(r"/logout$"), slow_logout)
     sign_out.click()
     page.wait_for_url(re.compile(r"/login"))
+    assert api_after == []
+    assert "Sign in again" not in headings, headings
     # Signed out for real: the app's API refuses this browser now.
     assert page.context.request.get(f"{password_app.url}/admin/api/shell").status == 401

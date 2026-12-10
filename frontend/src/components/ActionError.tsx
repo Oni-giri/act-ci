@@ -29,7 +29,9 @@ export function ActionError({ error }: { error: unknown }) {
         {isLoginRedirect(error) ? (
           <>
             {" "}
-            <a href={browser.here()}>Sign in again</a>
+            <a className="om-link act-link-inline" href={browser.here()}>
+              Sign in again
+            </a>
           </>
         ) : null}
       </span>

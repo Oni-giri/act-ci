@@ -8,7 +8,7 @@ export function Component() {
       <h1>Page not found</h1>
       <p>There's nothing at this address.</p>
       <p>
-        <AppLink href="/">Go to the start page</AppLink>
+        <AppLink className="om-link" href="/">Go to the start page</AppLink>
       </p>
     </section>
   );

@@ -25,7 +25,7 @@ export function SignedOutBanner() {
 /** Opens the login page in a new tab, so this one keeps everything; checks again on return. */
 export function SignInAgainLink({ here = browser.here() }: { here?: string }) {
   return (
-    <a href={loginHref(here)} target="_blank" rel="noopener" onClick={() => void checkSignedIn()}>
+    <a className="om-link act-link-inline" href={loginHref(here)} target="_blank" rel="noopener" onClick={() => void checkSignedIn()}>
       Sign in again
     </a>
   );
