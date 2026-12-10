@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import re
 import socket
 import time
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.app import create_app
 from act_ci.config import Settings, load_settings
 from act_ci.db import STEP_LOG_TRUNCATION_MARKER
@@ -27,12 +28,7 @@ from act_ci.service import (
 )
 from act_ci.ui_routes import ADMIN_PRINCIPAL, _parse_dotenv_secrets
 from tests.conftest import init_local_git_fixture
-
-
-def _extract_csrf(html: str) -> str:
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m is not None, "CSRF token missing from HTML"
-    return m.group(1)
+from tests.spa_build import serve_fake_build
 
 
 # ---------------------------------------------------------------------------
@@ -144,102 +140,113 @@ def test_csrf_session_cookie_binding_ttl_and_origin_enforcement(
     assert signer.verify(tok, session_id=sid_a, now=t0 + 61) is False
 
     app = create_app(test_settings)
-    with TestClient(app) as client_a, TestClient(app) as client_b:
-        page_a = client_a.get("/repos")
-        assert page_a.status_code == 200
-        assert CSRF_COOKIE_NAME in client_a.cookies
-        csrf_a = _extract_csrf(page_a.text)
+    serve_fake_build(app, test_settings.data_dir.parent / "spa-build")
+    db = app.state.db
 
-        # Submitting client_a's CSRF token from client_b (different/no session cookie) MUST fail
-        client_b.get("/repos")
-        cross_session = client_b.post(
-            "/repos",
-            data={
-                "csrf_token": csrf_a,
-                "name": "stolen-csrf",
-                "git_url": "https://github.com/example/r.git",
-            },
+    def repo(client: TestClient, name: str, headers: dict[str, str]) -> Any:
+        return client.post(
+            "/admin/api/repos",
+            json={"name": name, "git_url": "https://github.com/example/r.git"},
+            headers=headers,
         )
-        assert cross_session.status_code == 403
+
+    def token(client: TestClient, name: str, headers: dict[str, str]) -> Any:
+        return client.post(
+            "/admin/api/tokens", json={"name": name, "role": "operator"}, headers=headers
+        )
+
+    def code(resp: Any) -> tuple[int, str]:
+        return resp.status_code, resp.json().get("code", "")
+
+    with TestClient(app) as client_a, TestClient(app) as client_b:
+        assert client_a.get("/repos").status_code == 200
+        session_a = client_a.get("/admin/api/session")
+        assert session_a.status_code == 200
+        assert CSRF_COOKIE_NAME in client_a.cookies
+        csrf_a = session_a.json()["csrf_token"]
+
+        # Submitting client_a's CSRF token from client_b (different session cookie) MUST fail
+        client_b.get("/admin/api/session")
+        cross_session = repo(client_b, "stolen-csrf", {CSRF_HEADER: csrf_a})
+        assert code(cross_session) == (403, "csrf_invalid")
+        # ... and with no token, or a token in a form field instead of the header
+        assert code(repo(client_a, "no-csrf", {})) == (403, "csrf_invalid")
+        form = client_a.post(
+            "/admin/api/repos",
+            data={"csrf_token": csrf_a, "name": "form", "git_url": "https://x/r.git"},
+        )
+        assert code(form) == (403, "csrf_invalid")
 
         # Cross-origin Origin header MUST fail even with valid session cookie + CSRF token
-        bad_origin = client_a.post(
-            "/repos",
-            data={
-                "csrf_token": csrf_a,
-                "name": "evil-origin",
-                "git_url": "https://github.com/example/r.git",
-            },
-            headers={"Origin": "https://evil.example.org"},
+        bad_origin = repo(
+            client_a, "evil-origin", {CSRF_HEADER: csrf_a, "Origin": "https://evil.example.org"}
         )
-        assert bad_origin.status_code == 403
+        assert code(bad_origin) == (403, "origin_rejected")
 
         # Cross-origin Referer header MUST fail
-        bad_referer = client_a.post(
-            "/repos",
-            data={
-                "csrf_token": csrf_a,
-                "name": "evil-referer",
-                "git_url": "https://github.com/example/r.git",
-            },
-            headers={"Referer": "https://evil.example.org/phish"},
+        bad_referer = repo(
+            client_a, "evil-referer",
+            {CSRF_HEADER: csrf_a, "Referer": "https://evil.example.org/phish"},
         )
-        assert bad_referer.status_code == 403
+        assert code(bad_referer) == (403, "origin_rejected")
+        assert db.list_repos() == []
 
         # Matching Origin succeeds
-        good_origin = client_a.post(
-            "/repos",
-            data={
-                "csrf_token": csrf_a,
-                "name": "valid-origin",
-                "git_url": "https://github.com/example/r.git",
-            },
-            headers={"Origin": "http://testserver"},
-            follow_redirects=False,
+        good_origin = repo(
+            client_a, "valid-origin", {CSRF_HEADER: csrf_a, "Origin": "http://testserver"}
         )
-        assert good_origin.status_code == 303
+        assert good_origin.status_code == 200
+        assert [r["name"] for r in db.list_repos()] == ["valid-origin"]
 
         # Unverified Origin: null (no Sec-Fetch-Site: same-origin and no matching Referer) MUST fail
-        bare_null = client_a.post(
-            "/tokens",
-            data={"csrf_token": csrf_a, "name": "bare-null", "role": "operator"},
-            headers={"Origin": "null"},
-        )
-        assert bare_null.status_code == 403
+        bare_null = token(client_a, "bare-null", {CSRF_HEADER: csrf_a, "Origin": "null"})
+        assert code(bare_null) == (403, "origin_rejected")
 
         # Sandboxed cross-site iframe (Origin: null + Sec-Fetch-Site: cross-site) MUST fail
-        cross_site_null = client_a.post(
-            "/tokens",
-            data={"csrf_token": csrf_a, "name": "cross-null", "role": "operator"},
-            headers={"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+        cross_site_null = token(
+            client_a, "cross-null",
+            {CSRF_HEADER: csrf_a, "Origin": "null", "Sec-Fetch-Site": "cross-site"},
         )
-        assert cross_site_null.status_code == 403
+        assert code(cross_site_null) == (403, "origin_rejected")
+        assert app.state.service.list_tokens() == []
 
-        # Safari same-origin form POST (Origin: null + Sec-Fetch-Site: same-origin) succeeds with valid CSRF
-        safari_sfs = client_a.post(
-            "/tokens",
-            data={"csrf_token": csrf_a, "name": "safari-sfs", "role": "operator"},
-            headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"},
+        # Safari same-origin request (Origin: null + Sec-Fetch-Site: same-origin) succeeds with valid CSRF
+        safari_sfs = token(
+            client_a, "safari-sfs",
+            {CSRF_HEADER: csrf_a, "Origin": "null", "Sec-Fetch-Site": "same-origin"},
         )
         assert safari_sfs.status_code == 201
-        assert "safari-sfs" in safari_sfs.text
+        assert safari_sfs.json()["token"]["name"] == "safari-sfs"
 
-        # Safari/WebKit same-origin form POST (Origin: null + matching Referer) succeeds with valid CSRF
-        safari_ref = client_a.post(
-            "/tokens",
-            data={"csrf_token": csrf_a, "name": "safari-ref", "role": "operator"},
-            headers={"Origin": "null", "Referer": "http://testserver/tokens"},
+        # Safari/WebKit same-origin request (Origin: null + matching Referer) succeeds with valid CSRF
+        safari_ref = token(
+            client_a, "safari-ref",
+            {CSRF_HEADER: csrf_a, "Origin": "null", "Referer": "http://testserver/tokens"},
         )
         assert safari_ref.status_code == 201
-        assert "safari-ref" in safari_ref.text
+        assert safari_ref.json()["token"]["name"] == "safari-ref"
 
         # Safari Origin: null with same-origin headers STILL fails if CSRF token is missing/invalid
-        safari_bad_csrf = client_a.post(
-            "/tokens",
-            data={"csrf_token": "forged", "name": "safari-bad", "role": "operator"},
-            headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"},
+        safari_bad_csrf = token(
+            client_a, "safari-bad",
+            {CSRF_HEADER: "forged", "Origin": "null", "Sec-Fetch-Site": "same-origin"},
         )
-        assert safari_bad_csrf.status_code == 403
+        assert code(safari_bad_csrf) == (403, "csrf_invalid")
+        assert sorted(t["name"] for t in app.state.service.list_tokens()) == [
+            "safari-ref", "safari-sfs"
+        ]
+
+        # The sign-out form (a server form) checks the same: session binding, then origin
+        def logout(client: TestClient, csrf: str, headers: dict[str, str]) -> int:
+            return client.post(
+                "/logout", data={"csrf_token": csrf}, headers=headers, follow_redirects=False
+            ).status_code
+
+        assert logout(client_b, csrf_a, {}) == 403
+        assert logout(client_a, "forged", {}) == 403
+        assert logout(client_a, csrf_a, {"Origin": "https://evil.example.org"}) == 403
+        assert logout(client_a, csrf_a, {"Origin": "null"}) == 403
+        assert logout(client_a, csrf_a, {"Origin": "null", "Sec-Fetch-Site": "same-origin"}) == 303
 
 
 # ---------------------------------------------------------------------------
