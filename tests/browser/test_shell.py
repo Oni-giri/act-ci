@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import pytest
-from playwright.sync_api import expect
 
 from act_ci.omakase_assets import omakase_version
 from tests.browser.conftest import BROWSER_TEST_PASSWORD, REPO, LiveApp, start_live_app
@@ -182,6 +181,8 @@ def test_sidebar_links_load_the_server_pages(shell_app: LiveApp, open_page: Any)
     page.wait_for_url(f"{shell_app.url}/repos")
     # The server's page, or the app's once it has one (ACT-48): either way, the Repositories page.
     # (Not wait_for_function: its polling evaluates a string, which the server page's CSP refuses.)
+    from playwright.sync_api import expect  # here, not at the top: Level 1 imports this file without Playwright
+
     expect(page).to_have_title(re.compile(r"^Repositories"))
 
 
