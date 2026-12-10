@@ -198,11 +198,15 @@ describe("server stylesheets", () => {
     expect(externalStylesheets(html)).toEqual(["/ui-assets/omakase/css/omakase.css?v=3"]);
   });
 
-  it("index.html links no server stylesheet: Omakase's CSS is bundled (main.tsx), so it's measured as the app's", () => {
+  it("index.html links the server's one Omakase stylesheet, at its version, and the size check counts it", () => {
     const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-    expect(externalStylesheets(html)).toEqual([]);
+    const version = readFileSync(new URL("../../src/act_ci/static/omakase/VERSION", import.meta.url), "utf8").split(" ")[0];
+    expect(externalStylesheets(html)).toEqual([`/ui-assets/omakase/css/omakase.css?v=${version}`]);
+    const css = loadServerCss(html, fileURLToPath(new URL("../../src/act_ci/static/", import.meta.url)));
+    expect(css.map((c) => c.name)).toEqual(["/ui-assets/omakase/css/omakase.css"]);
+    // Not bundled a second time.
     const main = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
-    expect(main).toMatch(/^import "\.\.\/\.\.\/src\/act_ci\/static\/omakase\/css\/omakase\.css";$/m);
+    expect(main).not.toMatch(/omakase\.css/);
   });
 
   it("measures a real server stylesheet from the repository, and fails when it's missing", () => {

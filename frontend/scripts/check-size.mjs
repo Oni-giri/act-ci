@@ -79,7 +79,7 @@ export function checkSizes(manifest, serverCss = []) {
   );
   for (const file of firstLoadFiles) lines.push(`  ${file}: ${kb(size(file))}`);
   for (const css of serverCss) {
-    lines.push(`  ${css.name}: ${kb(css.gzip_bytes)} (from the server; ${kb(css.bytes)} as sent today, uncompressed)`);
+    lines.push(`  ${css.name}: ${kb(css.gzip_bytes)} (the server's shared copy, sent gzipped; ${kb(css.bytes)} uncompressed)`);
   }
   if (firstLoad > FIRST_LOAD_LIMIT) failures.push(`First load is ${kb(firstLoad)}, over ${kb(FIRST_LOAD_LIMIT)}`);
 

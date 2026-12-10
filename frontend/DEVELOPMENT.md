@@ -196,10 +196,12 @@ setting). Change both together. The CSP hash is computed from the built file, ne
 From the plan's quality gates, checked by `npm run size` in CI:
 
 - First load (the entry, its static imports and their CSS, Omakase's included): 150 KB gzipped
-  at most. The plan's gate counts only JavaScript; counting CSS too is stricter. `main.tsx`
-  bundles `omakase.css` (and its fonts) from `src/act_ci/static/omakase`, so it's hashed, gzipped
-  and cached for a year like the app's own files. A stylesheet `index.html` linked from the
-  server would be measured too. The browser tests also measure what a first visit downloads.
+  at most. The plan's gate counts only JavaScript; counting CSS too is stricter. `index.html`
+  links Omakase's stylesheet from the server (`/ui-assets/omakase/css/omakase.css?v=<version>`,
+  the one copy the Jinja and login pages use too), and the check counts it gzipped. At that
+  version the server sends it gzipped and cached for a year, with its fonts
+  (`src/act_ci/omakase_assets.py`). Only `app.css` is bundled. The browser tests also measure
+  what a first visit downloads.
 - Each page, on top of the first load: its own chunk, everything it imports statically and their
   CSS, 50 KB gzipped at most. A chunk shared by two pages counts for both.
 - Each lazily loaded chunk on its own: 50 KB gzipped at most.

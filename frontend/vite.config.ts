@@ -57,8 +57,6 @@ export default defineConfig(({ command }) => ({
     },
   },
   server: {
-    // main.tsx imports Omakase's CSS (and its fonts) from the server's static files.
-    fs: { allow: [".", "../src/act_ci/static/omakase"] },
     host: "localhost",
     port: 5173,
     strictPort: true,

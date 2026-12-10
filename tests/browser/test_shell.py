@@ -15,6 +15,7 @@ from typing import Any, Iterator
 
 import pytest
 
+from act_ci.omakase_assets import omakase_version
 from tests.browser.conftest import BROWSER_TEST_PASSWORD, REPO, LiveApp, start_live_app
 
 pytestmark = pytest.mark.browser
@@ -289,6 +290,15 @@ def test_first_load_is_within_the_size_gate(shell_app: LiveApp, open_page: Any) 
     assert sizes and all(s["bytes"] > 0 for s in sizes), sizes
     assert total <= FIRST_LOAD_LIMIT, sizes
     print(f"first load: {total / 1024:.1f} KB over the wire in {len(sizes)} files")
+    # Omakase's one shared stylesheet (counted above), with its fonts at the same version; the
+    # app bundles no copy of either.
+    names = page.evaluate("""async () => { await document.fonts.ready;
+        return performance.getEntriesByType('resource').map((e) => e.name); }""")
+    css = [n for n in names if "/omakase/css/omakase.css" in n]
+    assert len(css) == 1 and css[0].endswith("?v=" + omakase_version()), names
+    fonts = [n for n in names if n.endswith(".woff2") or ".woff2?" in n]
+    assert fonts and all("/ui-assets/omakase/fonts/" in n and n.endswith("?v=" + omakase_version()) for n in fonts), fonts
+    assert not [n for n in names if "/ui-assets/app/" in n and (".woff2" in n or "omakase" in n)], names
 
 
 # ---- Phone (390 px) ----

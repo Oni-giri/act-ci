@@ -7,10 +7,6 @@ WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./
 RUN npm ci
 COPY frontend/ ./
-# The app bundles Omakase's CSS and fonts from the server's copy (frontend/src/main.tsx imports
-# ../../src/act_ci/static/omakase/css/omakase.css), at the same place relative to /frontend.
-COPY src/act_ci/static/omakase/css /src/act_ci/static/omakase/css
-COPY src/act_ci/static/omakase/fonts /src/act_ci/static/omakase/fonts
 RUN npm run build
 
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
