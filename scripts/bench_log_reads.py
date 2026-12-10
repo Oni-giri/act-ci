@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 
 CLIENT = """
@@ -165,8 +166,13 @@ async def main() -> None:
                       f"{args.requests} longest pauses (ms) | Median response (ms) | MiB |")
                 print("| --- | --- | --- | --- | --- |")
                 await measure("None (control)", None, appending)
-                await measure("Run page", ["GET", f"/runs/{run_id}", None, {}], appending)
-                await measure("Live updates", ["GET", f"/runs/{run_id}/live", None, {}], appending)
+                # What the run page asks for: its details, then every step's log text.
+                await measure("Run details", ["GET", f"/admin/api/runs/{run_id}", None, {}], appending)
+                wanted = json.dumps([{"job_id": "build", "step_id": f"s{i}", "cursor": None}
+                                     for i in range(steps)])
+                await measure("Step logs", ["GET", f"/admin/api/runs/{run_id}/logs?"
+                                            + urllib.parse.urlencode({"steps": wanted}), None, {}],
+                              appending)
                 await measure(
                     "REST API", ["GET", f"/api/v1/runs/{run_id}/logs", None, bearer], appending
                 )

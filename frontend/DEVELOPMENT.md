@@ -1,7 +1,8 @@
 # Developing the web app
 
-The admin UI is moving from Jinja templates to this React app (tracker ACT-13). Until the switch
-(ACT-50), the Jinja pages still own every URL, and the app serves no page in production.
+The admin UI is this React app (ACT-13; the Jinja pages were removed in ACT-50). The server sends
+its `index.html` at every page URL and the app gets its data from `/admin/api`. Only the login page
+(`templates/login.html`) is still made by the server.
 
 ## Stack
 
@@ -45,15 +46,15 @@ Rules the unit tests enforce (`src/structure.test.ts`):
 ## The shell
 
 `components/AppShell.tsx` is the layout around every page. Everything in it comes from
-`lib/nav.ts` (`NAV`), in the same order as `templates/base.html`:
+`lib/nav.ts` (`NAV`):
 
 - **Sidebar** (`Sidebar.tsx`): Runs, Needs you (a red count only for unresolved failures),
   Repositories, Impact, the repos (their runs), then API tokens, GitHub, Activity log (a red count
   of blocked requests) and Backup; the theme (Light, Dark, Auto) and Sign out (only when password
   login is on: a real form POST to `/logout` with the CSRF token). Counts come from
-  `/admin/api/shell`, every 30 s and after every action (`queryClient.ts`). Pages not yet in the
-  app are plain links to the server's pages; when a page moves, add it to `routePaths.ts` and the
-  same links go through the router, with code and data preloaded on hover and focus.
+  `/admin/api/shell`, every 30 s and after every action (`queryClient.ts`). Links go through the
+  router, with code and data preloaded on hover and focus; links to URLs the app doesn't own
+  (login, downloads) are plain links.
 - **Phone** (under 860 px, `MobileNav.tsx`): a bottom bar with Runs, Needs you, Repos, Search and
   Menu. Menu opens the whole sidebar as a sheet, so nothing is cut off at 390 px.
 - **Theme** (`lib/theme.ts`): `om-theme` in localStorage, `data-theme` on `<html>`, set before the
@@ -133,7 +134,7 @@ How the client talks to it (`lib/api.ts`, `lib/auth.ts`):
 - Every response's `X-Act-CI-Build` (errors too) is noted for `lib/buildWatch.ts`.
 
 Data hooks (`lib/data.ts`): `useSession()` (password login on or off, version, build) and
-`useShell()` (the sidebar's repos and counts, the same numbers as the Jinja sidebar). Wrap a
+`useShell()` (the sidebar's repos and counts). Wrap a
 query in `polling(query, everyMs)` to refresh it: polling pauses in hidden tabs, refreshes when
 the tab is visible again, doubles its wait after each error up to 30 s, and keeps the cached data
 when a refresh fails (show `refreshError(result)` as a note). Preload a page's code and data on
@@ -176,31 +177,37 @@ fields that were changed, so a change made elsewhere meanwhile isn't undone.
   each page's chunks, and every file's size.
 
 The Docker image builds this in a Node stage and copies `dist/` to `src/act_ci/static/app/` before
-`pip install .`. From source, do the same by hand:
+`pip install .`. From source, do the same by hand (from `frontend/`):
 
 ```bash
+npm ci && npm run build
 rm -rf ../src/act_ci/static/app && cp -r dist ../src/act_ci/static/app
+pip install ..
 ```
 
 `src/act_ci/spa.py` serves it:
 
-- `index.html` only at the URL patterns in `SPA_PAGE_PATTERNS` (empty until ACT-50), after the
-  admin access check, with `Cache-Control: no-cache`, an ETag and this CSP:
+- `index.html` only at the URL patterns in `SPA_PAGE_PATTERNS` (every admin page), after the
+  admin access check (signed out: a redirect to `/login?next=`; bearer tokens are refused), with `Cache-Control: no-cache`, an ETag and this CSP:
   `default-src 'self'; script-src 'self' 'sha256-<theme script>'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
   Patterns that could match `/api`, `/mcp`, `/admin/api`, `/ui-assets`, login, logout or the
   backup download are refused, and so is any pattern that would take GET requests from another
-  route (a download, `/runs/<id>/live`, a POST-only action...), checked against the app's real
-  routes when the app starts. Server-rendered pages don't count: the app replaces them.
-- Once `SPA_PAGE_PATTERNS` isn't empty, it must list exactly the app's routes (the manifest's
-  `routes`; parameter names may differ), or the build counts as damaged. Add a page to both.
+  route (an artifact download, a POST-only action...), checked against the app's real routes when
+  the app starts.
+- `SPA_PAGE_PATTERNS` must list exactly the app's routes (the manifest's `routes`; parameter names
+  may differ), or the build counts as damaged. Add a page to both.
+- A browser (`GET`, `Accept: text/html`) asking for an unknown URL outside `/api`, `/mcp`,
+  `/admin/api`, `/ui-assets`, login, logout and the backup download gets `index.html` with a `404`
+  status, after the same access check, and the app shows "Page not found" in the shell. Other
+  clients and reserved URLs get the usual JSON `404`.
 - `/ui-assets/app/assets/*` with `public, max-age=31536000, immutable`, the `.gz` copy when the
   browser accepts gzip (`Content-Encoding: gzip`, `Vary: Accept-Encoding`), and `404` for anything
   else under `/ui-assets/app/`.
 - Without a build, page URLs return `503` ("isn't built"). A damaged build gets its own `503`
   ("files are damaged") and an error in the log at startup: the manifest's script hash must match
   `index.html`, `index.html` must load the manifest's entry, every file the manifest lists must
-  exist, and its routes must match the server's page URLs. The API, MCP, `/healthz` and the Jinja
-  pages don't need the build. The Docker image checks its build when it's built
+  exist, and its routes must match the server's page URLs. The API, MCP, `/healthz` and the login
+  page don't need the build. The Docker image checks its build when it's built
   (`check_packaged_build`), and the Level 3 smoke test checks it again in the running container.
 - `act_ci.spa.build_id(app)` gives the build ID, for the `X-Act-CI-Build` header on `/admin/api`.
   The app compares it with its own and, after an upgrade, loads the next page in full, however
@@ -215,7 +222,7 @@ rm -rf ../src/act_ci/static/app && cp -r dist ../src/act_ci/static/app
   lost. Its form shows the error with `<ActionError error={mutation.error} />`, whose "Sign in
   again" link the user opens when ready. Every form uses `ActionError`.
 
-The theme script in `index.html` is a copy of the one in `templates/base.html` (the `om-theme`
+The theme script in `index.html` is a copy of the one in `templates/login.html` (the `om-theme`
 setting). Change both together. The CSP hash is computed from the built file, never by hand.
 
 ## Size limits
@@ -225,7 +232,7 @@ From the plan's quality gates, checked by `npm run size` in CI:
 - First load (the entry, its static imports and their CSS, Omakase's included): 150 KB gzipped
   at most. The plan's gate counts only JavaScript; counting CSS too is stricter. `index.html`
   links Omakase's stylesheet from the server (`/ui-assets/omakase/css/omakase.css?v=<version>`,
-  the one copy the Jinja and login pages use too), and the check counts it gzipped. At that
+  the one copy the login page uses too), and the check counts it gzipped. At that
   version the server sends it gzipped and cached for a year, with its fonts
   (`src/act_ci/omakase_assets.py`). Only `app.css` is bundled. The browser tests also measure
   what a first visit downloads.
@@ -268,7 +275,7 @@ To try a build through Act-CI itself:
 ```bash
 npm run build
 python scripts/dev_server.py --ui-dist frontend/dist   # from the repository root
-# then open http://127.0.0.1:8755/ (the app's pages replace those Jinja pages here)
+# then open http://127.0.0.1:8755/
 ```
 
 ## Browser tests

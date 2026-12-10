@@ -8,7 +8,6 @@ import json
 import os
 import sqlite3
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,7 +20,6 @@ from act_ci.cgroup_ctl import (
     MEASUREMENT_SOURCE_CGROUP_V2,
     CgroupCtlClient,
     CgroupCtlError,
-    CgroupStats,
     read_host_available_ram_mb,
 )
 from act_ci.config import Settings, load_settings, validate_scheduler_settings
@@ -1626,7 +1624,7 @@ def test_artifact_server_port_distinct_per_slot(tmp_path: Path) -> None:
     assert cmd0[idx0 + 1] != cmd1[idx1 + 1]
 
 
-def test_ui_runs_and_run_detail_live_3c_fields(tmp_path: Path) -> None:
+def test_admin_api_runs_and_run_details_3c_fields(tmp_path: Path) -> None:
     app = create_app(
         _make_settings(tmp_path, ram_budget_mb=6144, cpu_budget=4.0)
     )
@@ -1661,29 +1659,27 @@ def test_ui_runs_and_run_detail_live_3c_fields(tmp_path: Path) -> None:
     )
 
     client = TestClient(app)
-    runs_html = client.get("/runs").text
-    assert "Needs 4096 MB RAM; 2048 MB available" in runs_html
-    assert f'data-href="/runs/{r_run.id}"' in runs_html
+    # The Runs page's data: the wait reason, and each run's link target.
+    listed = {r["id"]: r for r in client.get("/admin/api/runs").json()["runs"]}
+    assert listed[r_wait.id]["wait_reason"] == "Needs 4096 MB RAM; 2048 MB available"
+    assert r_run.id in listed
 
-    detail_html = client.get(f"/runs/{r_run.id}").text
-    assert "slot-1" in detail_html
-    assert "Measured (cgroup v2)" in detail_html
-    assert "OOM killed" in detail_html
-    assert "4096 MB" in detail_html
-    assert "2 CPU" in detail_html
-    assert 'name="ram_mb" value="4096"' in detail_html
-    assert 'name="group" value="pr-7"' in detail_html
+    # The Run details page's data: slot, measured resources, OOM, the requested RAM and CPUs,
+    # and the settings Re-run commit keeps.
+    detail = client.get(f"/admin/api/runs/{r_run.id}").json()["run"]
+    res = detail["resources"]
+    assert res["slot_id"] == "slot-1"
+    assert res["sampled"] is False
+    assert res["measurement_source"] == "cgroup_v2"
+    assert res["oom_killed"] is True
+    assert res["requested_ram_mb"] == 4096
+    assert res["requested_cpus"] == 2.0
+    assert detail["group"] == "pr-7"
 
-    live_json = client.get(f"/runs/{r_run.id}/live").json()
-    assert live_json["run"]["resources"]["slot_id"] == "slot-1"
-    assert live_json["run"]["resources"]["sampled"] is False
-    assert live_json["run"]["resources"]["oom_killed"] is True
-    assert live_json["run"]["resources"]["requested_ram_mb"] == 4096
-
-    # Queued run detail page renders pending slot (not hardcoded slot-0) and wait reason
-    wait_html = client.get(f"/runs/{r_wait.id}").text
-    assert "pending slot" in wait_html
-    assert "Needs 4096 MB RAM; 2048 MB available" in wait_html
+    # A queued run has no slot yet, and says why it waits.
+    wait = client.get(f"/admin/api/runs/{r_wait.id}").json()["run"]
+    assert (wait["resources"] or {}).get("slot_id") is None
+    assert wait["wait_reason"] == "Needs 4096 MB RAM; 2048 MB available"
 
 
 def test_review2_polish_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,5 +1,5 @@
 // Search (Omakase's CommandPalette): "/" or Cmd/Ctrl+K opens it, Esc closes, Enter goes. It lists
-// the pages, the repos (their runs) and the theme choices, like the server's pages.
+// the pages, the repos (their runs) and the theme choices.
 
 import { useEffect, useMemo } from "react";
 import { useShell } from "../lib/data";

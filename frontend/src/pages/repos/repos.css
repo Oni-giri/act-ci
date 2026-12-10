@@ -1,5 +1,4 @@
-/* The Repositories, Limits and Schedules pages (ACT-48): the server pages' form layout
-   (templates/base.html's om-form-grid-* and om-radio-card), with the app's own class names. */
+/* The Repositories, Limits and Schedules pages (ACT-48): form grids and radio cards. */
 
 .act-rp {
   width: 100%;

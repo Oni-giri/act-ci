@@ -10,7 +10,6 @@ import asyncio
 import dataclasses
 import errno
 import gzip
-import json
 import os
 import sqlite3
 import stat
@@ -491,7 +490,7 @@ def test_mcp_lists_artifacts_with_download_urls_but_no_file_contents(tmp_path: P
         assert missing.json()["error"]["code"] == -32602
 
 
-def test_run_page_lists_artifacts_and_downloads_them(tmp_path: Path) -> None:
+def test_run_report_lists_artifacts_and_the_admin_downloads_them(tmp_path: Path) -> None:
     app = _app(tmp_path, artifacts_run_max_mb=1)
     run_id = _run(app)
     src = tmp_path / "act"
@@ -499,13 +498,15 @@ def test_run_page_lists_artifacts_and_downloads_them(tmp_path: Path) -> None:
     _write(src / "1" / "big" / "big.bin", b"x" * (2 * MIB))
     _store(app).collect(run_id, src)
     with TestClient(app) as client:
-        page = client.get(f"/runs/{run_id}")
-        assert page.status_code == 200
-        assert 'id="run-artifacts"' in page.text
-        assert "&lt;b&gt;x" in page.text and "<b>x" not in page.text
-        assert "Some artifacts weren't kept" in page.text
+        report = client.get(f"/admin/api/runs/{run_id}/report")
+        assert report.status_code == 200
+        listing = report.json()["artifacts"]
+        assert listing["keeping_enabled"] is True
+        # The name as JSON text: the app shows it as text, never as HTML.
+        assert [(f["artifact"], f["path"]) for f in listing["files"]] == [("<b>x", "page.html")]
+        assert listing["truncated"] is True  # "Some artifacts weren't kept"
         file_id = _store(app).list_files(run_id)[0].id
-        assert f'href="/runs/{run_id}/artifacts/{file_id}"' in page.text
+        assert listing["files"][0]["download_url"] == f"/runs/{run_id}/artifacts/{file_id}"
 
         resp = client.get(f"/runs/{run_id}/artifacts/{file_id}")
         assert resp.status_code == 200
@@ -521,11 +522,12 @@ def test_run_page_lists_artifacts_and_downloads_them(tmp_path: Path) -> None:
         ).status_code == 403
 
 
-def test_run_page_without_artifacts_has_no_artifacts_card(tmp_path: Path) -> None:
+def test_run_report_without_artifacts_lists_no_files(tmp_path: Path) -> None:
     app = _app(tmp_path)
     run_id = _run(app)
     with TestClient(app) as client:
-        assert 'id="run-artifacts"' not in client.get(f"/runs/{run_id}").text
+        listing = client.get(f"/admin/api/runs/{run_id}/report").json()["artifacts"]
+        assert listing["files"] == [] and listing["truncated"] is False
 
 
 def test_safe_download_name() -> None:

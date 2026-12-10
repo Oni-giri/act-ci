@@ -1,6 +1,6 @@
 {
   "ui": "react",
-  "about": "Pages of the React admin UI (ACT-47 onwards), same names and data as jinja.json. React pages are served only when the app registers them (the browser tests' TEST_PAGES); until ACT-50 turns them on, run the harness through a wrapper that does the same. Navigations between React pages stay in the page (no reload).",
+  "about": "Pages of the React admin UI (ACT-47 onwards), same names and data as jinja.json. Since ACT-50 they are the pages at the real URLs. Navigations between React pages stay in the page (no reload).",
   "pages": [
     {
       "name": "runs",

@@ -2149,7 +2149,7 @@
           "admin-api"
         ],
         "summary": "Admin Impact",
-        "description": "Queue, capacity and estimated cost over the last ``days`` (one of ``window_choices``;\nanother value gets the default, as on the server's page).",
+        "description": "Queue, capacity and estimated cost over the last ``days`` (one of ``window_choices``;\nanother value gets the default).",
         "operationId": "admin_impact",
         "parameters": [
           {
@@ -2337,7 +2337,7 @@
           "mcp"
         ],
         "title": "AdminActivityCounts",
-        "description": "Counted over the entries shown (this page), as the server's page does."
+        "description": "Counted over the entries shown (this page)."
       },
       "AdminActivityEntry": {
         "properties": {

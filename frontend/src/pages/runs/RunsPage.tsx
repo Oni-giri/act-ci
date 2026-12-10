@@ -1,4 +1,4 @@
-// Runs (ACT-47): the same tabs, filters, columns, actions and messages as templates/runs.html.
+// Runs (ACT-47): tabs, filters, columns, actions and messages.
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { useSearchParams } from "react-router";
@@ -48,7 +48,7 @@ export function Component() {
   const data = runs.data;
   const hasRepos = (data?.repos.length ?? 0) > 0;
 
-  // "r" opens Run workflow, as on the server's page: not while typing or in a dialog.
+  // "r" opens Run workflow: not while typing or in a dialog.
   useEffect(() => {
     if (!hasRepos) return;
     const onKey = (event: KeyboardEvent) => {
@@ -318,8 +318,11 @@ function useRowOpen(href: string) {
   const selecting = () => (window.getSelection?.()?.toString() ?? "") !== "";
   return {
     onClick(event: MouseEvent) {
-      if (event.defaultPrevented || inControl(event) || selecting()) return;
-      if (event.metaKey || event.ctrlKey || event.shiftKey) window.open(href, "_blank", "noopener");
+      if (event.defaultPrevented || inControl(event)) return;
+      // Ctrl/Cmd opens a new tab even with a selection: Firefox's Ctrl-click selects the cell.
+      if (event.metaKey || event.ctrlKey) window.open(href, "_blank", "noopener");
+      else if (selecting()) return;
+      else if (event.shiftKey) window.open(href, "_blank", "noopener");
       else go(href);
     },
     onAuxClick(event: MouseEvent) {

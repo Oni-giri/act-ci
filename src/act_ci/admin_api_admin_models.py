@@ -102,7 +102,7 @@ class AdminActivityEntry(BaseModel):
 
 
 class AdminActivityCounts(BaseModel):
-    """Counted over the entries shown (this page), as the server's page does."""
+    """Counted over the entries shown (this page)."""
 
     allowed: int
     blocked: int

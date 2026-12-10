@@ -1,5 +1,4 @@
-/* Runs and Run details (ACT-47). Bundled with the pages' chunk: the CSP allows no inline styles,
-   so what templates/runs.html, run_detail.html and base.html set inline lives here. */
+/* Runs and Run details (ACT-47). Bundled with the pages' chunk: the CSP allows no inline styles. */
 
 .act-grow {
   flex: 1;
@@ -395,6 +394,23 @@
   padding-bottom: 10px;
 }
 
+.om-step-detail {
+  border-top: 1px dashed var(--line-soft);
+  padding: 6px 0;
+}
+
+.om-step-detail:first-child {
+  border-top: 0;
+}
+
+.om-step-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  cursor: pointer;
+}
+
 .act-step-btn {
   width: 100%;
   border: 0;
@@ -456,7 +472,7 @@
   cursor: pointer;
 }
 
-/* Logs (base.html's .om-log-pre, which the app doesn't have). */
+/* Logs. */
 
 .om-log-pre {
   margin: 0;

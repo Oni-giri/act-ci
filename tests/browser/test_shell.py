@@ -29,6 +29,9 @@ PHONE = {"width": 390, "height": 844}
 DESKTOP = {"width": 1280, "height": 860}
 # The plan's quality gate for JavaScript and CSS on a first visit, gzipped.
 FIRST_LOAD_LIMIT = 150 * 1024
+# A real unknown URL: the server sends the app with status 404, and the app shows "Page not found"
+# in the shell. Most shell tests start here.
+NOT_FOUND_PATH = "/no-such-page"
 SIDEBAR_ORDER = ["Runs", "Needs you", "Repositories", "Impact", "API tokens", "GitHub", "Activity log", "Backup"]
 
 
@@ -58,9 +61,14 @@ def shell_app(live_app: LiveApp) -> LiveApp:
 
 
 @pytest.fixture(scope="module")
-def password_app() -> Iterator[LiveApp]:
+def password_app(browser_name: str) -> Iterator[LiveApp]:
     with start_live_app(password=True) as app:
         yield app
+
+
+# WebKit reports a fetch it cancels because the page is leaving (a reload or a full page load)
+# as a page error with this text. It isn't the app's: the app's own aborts never show it.
+WEBKIT_CANCELLED_FETCH = re.compile(r"Fetch API cannot load (\S+) due to access control checks\.")
 
 
 class Watch:
@@ -68,20 +76,76 @@ class Watch:
 
     def __init__(self, page: Any) -> None:
         self.errors: list[str] = []
-        page.on("console", lambda m: self.errors.append(f"{m.type}: {m.text}")
-                if m.type in ("error", "warning") else None)
-        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        # Pages loaded with status 404 on purpose (the app's "Page not found" for an unknown URL):
+        # browsers log that status as a console error, which isn't the app's.
+        self.not_found_documents: set[str] = set()
+        # Requests in order, "document" for each page load: to tell a fetch the browser cancelled
+        # because the page was leaving.
+        self.requests: list[str] = []
+        self.cancelled_fetches: list[str] = []
+        page.on("request", self._request)
+        page.on("response", lambda r: self.not_found_documents.add(r.url)
+                if r.status == 404 and r.request.is_navigation_request() and r.frame == page.main_frame
+                else None)
+        page.on("console", self._console)
+        page.on("pageerror", self._page_error)
         page.add_init_script("""
           window.__csp = [];
           document.addEventListener("securitypolicyviolation", (e) => {
-            window.__csp.push(e.violatedDirective + " " + e.blockedURI);
+            window.__csp.push(e.violatedDirective + " " + e.blockedURI + " " + e.sourceFile + ":" + e.lineNumber + " " + (e.sample || ""));
           });
         """)
         self.page = page
 
+    def _request(self, request: Any) -> None:
+        main = request.is_navigation_request() and request.frame == self.page.main_frame
+        self.requests.append("document" if main else request.url)
+
+    def _console(self, message: Any) -> None:
+        if message.type not in ("error", "warning"):
+            return
+        if (message.text.startswith("Failed to load resource")
+                and message.location.get("url") in self.not_found_documents):
+            return
+        self.errors.append(f"{message.type}: {message.text}")
+
+    def _page_error(self, error: Any) -> None:
+        # Playwright splits WebKit's text at its first ":" (name "Fetch API cannot load http",
+        # message "//host/..."): the stack's first line has it whole.
+        first_line = (error.stack or "").split("\n", 1)[0]
+        cancelled = WEBKIT_CANCELLED_FETCH.fullmatch(first_line)
+        if cancelled:
+            self.cancelled_fetches.append(cancelled.group(1))
+        else:
+            self.errors.append(f"pageerror: {error}")
+
+    def _left_while_loading(self, url: str) -> bool:
+        """A same-origin fetch WebKit cancelled because the page loaded again. WebKit can cancel
+        it before Playwright sees the request, so all that's checked is that a page load (a reload
+        or a full load) came after a fetch for it might have started: one past the first."""
+        origin = self.page.url.split("/", 3)[:3]
+        if url.split("/", 3)[:3] != origin:
+            return False
+        return self.requests.count("document") > 1
+
     def check(self) -> None:
         assert self.page.evaluate("window.__csp") == []
         assert self.errors == []
+        assert [u for u in self.cancelled_fetches if not self._left_while_loading(u)] == []
+
+
+def browser_name_of(page_or_context: Any) -> str:
+    context = getattr(page_or_context, "context", page_or_context)
+    return context.browser.browser_type.name
+
+
+def grant_clipboard(context: Any, **kwargs: Any) -> None:
+    """Let pages read and write the clipboard. Firefox needs no permission (Playwright allows
+    it), and WebKit knows only clipboard-read."""
+    permissions = {"chromium": ["clipboard-read", "clipboard-write"], "webkit": ["clipboard-read"]}
+    wanted = permissions.get(browser_name_of(context), [])
+    if wanted:
+        context.grant_permissions(wanted, **kwargs)
 
 
 @pytest.fixture
@@ -110,6 +174,20 @@ def open_page(browser: Any) -> Iterator[Any]:
         context.close()
 
 
+def wait_js(page: Any, js: str, arg: Any = None, timeout: float = 10_000) -> Any:
+    """Wait until ``js`` (an expression, or a function of ``arg``) is truthy in the page. Not
+    ``page.wait_for_function``: in WebKit its polling sometimes evaluates a string, which the app's
+    CSP refuses (and the page reports as a violation)."""
+    deadline = time.monotonic() + timeout / 1000
+    while True:
+        value = page.evaluate(js, arg)
+        if value:
+            return value
+        if time.monotonic() > deadline:
+            raise AssertionError(f"still false after {timeout:.0f} ms: {js}")
+        page.wait_for_timeout(50)
+
+
 def _axe(page: Any) -> list[dict[str, Any]]:
     """axe's serious and critical violations on the page as it is now."""
     assert AXE_JS.is_file(), f"run `npm ci` in frontend/ for axe-core {AXE_VERSION}"
@@ -119,7 +197,7 @@ def _axe(page: Any) -> list[dict[str, Any]]:
     result = page.evaluate("""async () => {
       const r = await axe.run(document, { resultTypes: ["violations"] });
       return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help,
-        nodes: v.nodes.map((n) => n.target.join(" ")).slice(0, 5) }));
+        nodes: v.nodes.map((n) => n.target.join(" ") + " " + (n.any[0]?.message ?? "")).slice(0, 5) }));
     }""")
     return [v for v in result if v["impact"] in ("serious", "critical")]
 
@@ -127,7 +205,8 @@ def _axe(page: Any) -> list[dict[str, Any]]:
 def _shot(page: Any, name: str) -> None:
     if SCREENSHOTS:
         Path(SCREENSHOTS).mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(Path(SCREENSHOTS) / f"{name}.png"))
+        # caret="initial": hiding the caret adds a <style>, which WebKit's CSP check reports.
+        page.screenshot(path=str(Path(SCREENSHOTS) / f"{name}.png"), caret="initial")
 
 
 def _no_sideways_scroll(page: Any) -> None:
@@ -145,7 +224,7 @@ def _label(text: str) -> str:
 
 
 def test_sidebar_matches_the_server_pages(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     nav = page.get_by_role("navigation", name="Main")
     items = nav.locator("a.om-nav")
     labels = [_label(t) for t in items.all_inner_texts()]
@@ -175,19 +254,17 @@ def test_sidebar_matches_the_server_pages(shell_app: LiveApp, open_page: Any) ->
     _shot(page, "desktop-light")
 
 
-def test_sidebar_links_load_the_server_pages(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+def test_sidebar_links_open_the_pages(shell_app: LiveApp, open_page: Any) -> None:
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^Repositories")).click()
     page.wait_for_url(f"{shell_app.url}/repos")
-    # The server's page, or the app's once it has one (ACT-48): either way, the Repositories page.
-    # (Not wait_for_function: its polling evaluates a string, which the server page's CSP refuses.)
     from playwright.sync_api import expect  # here, not at the top: Level 1 imports this file without Playwright
 
     expect(page).to_have_title(re.compile(r"^Repositories"))
 
 
 def test_themes_light_dark_and_auto_without_a_flash(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x", scheme="dark")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}", scheme="dark")
     html = page.locator("html")
     assert html.get_attribute("data-theme") == "auto"
     theme = page.get_by_role("radiogroup", name="Theme")
@@ -209,15 +286,15 @@ def test_themes_light_dark_and_auto_without_a_flash(shell_app: LiveApp, open_pag
     _shot(page, "desktop-dark")
     # Another tab's choice applies here too.
     other = page.context.new_page()
-    other.goto(f"{shell_app.url}/spa-theme")
-    other.get_by_role("heading", name="Page not found").wait_for()
+    other.goto(f"{shell_app.url}/backup")
+    other.get_by_role("heading", name="Backup", exact=True).wait_for()
     other.get_by_role("radiogroup", name="Theme").get_by_role("radio", name="Auto").click()
-    page.wait_for_function("document.documentElement.dataset.theme === 'auto'")
+    wait_js(page, "document.documentElement.dataset.theme === 'auto'")
     other.close()
 
 
 def test_search_opens_with_slash_and_ctrl_k_and_enter_goes(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.keyboard.press("/")
     palette = page.get_by_role("dialog", name="Command palette")
     palette.wait_for()
@@ -253,7 +330,7 @@ def test_search_opens_with_slash_and_ctrl_k_and_enter_goes(shell_app: LiveApp, o
 
 
 def test_search_box_shows_one_focus_ring(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.keyboard.press("/")
     palette = page.get_by_role("dialog", name="Command palette")
     palette.wait_for()
@@ -264,7 +341,7 @@ def test_search_box_shows_one_focus_ring(shell_app: LiveApp, open_page: Any) -> 
 
 
 def test_links_in_pages_are_omakase_links(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     link = page.get_by_role("link", name="Go to the start page")
     styles = link.evaluate("""el => ({ color: getComputedStyle(el).color,
         accent: (() => { const p = document.createElement('span'); p.style.color = 'var(--accent-strong)';
@@ -273,7 +350,7 @@ def test_links_in_pages_are_omakase_links(shell_app: LiveApp, open_page: Any) ->
 
 
 def test_search_theme_choice_and_app_pages_through_the_router(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.keyboard.press("Control+k")
     palette = page.get_by_role("dialog", name="Command palette")
     palette.get_by_role("combobox").fill("dark theme")
@@ -283,22 +360,22 @@ def test_search_theme_choice_and_app_pages_through_the_router(shell_app: LiveApp
 
 
 def test_navigation_moves_focus_to_the_heading_and_sets_the_title(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     assert page.title() == "Page not found · Act-CI"
     page.evaluate("window.__sameDocument = true")
     page.get_by_role("link", name="Go to the start page").click()
     page.get_by_role("heading", name="Workflow runs", exact=True).wait_for()
-    page.wait_for_function("document.activeElement && document.activeElement.tagName === 'H1'")
+    wait_js(page, "document.activeElement && document.activeElement.tagName === 'H1'")
     assert page.title() == "Workflow runs · Act-CI"
     assert page.evaluate("window.__sameDocument") is True
     page.go_back()
     page.get_by_role("heading", name="Page not found").wait_for()
-    page.wait_for_function("document.activeElement && document.activeElement.tagName === 'H1'")
+    wait_js(page, "document.activeElement && document.activeElement.tagName === 'H1'")
     assert page.title() == "Page not found · Act-CI"
 
 
 def test_skip_link_goes_to_the_main_content(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.keyboard.press("Tab")
     skip = page.get_by_role("link", name="Skip to content")
     assert skip.evaluate("el => el === document.activeElement")
@@ -307,7 +384,7 @@ def test_skip_link_goes_to_the_main_content(shell_app: LiveApp, open_page: Any) 
 
 
 def test_first_load_is_within_the_size_gate(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     sizes = page.evaluate("""() => performance.getEntriesByType('resource')
         .filter((e) => /\\.(js|css)(\\?|$)/.test(e.name))
         .map((e) => ({ name: e.name, bytes: e.encodedBodySize }))""")
@@ -330,7 +407,7 @@ def test_first_load_is_within_the_size_gate(shell_app: LiveApp, open_page: Any) 
 
 
 def test_phone_nav_fits_and_the_menu_reaches_everything(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x", viewport=PHONE)
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}", viewport=PHONE)
     _no_sideways_scroll(page)
     assert not page.get_by_role("navigation", name="Main").is_visible()
     bar = page.get_by_role("navigation", name="Phone navigation")
@@ -370,7 +447,7 @@ def test_phone_nav_fits_and_the_menu_reaches_everything(shell_app: LiveApp, open
 
 
 def test_phone_dark(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x", viewport=PHONE, theme="dark")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}", viewport=PHONE, theme="dark")
     assert page.locator("html").get_attribute("data-theme") == "dark"
     _no_sideways_scroll(page)
     assert _axe(page) == []
@@ -378,7 +455,7 @@ def test_phone_dark(shell_app: LiveApp, open_page: Any) -> None:
 
 
 def test_phone_menu_dark_and_search_dark(shell_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{shell_app.url}/spa-smoke/x", viewport=DESKTOP, theme="dark")
+    page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}", viewport=DESKTOP, theme="dark")
     page.keyboard.press("/")
     page.get_by_role("dialog", name="Command palette").wait_for()
     assert _axe(page) == []
@@ -396,12 +473,12 @@ def _sign_in(page: Any, app: LiveApp, next_path: str) -> None:
 
 
 def test_sign_out_shows_with_password_login_and_posts_the_form(password_app: LiveApp, open_page: Any) -> None:
-    page, _ = open_page(f"{password_app.url}/spa-smoke/x", wait=None)
-    _sign_in(page, password_app, "/spa-smoke/x")
-    page.get_by_role("heading", name="Page not found").wait_for()
+    page, _ = open_page(f"{password_app.url}/backup", wait=None)
+    _sign_in(page, password_app, "/backup")
+    page.get_by_role("heading", name="Backup", exact=True).wait_for()
     sign_out = page.get_by_role("button", name="Sign out")
     sign_out.wait_for()
-    page.wait_for_function("document.querySelector('input[name=csrf_token]').value.length > 0")
+    wait_js(page, "document.querySelector('input[name=csrf_token]')?.value.length > 0")
     assert _axe(page) == []
     # Nothing races the logout: no API request after the click, and no "Sign in again" page,
     # even when /logout is slow to answer.

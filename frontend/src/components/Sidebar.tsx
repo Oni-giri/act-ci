@@ -1,5 +1,5 @@
-// The sidebar's links, counts, theme and sign-out: the same sections and order as the server's
-// pages (templates/base.html). The phone menu shows the same content (MobileNav.tsx).
+// The sidebar's links, counts, theme and sign-out. The phone menu shows the same content
+// (MobileNav.tsx).
 
 import type { ReactNode } from "react";
 import { useLocation } from "react-router";
@@ -21,7 +21,7 @@ import {
 import { SignOutButton } from "./SignOut";
 import { ThemeChoice } from "./ThemeChoice";
 
-// One icon per page, the same as base.html. GitHub gets Omakase's code brackets (its implementer
+// One icon per page. GitHub gets Omakase's code brackets (its implementer
 // glyph) drawn in the nav's ink, like the others (act-ic-ink in app.css).
 export const NAV_ICONS: Record<NavKey, ReactNode> = {
   runs: <IconPipeline />,
@@ -34,7 +34,7 @@ export const NAV_ICONS: Record<NavKey, ReactNode> = {
   backup: <IconLock />,
 };
 
-/** A count, or a red one with words for screen readers (the server's pages do the same). */
+/** A count, or a red one with words for screen readers. */
 function count(entry: NavEntry, shell: Shell | undefined): { count?: ReactNode; alert?: boolean } {
   if (!shell) return {};
   const c = shell.counts;

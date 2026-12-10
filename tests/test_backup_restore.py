@@ -24,6 +24,7 @@ from act_ci.app import create_app
 from act_ci.config import Settings
 from act_ci.db import Database
 from act_ci.security import SecretBox
+from tests.spa_build import INDEX_MARKER, serve_fake_build
 from tests.test_schema_upgrade import _make_0_2_1_database
 
 KEY = "backup-test-master-key-0123456789abcdef"
@@ -548,25 +549,35 @@ def test_python_dash_m_backup_to_standard_output(tmp_path: Path) -> None:
 # ---- Admin page ----
 
 
-def _csrf(html: str) -> str:
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m
-    return m.group(1)
+def _page_app(data_dir: Path, folder: Path):
+    """An app with secrets whose page URLs serve the fake React build."""
+    app = _app_with_secrets(data_dir)
+    serve_fake_build(app, folder)
+    return app
+
+
+def _csrf(client: TestClient) -> str:
+    """The CSRF token the React app sends with the download form (from /admin/api/session)."""
+    resp = client.get("/admin/api/session")
+    assert resp.status_code == 200
+    return resp.json()["csrf_token"]
 
 
 def test_admin_page_downloads_a_backup_and_logs_it(tmp_path: Path) -> None:
     source = tmp_path / "source"
-    app = _app_with_secrets(source)
+    app = _page_app(source, tmp_path / "spa")
     with TestClient(app) as client:
         page = client.get("/backup")
-        assert page.status_code == 200
-        assert "doesn&#39;t include the master key" in page.text or (
-            "doesn't include the master key" in page.text
-        )
-        assert "ACT_CI_MASTER_KEY" in page.text
-        assert app.state.secret_box.key_fingerprint()[:16] in page.text
+        assert page.status_code == 200 and INDEX_MARKER in page.text
+        info = client.get("/admin/api/backup").json()
+        assert "master key" in info["not_included"]
+        assert info["key_from_env"] is True
+        assert "ACT_CI_MASTER_KEY" in info["key_location"]
+        assert info["key_id"] == app.state.secret_box.key_fingerprint()[:16]
+        assert info["busy"] is False
+        assert KEY not in client.get("/admin/api/backup").text
 
-        resp = client.post("/backup/download", data={"csrf_token": _csrf(page.text)})
+        resp = client.post("/backup/download", data={"csrf_token": _csrf(client)})
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "application/gzip"
         assert resp.headers["cache-control"] == "no-store"
@@ -585,7 +596,8 @@ def test_admin_page_downloads_a_backup_and_logs_it(tmp_path: Path) -> None:
             and e["token_name"] == "admin-ui"
             for e in entries
         )
-        assert "backup.download" in client.get("/activity").text
+        activity = client.get("/admin/api/activity").json()["entries"]
+        assert any(e["action"] == "backup.download" and e["result"] == "ok" for e in activity)
     _close(app)
 
     target = _restore_dir(tmp_path)
@@ -594,68 +606,75 @@ def test_admin_page_downloads_a_backup_and_logs_it(tmp_path: Path) -> None:
 
 
 def test_download_needs_post_and_a_csrf_token(tmp_path: Path) -> None:
-    app = _app_with_secrets(tmp_path / "source")
+    app = _page_app(tmp_path / "source", tmp_path / "spa")
     with TestClient(app) as client:
-        client.get("/backup")
+        token = _csrf(client)
         assert client.get("/backup/download").status_code == 405
         assert client.post("/backup/download", data={}).status_code == 403
         assert client.post("/backup/download", data={"csrf_token": "forged"}).status_code == 403
-        token = _csrf(client.get("/backup").text)
         cross = client.post(
             "/backup/download",
             data={"csrf_token": token},
             headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
         )
         assert cross.status_code == 403
+    # A token is bound to its session cookie: another browser's token is refused.
+    with TestClient(app) as other:
+        assert other.post("/backup/download", data={"csrf_token": token}).status_code == 403
     assert _temp_leftovers(tmp_path / "source") == []
     assert not any(e["action"] == "backup.download" for e in app.state.db.list_audit_logs())
     _close(app)
 
 
 def test_download_is_admin_only(tmp_path: Path) -> None:
-    app = _app_with_secrets(tmp_path / "source")
+    app = _page_app(tmp_path / "source", tmp_path / "spa")
     _, op_token = app.state.service.create_token(name="agent", role="operator")
+    bearer_headers = {"Authorization": f"Bearer {op_token}"}
     with TestClient(app) as client:
-        token = _csrf(client.get("/backup").text)
-        bearer = client.post(
-            "/backup/download",
-            data={"csrf_token": token},
-            headers={"Authorization": f"Bearer {op_token}"},
-        )
+        token = _csrf(client)
+        bearer = client.post("/backup/download", data={"csrf_token": token}, headers=bearer_headers)
         assert bearer.status_code == 403
-        assert client.get("/backup", headers={"Authorization": f"Bearer {op_token}"}).status_code == 403
+        assert client.get("/backup", headers=bearer_headers).status_code == 403
+        assert client.get("/admin/api/backup", headers=bearer_headers).status_code == 403
     # Without a password, only this computer can open the admin pages.
     with TestClient(app, client=("203.0.113.9", 4000)) as remote:
         assert remote.get("/backup").status_code == 403
+        assert remote.get("/admin/api/backup").status_code == 403
         assert remote.post("/backup/download", data={"csrf_token": token}).status_code == 403
     _close(app)
 
     protected = create_app(
         _settings(tmp_path / "pw", admin_password_env="correct-horse-battery-staple")
     )
+    serve_fake_build(protected, tmp_path / "spa-pw")
     with TestClient(protected) as client:
         page = client.get("/backup", follow_redirects=False)
         assert page.status_code == 303 and page.headers["location"].startswith("/login")
+        assert client.get("/admin/api/backup").status_code == 401
         login = client.get("/login")
-        resp = client.post("/backup/download", data={"csrf_token": _csrf(login.text)})
+        m = re.search(r'name="csrf_token" value="([^"]+)"', login.text)
+        assert m
+        resp = client.post("/backup/download", data={"csrf_token": m.group(1)})
         assert resp.status_code == 401
     _close(protected)
 
 
 def test_only_one_download_at_a_time(tmp_path: Path) -> None:
     source = tmp_path / "source"
-    app = _app_with_secrets(source)
+    app = _page_app(source, tmp_path / "spa")
     gate: backup.BackupGate = app.state.backup_gate
     with TestClient(app) as client:
-        token = _csrf(client.get("/backup").text)
+        token = _csrf(client)
         assert gate.try_start()  # another download is still being sent
         resp = client.post(
             "/backup/download", data={"csrf_token": token}, follow_redirects=False
         )
         assert resp.status_code == 303
+        assert resp.headers["location"].startswith("/backup?flash=")
         assert "already+being+made" in resp.headers["location"]
-        assert "A backup is being made" in client.get("/backup").text
+        assert client.get("/admin/api/backup").json()["busy"] is True
         gate.finish()
+        assert client.get("/admin/api/backup").json()["busy"] is False
         assert client.post("/backup/download", data={"csrf_token": token}).status_code == 200
     results = [e["result"] for e in app.state.db.list_audit_logs() if e["action"] == "backup.download"]
     assert sorted(results) == ["denied:busy", "ok"]
@@ -673,10 +692,10 @@ def test_a_stuck_download_stops_blocking_after_a_while() -> None:
 
 def test_failed_download_shows_why_and_frees_the_gate(tmp_path: Path, monkeypatch) -> None:
     source = tmp_path / "source"
-    app = _app_with_secrets(source)
+    app = _page_app(source, tmp_path / "spa")
     usage = type("Usage", (), {"free": 1024, "total": 1, "used": 1})
     with TestClient(app) as client:
-        token = _csrf(client.get("/backup").text)
+        token = _csrf(client)
         monkeypatch.setattr(backup.shutil, "disk_usage", lambda _p: usage)
         resp = client.post(
             "/backup/download", data={"csrf_token": token}, follow_redirects=False

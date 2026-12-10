@@ -18,11 +18,13 @@ import pytest
 
 from tests.browser.conftest import LiveApp
 from tests.browser.test_shell import (  # noqa: F401 - open_page is a fixture
+    wait_js,
     DESKTOP,
     PHONE,
     _axe,
     _no_sideways_scroll,
     _shot,
+    browser_name_of,
     open_page,
 )
 
@@ -72,8 +74,11 @@ def _ids(app: LiveApp) -> dict[str, int]:
     return _seed(app.app)
 
 
-def _heap_text(page: Any) -> str:
-    """The page's JavaScript memory after a garbage collection, as a heap snapshot's text."""
+def _heap_text(page: Any) -> str | None:
+    """The page's JavaScript memory after a garbage collection, as a heap snapshot's text. Only
+    Chromium has heap snapshots (``None`` elsewhere; CI runs these tests in Chromium too)."""
+    if browser_name_of(page) != "chromium":
+        return None
     cdp = page.context.new_cdp_session(page)
     try:
         cdp.send("HeapProfiler.enable")
@@ -96,10 +101,10 @@ def _no_secret_anywhere(page: Any, *secrets: str) -> None:
       return JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie, dbs, caches_]);
     }""")
     heap = _heap_text(page)
-    assert len(heap) > 100_000  # a real snapshot
+    assert heap is None or len(heap) > 100_000  # a real snapshot
     for secret in secrets:
         assert secret not in stored
-        assert secret not in heap, f"{secret[:6]}… is still in the page's memory"
+        assert heap is None or secret not in heap, f"{secret[:6]}… is still in the page's memory"
 
 
 def _expect_refusals(watch: Any, *statuses: int) -> None:
@@ -109,12 +114,24 @@ def _expect_refusals(watch: Any, *statuses: int) -> None:
     watch.errors[:] = [e for e in watch.errors if not (e.startswith("error: Failed to load resource") and any(m in e for m in marks))]
 
 
+FOCUSED_JS = ("() => { const el = document.activeElement;"
+              " return el ? `${el.tagName}:${(el.getAttribute('aria-label') || el.textContent || '').trim()}` : 'none'; }")
+
+
 def _focused(page: Any) -> str:
     """The focused element, as "TAG:accessible text" ("BODY:" when the focus was lost)."""
-    return page.evaluate(
-        "() => { const el = document.activeElement;"
-        " return el ? `${el.tagName}:${(el.getAttribute('aria-label') || el.textContent || '').trim()}` : 'none'; }"
-    )
+    return page.evaluate(FOCUSED_JS)
+
+
+def _expect_focus(page: Any, expected: str) -> None:
+    """Wait until the focus is on ``expected`` ("TAG:accessible text"): the app moves it after
+    rendering, which some engines finish a frame later."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout  # Level 1 has no Playwright
+
+    try:
+        wait_js(page, f"(expected) => ({FOCUSED_JS})() === expected", arg=expected, timeout=5000)
+    except PlaywrightTimeout:
+        assert _focused(page) == expected
 
 
 def _hold(locator: Any) -> None:
@@ -182,7 +199,8 @@ def test_add_a_repository_keeps_nothing_secret(repo_app: LiveApp, open_page: Any
     assert form.get_by_label("Workflow secrets").input_value() == f"API_KEY={SECRET}\n{SECRET}"
     assert form.get_by_label("Repository name").input_value() == "lighthouse"
     # The memory check below can see a secret: while it's typed, it's there.
-    assert TOKEN in _heap_text(page)
+    heap = _heap_text(page)
+    assert heap is None or TOKEN in heap
     # Fixed: saved, and the form is empty again.
     form.get_by_label("Workflow secrets").fill(f"API_KEY={SECRET}")
     form.get_by_role("button", name="Save repository").click()
@@ -221,12 +239,12 @@ def test_edit_discard_and_keep_the_saved_credential(repo_app: LiveApp, open_page
     page.get_by_role("heading", name="Add repository").wait_for()
     assert page.url == f"{repo_app.url}/repos"
     # The focus goes to the add form, never to the page itself.
-    assert _focused(page) == "H2:Add repository"
+    _expect_focus(page, "H2:Add repository")
     # Edit again from the table and save a change, by keyboard: the credential and secrets stay,
     # and the focus moves to the add form.
     table.get_by_role("link", name="Edit pier").click()
     heading.wait_for()
-    assert _focused(page) == "H2:Edit repository · pier"
+    _expect_focus(page, "H2:Edit repository · pier")
     form = page.locator("section", has=heading)
     form.get_by_label("Queue priority").fill("4")
     form.get_by_label("Workflow secrets").fill("EXTRA=1")
@@ -234,7 +252,7 @@ def test_edit_discard_and_keep_the_saved_credential(repo_app: LiveApp, open_page
     page.keyboard.press("Enter")
     page.get_by_role("heading", name="Add repository").wait_for()
     page.get_by_text("Repository updated").wait_for()
-    assert _focused(page) == "H2:Add repository"
+    _expect_focus(page, "H2:Add repository")
     row = repo_app.app.state.db.get_repo_by_name("pier")
     svc = repo_app.app.state.service
     assert row["queue_priority"] == 4
@@ -249,7 +267,7 @@ def test_git_connection_and_hold_to_remove(repo_app: LiveApp, open_page: Any) ->
     card.get_by_role("button", name="Save Git connection").click()
     card.get_by_text("Connected · token").wait_for()
     # The button that was busy while saving kept the focus.
-    assert _focused(page) == "BUTTON:Save Git connection"
+    _expect_focus(page, "BUTTON:Save Git connection")
     assert card.get_by_label("Token or private key").input_value() == ""
     assert card.get_by_label("Token or private key").get_attribute("placeholder") == "Leave blank to keep the saved credential"
     # Disconnect appears once connected.
@@ -271,7 +289,7 @@ def test_git_connection_and_hold_to_remove(repo_app: LiveApp, open_page: Any) ->
     assert repo_app.app.state.db.get_repo_by_name("zz-remove-me") is None
     page.get_by_text("Repository removed").wait_for()
     # Its row is gone: the focus is on the table's heading.
-    assert _focused(page) == "H2:Configured repositories"
+    _expect_focus(page, "H2:Configured repositories")
     _no_secret_anywhere(page, TOKEN)
 
 
@@ -287,7 +305,7 @@ def test_clear_the_dependency_cache_keeps_the_focus(repo_app: LiveApp, open_page
         _hold(hold)
         page.get_by_text(re.compile(r"^Cleared .* from the dependency cache$")).wait_for()
         # The same button, busy then back: the focus never left it.
-        assert _focused(page) == "BUTTON:Hold to clear cache"
+        _expect_focus(page, "BUTTON:Hold to clear cache")
     finally:
         worker.dep_cache = off
 
@@ -328,7 +346,7 @@ def test_limits_set_clear_and_use(repo_app: LiveApp, open_page: Any) -> None:
     defaults.get_by_label("CPUs").fill("1.5")
     defaults.get_by_role("button", name="Save repository defaults").click()
     page.get_by_text("Limits saved").wait_for()
-    assert _focused(page) == "BUTTON:Save repository defaults"
+    _expect_focus(page, "BUTTON:Save repository defaults")
     row = repo_app.app.state.db.get_repo_by_name("pier")
     assert (row["default_ram_mb"], row["default_cpus"]) == (2048, 1.5)
     # Too much for... nothing (no budget here), too little: the server's message.
@@ -344,11 +362,11 @@ def test_limits_set_clear_and_use(repo_app: LiveApp, open_page: Any) -> None:
     page.keyboard.press("Enter")
     page.get_by_text(re.compile(r"Saved \d+ MB RAM for \.github/workflows/ci\.yml")).wait_for()
     suggestions.get_by_text("Already set").wait_for()
-    assert _focused(page) == "H2:Suggested RAM limits"
+    _expect_focus(page, "H2:Suggested RAM limits")
     workflows = page.get_by_role("region", name="Workflow limits table")
     workflows.get_by_role("button", name=f"Clear {WF}").click()
     workflows.wait_for(state="detached")
-    assert _focused(page) == "H2:Workflow limits"
+    _expect_focus(page, "H2:Workflow limits")
     assert page.get_by_text("0 set").count() == 1
     _expect_refusals(watch, 422)
 
@@ -392,13 +410,13 @@ def test_schedules_add_edit_remove(repo_app: LiveApp, open_page: Any) -> None:
     table.get_by_label(f"Schedule #{new_id} is on").uncheck()
     table.get_by_role("button", name=f"Save schedule #{new_id}").click()
     page.get_by_text("Schedule saved").wait_for()
-    assert _focused(page) == f"BUTTON:Save schedule #{new_id}"
+    _expect_focus(page, f"BUTTON:Save schedule #{new_id}")
     saved = next(s for s in _schedule_rows(repo_app, pier) if s["id"] == new_id)
     assert (saved["cron"], saved["enabled"], saved["next_run_at"]) == ("45 2 * * *", 0, None)
     table.get_by_role("button", name=f"Remove schedule #{new_id}").click()
     page.get_by_text("Schedule removed").wait_for()
     assert all(s["id"] != new_id for s in _schedule_rows(repo_app, pier))
-    assert _focused(page) == "H2:Schedules"
+    _expect_focus(page, "H2:Schedules")
     _expect_refusals(watch, 422)
 
 

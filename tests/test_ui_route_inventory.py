@@ -90,8 +90,9 @@ def test_every_ui_route_is_in_the_route_map(app_instance) -> None:
 
 def test_route_list_covers_included_routers_and_skips_api_and_mcp(app_instance) -> None:
     routes = ui_routes(app_instance)
-    # From ui_router, github_admin_router and backup_router.
-    assert {"GET /runs/{run_id}", "POST /login", "GET /github", "POST /backup/download"} <= routes
+    # From ui_router, the React app's pages and backup_router.
+    assert {"POST /login", "GET /runs/{run_id}/artifacts/{file_id}", "GET /runs/{run_id}", "GET /github",
+            "POST /backup/download"} <= routes
     assert not any(r.split(" ", 1)[1].startswith(("/api/v1", "/mcp")) for r in routes)
     # The app does have those routes; they're left out on purpose.
     everything = {

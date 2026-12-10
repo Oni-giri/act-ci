@@ -206,13 +206,15 @@ def test_kept_reports_are_masked_with_the_runs_secrets(tmp_path: Path) -> None:
     headers = _bearer(app)
     with TestClient(app) as client:
         api = client.get(f"/api/v1/runs/{run_id}/failures", headers=headers)
-        page = client.get(f"/runs/{run_id}")
-    assert api.status_code == 200
+        # The run page's failures card and artifacts list.
+        report = client.get(f"/admin/api/runs/{run_id}/report")
+    assert api.status_code == 200 and report.status_code == 200
     assert "ArtifactReportSecret" not in api.text
-    assert "ArtifactReportSecret" not in page.text
+    assert "ArtifactReportSecret" not in report.text
     tests = api.json()["failed_tests"]
     assert tests and tests[0]["artifact"].startswith("rep-***")
-    assert "artifact rep-***/junit.xml" in page.text
+    assert "artifact rep-***/junit.xml" in report.json()["failures_text"]
+    assert [f["artifact"] for f in report.json()["artifacts"]["files"]] == ["rep-***"]
 
 
 def test_bad_missing_and_oversized_artifacts_never_break_the_summary(
@@ -617,10 +619,10 @@ def test_backup_has_the_new_tables_and_no_artifact_files_and_restore_drops_missi
     assert svc.artifact_store().list_files(ids["run_id"]) == []
     assert svc.artifact_store().run_summary(ids["run_id"]) is None
     with TestClient(restored) as client:
-        page = client.get(f"/runs/{ids['run_id']}")
+        report = client.get(f"/admin/api/runs/{ids['run_id']}/report")
         listing = client.get(f"/api/v1/runs/{ids['run_id']}/artifacts", headers=_bearer(restored))
         failures = client.get(f"/api/v1/runs/{ids['run_id']}/failures", headers=_bearer(restored))
-    assert page.status_code == 200 and "run-artifacts" not in page.text
+    assert report.status_code == 200 and report.json()["artifacts"]["files"] == []
     assert listing.status_code == 200 and listing.json()["files"] == []
     assert failures.status_code == 200
     _close_app(restored)
@@ -653,7 +655,7 @@ def test_restore_in_place_keeps_artifacts_whose_files_are_there(tmp_path: Path) 
     _close_app(restored)
 
 
-def test_a_missing_artifact_file_is_left_out_of_pages_and_cleaned_up(tmp_path: Path) -> None:
+def test_a_missing_artifact_file_is_left_out_of_listings_and_cleaned_up(tmp_path: Path) -> None:
     app = _app(tmp_path)
     svc = app.state.service
     run_id = _failed_run(app)
@@ -666,9 +668,11 @@ def test_a_missing_artifact_file_is_left_out_of_pages_and_cleaned_up(tmp_path: P
     assert [f.artifact for f in view.files] == ["b"]
     assert "1 kept file(s) are no longer in the data folder" in view.note
     with TestClient(app) as client:
-        page = client.get(f"/runs/{run_id}")
+        report = client.get(f"/admin/api/runs/{run_id}/report")
         gone = client.get(f"/runs/{run_id}/artifacts/{one.id}")
-    assert page.status_code == 200 and "two.txt" in page.text and "one.txt" not in page.text
+    assert report.status_code == 200
+    assert [f["path"] for f in report.json()["artifacts"]["files"]] == ["two.txt"]
+    assert "1 kept file(s) are no longer in the data folder" in report.json()["artifacts"]["note"]
     assert gone.status_code == 404
 
     stats = store.clean()

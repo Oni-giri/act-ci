@@ -13,7 +13,7 @@ import pytest
 from act_ci import github_store as store
 from act_ci import insights
 from tests.browser.conftest import LiveApp
-from tests.browser.test_shell import open_page  # noqa: F401
+from tests.browser.test_shell import open_page, wait_js  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -74,7 +74,7 @@ def test_forms_follow_changes_made_elsewhere_and_saves_keep_them(live_app: LiveA
     insights.save_impact_settings(db, rate_per_minute=0.01, repo_ids=[repo["id"]])
     box.uncheck()
     page.get_by_role("button", name="Save settings").click()
-    page.wait_for_function(
+    wait_js(page,
         "() => !document.querySelector('input[name=repo_ids]').checked"
         " && document.querySelector('#impact-rate').value === '0.01'"
     )

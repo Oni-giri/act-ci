@@ -144,7 +144,7 @@ def require_admin_ui(request: Request) -> None:
     if admin_session.verify(cookie_val):
         return
 
-    if request.method in ("GET", "HEAD") and not path.endswith("/live"):
+    if request.method in ("GET", "HEAD"):
         target = path + (f"?{request.url.query}" if request.url.query else "")
         safe_target = safe_next_path(target)
         raise AdminLoginRedirect(f"/login?next={quote(safe_target, safe='')}")

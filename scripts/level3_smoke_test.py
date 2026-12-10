@@ -2,19 +2,26 @@
 """Level 3 stack smoke test (NOT Umbrel verification).
 
 Starts Act-CI and the isolated Docker-in-Docker sidecar with plain Docker Compose, then:
-1. Creates an operator bearer token through the Admin Web UI (/tokens).
-2. Adds a local fixture git repo inside the web container's /data/fixtures volume and registers it via the Web UI (/repos).
+0. Checks the image's web interface build inside the web container (``check_packaged_build``),
+   that startup didn't log it as damaged, and that every page URL (``SPA_PAGE_PATTERNS``) serves
+   that build's index.html. An unknown browser URL gets index.html with 404; an unknown API URL
+   gets JSON. ``/admin/api/session`` reports the same build.
+1. Creates an operator bearer token through the admin API (POST /admin/api/tokens), the way the
+   web interface does: a CSRF token from /admin/api/session, then JSON requests.
+2. Adds a local fixture git repo inside the web container's /data/fixtures volume and registers it
+   through the admin API (POST /admin/api/repos), with a secret. The repo list shows the secret's
+   name, never its value, and the run's logs never contain the value.
 3. Triggers a run via the REST API (/api/v1/runs) using the bearer token.
-4. Polls the live UI endpoint (/runs/{id}/live) and renders the HTML detail page (/runs/{id}) to watch the log update.
-   Also polls the run page's endpoints (/admin/api/runs/{id} and its /logs, ACT-43) with their
-   cursors, and checks the text they add up to equals the full logs.
+4. Polls the run page's endpoints (/admin/api/runs/{id} and its /logs, ACT-43) with their
+   cursors, and checks the text they add up to equals the full logs read in one go.
 5. Reads the final run status and structured logs over the HTTP MCP endpoint (/mcp).
-6. Verifies the Activity page (/activity) recorded every API and MCP call, and `docker ps -a` inside the DinD sidecar is empty.
-   Before all that, checks the image's web interface build inside the web container
-   (``check_packaged_build``) and that startup didn't log it as damaged.
+6. Verifies the activity log (/admin/api/activity) recorded the API and MCP calls, that a run
+   started from the web interface (POST /admin/api/runs) can be stopped
+   (POST /admin/api/runs/{id}/cancel), and `docker ps -a` inside the DinD sidecar is empty.
 7. Checks the job firewall: the job can't reach this computer through its gateway or the cloud
-   metadata address, but can reach the internet; once the repository allows the gateway, it can.
-   It reaches the dependency cache through the slot's proxy, but no other port on that address.
+   metadata address, but can reach the internet; once the repository allows the gateway
+   (PUT /admin/api/repos/{id}), it can. It reaches the dependency cache through the slot's proxy,
+   but no other port on that address. The job also can't open the admin pages or admin API.
 8. Checks kept artifacts through the slot's artifact proxy (ACT-36, with ACT-35): a failing run
    uploads a file and a JUnit report with actions/upload-artifact@v4. The API lists the file and
    an operator token downloads the same bytes, a viewer token gets 403, and get_run_failures over
@@ -30,7 +37,6 @@ import os
 import re
 import socketserver
 import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -42,7 +48,8 @@ BASE_URL = os.environ.get("ACT_CI_SMOKE_URL", "http://127.0.0.1:8755")
 COMPOSE_PROJECT = os.environ.get("ACT_CI_SMOKE_PROJECT", "actci-smoke")
 _COOKIE_JAR = http.cookiejar.CookieJar()
 
-# Runs in a real job. It tries to open the admin pages, pretending to be on the same computer.
+# Runs in a real job. It tries to open the admin pages and the admin API, pretending to be on the
+# same computer. A 200 would be index.html or the session's CSRF token.
 ADMIN_PROBE_JS = """
 const http = require("http");
 const spoofed = {
@@ -64,7 +71,7 @@ function probe(target, path, extra) {
 (async () => {
   let opened = false;
   for (const target of process.argv.slice(2)) {
-    for (const path of ["/tokens", "/repos"]) {
+    for (const path of ["/tokens", "/repos", "/admin/api/session"]) {
       for (const extra of [{}, spoofed]) {
         const [status, body] = await probe(target, path, extra);
         console.log(`ADMIN_PROBE ${target} ${path} ${status}`);
@@ -248,6 +255,55 @@ def _probe_results(job_log: str) -> dict[str, str]:
     return {target: result for target, result in found}
 
 
+# A secret value the logs, MCP and admin API must never show.
+SMOKE_SECRET = "level3-secret-value-7f3a9c"
+FINISHED = ("passed", "failed", "cancelled", "timed_out")
+_CSRF: list[str] = []
+
+
+def _admin(method: str, path: str, body: object | None = None) -> tuple[int, dict, str]:
+    """Call /admin/api like the web interface: JSON, with the session's CSRF token (and cookie)
+    for requests that change data. Returns the status, the JSON and the raw text."""
+    headers = {"Accept": "application/json"}
+    data = None
+    if method != "GET":
+        if not _CSRF:
+            code, text, _ = _http("GET", "/admin/api/session")
+            assert code == 200, f"Session failed: {code} {text}"
+            _CSRF.append(json.loads(text)["csrf_token"])
+        headers["X-CSRF-Token"] = _CSRF[0]
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body if body is not None else {}).encode("utf-8")
+    code, text, _ = _http(method, f"/admin/api{path}", data=data, headers=headers)
+    try:
+        parsed = json.loads(text) if text else {}
+    except ValueError:
+        parsed = {}
+    return code, parsed, text
+
+
+def _wait_finished(run_id: str, tries: int = 180) -> dict:
+    """Poll the run page's details until the run ends, and return them."""
+    for _ in range(tries):
+        code, details, text = _admin("GET", f"/runs/{run_id}")
+        assert code == 200, f"Run details failed: {code} {text}"
+        if details["run"]["status"] in FINISHED:
+            return details
+        time.sleep(1.0)
+    raise AssertionError(f"Run {run_id} didn't finish: {details['run']['status']}")
+
+
+def _full_logs(run_id: str) -> dict[tuple[str, str], str]:
+    """Every step's whole log, read in one go (no cursors yet)."""
+    shown: dict[tuple[str, str], tuple[str, str | None]] = {}
+    _poll_admin_api(run_id, shown)
+    return {key: text for key, (text, _) in shown.items()}
+
+
+def _job_log(logs: dict[tuple[str, str], str]) -> str:
+    return "\n".join(logs.values())
+
+
 def _trigger_and_wait(auth_hdr: dict[str, str], repo: str) -> tuple[str, str, str]:
     """Trigger a run of ``repo`` over the API, and return its id, status and job log."""
     code, body, _ = _http(
@@ -259,15 +315,8 @@ def _trigger_and_wait(auth_hdr: dict[str, str], repo: str) -> tuple[str, str, st
     )
     assert code == 201, f"Trigger failed: {code} {body}"
     run_id = json.loads(body)["id"]
-    for _ in range(180):
-        code, live_body, _ = _http("GET", f"/runs/{run_id}/live")
-        assert code == 200
-        live = json.loads(live_body)
-        if live["run"]["status"] in ("passed", "failed", "cancelled", "timed_out"):
-            break
-        time.sleep(1.0)
-    log = "\n".join(step["log"] for job in live["jobs"] for step in job["steps"])
-    return run_id, live["run"]["status"], log
+    details = _wait_finished(run_id)
+    return run_id, details["run"]["status"], _job_log(_full_logs(run_id))
 
 
 def _poll_admin_api(
@@ -316,16 +365,68 @@ def _run_and_wait(auth_hdr: dict[str, str]) -> tuple[str, str]:
     return status, log
 
 
-def _create_token(csrf: str, name: str, role: str) -> str:
-    """Create a bearer token through the Web UI, and return it."""
-    form = urllib.parse.urlencode({"csrf_token": csrf, "name": name, "role": role}).encode()
-    code, html, _ = _http(
-        "POST", "/tokens", data=form, headers={"Content-Type": "application/x-www-form-urlencoded"}
+def _create_token(name: str, role: str) -> str:
+    """Create a bearer token through the admin API, and return it."""
+    code, created, text = _admin("POST", "/tokens", {"name": name, "role": role})
+    assert code == 201, f"Expected 201 creating the {role} token, got {code} {text}"
+    assert created["token"]["role"] == role, created
+    value = created["value"]
+    assert re.fullmatch(r"actci_[A-Za-z0-9_-]+", value), "Unexpected token format"
+    # Act-CI keeps only the hash: the list never shows the value.
+    code, _, listing = _admin("GET", "/tokens")
+    assert code == 200 and name in listing and value not in listing
+    return value
+
+
+def _add_repo(name: str, git_url: str, secrets_text: str = "") -> dict:
+    """Register a repository through the admin API, and return it."""
+    code, repo, text = _admin(
+        "POST",
+        "/repos",
+        {
+            "name": name,
+            "git_url": git_url,
+            "credential_type": "none",
+            "default_image": "node:20-bookworm-slim",
+            "timeout_seconds": 180,
+            "secrets_text": secrets_text,
+        },
     )
-    assert code == 201, f"Expected 201 creating the {role} token, got {code}"
-    return re.search(  # type: ignore[union-attr]
-        r'id="new-token-value"[^>]*>(actci_[A-Za-z0-9_-]+)</code>', html
-    ).group(1)
+    assert code == 200 and repo["name"] == name, f"Adding {name} failed: {code} {text}"
+    return repo
+
+
+PAGE_ACCEPT = {"Accept": "text/html,application/xhtml+xml"}
+
+
+def packaged_build_id(check_output: str) -> str:
+    """The build ID ``check_packaged_build`` printed."""
+    found = re.search(r"Web interface build ([0-9a-f]{8,64}) in \S+ is complete", check_output)
+    assert found, check_output
+    return found.group(1)
+
+
+def _check_pages(build_id: str, page_patterns: list[str], run_id: str, repo_id: int) -> None:
+    """Every page URL serves the image's index.html; unknown URLs get the right 404."""
+    for pattern in page_patterns:
+        path = pattern.format(run_id=run_id, repo_id=repo_id)
+        code, html, headers = _http("GET", path, headers=PAGE_ACCEPT)
+        low = {k.lower(): v for k, v in headers.items()}
+        assert code == 200, f"{path}: {code}"
+        assert low.get("content-type", "").startswith("text/html"), (path, low)
+        assert low.get("x-act-ci-build") == build_id, (path, low.get("x-act-ci-build"), build_id)
+        assert '<div id="root">' in html and f'content="{build_id}"' in html, path
+    # An unknown page: the app's "Page not found" page, with a 404 status.
+    code, html, _ = _http("GET", "/no-such-page-level3", headers=PAGE_ACCEPT)
+    assert code == 404 and '<div id="root">' in html, (code, html[:200])
+    # Unknown API URLs stay JSON, even for a browser.
+    for path in ("/api/v1/no-such-thing", "/admin/api/no-such-thing"):
+        code, text, _ = _http("GET", path, headers=PAGE_ACCEPT)
+        assert code == 404 and '<div id="root">' not in text, (path, code, text[:200])
+        json.loads(text)
+    code, session, _ = _admin("GET", "/session")
+    assert code == 200 and session["build_id"] == build_id, session
+    print(f"==> Verified {len(page_patterns)} page URLs serve build {build_id}, and the 404s")
 
 
 def _mcp_call(token: str, tool: str, arguments: dict[str, str]) -> dict:
@@ -347,7 +448,7 @@ def _mcp_call(token: str, tool: str, arguments: dict[str, str]) -> dict:
     return json.loads(body)["result"]["structuredContent"]
 
 
-def _check_kept_artifacts(csrf: str, operator_token: str) -> None:
+def _check_kept_artifacts(operator_token: str) -> None:
     """Kept artifacts through the slot's artifact proxy (ACT-36), and get_run_failures reading a
     kept JUnit report (ACT-35)."""
     for _ in range(30):
@@ -369,25 +470,8 @@ def _check_kept_artifacts(csrf: str, operator_token: str) -> None:
     _exec("web", f"cat > {repo}/fixtures/report.data", stdin=ARTIFACT_JUNIT)
     _exec("web", f"cat > {repo}/.github/workflows/ci.yml", stdin=ARTIFACT_WORKFLOW)
     _exec("web", f"cd {repo} && git add . && git commit -q -m 'artifact fixture'")
-    form_repo = urllib.parse.urlencode(
-        {
-            "csrf_token": csrf,
-            "name": "artifact-repo",
-            "git_url": repo,
-            "credential_type": "none",
-            "default_image": "node:20-bookworm-slim",
-            "timeout_seconds": "180",
-            "secrets_text": "",
-        }
-    ).encode("utf-8")
-    code, repos_html, _ = _http(
-        "POST",
-        "/repos",
-        data=form_repo,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
-    assert code == 200 and "artifact-repo" in repos_html
-    viewer_token = _create_token(csrf, "smoke-viewer", "viewer")
+    _add_repo("artifact-repo", repo)
+    viewer_token = _create_token("smoke-viewer", "viewer")
 
     auth_hdr = {"Authorization": f"Bearer {operator_token}", "Content-Type": "application/json"}
     run_id, status, log = _trigger_and_wait(auth_hdr, "artifact-repo")
@@ -502,7 +586,14 @@ def main() -> None:
         print("==> Stack is healthy at", BASE_URL)
 
         # The image's web interface build is complete and matches the server's page URLs.
-        print(_exec("web", 'python -c "from act_ci.spa import check_packaged_build; check_packaged_build()"'))
+        checked = _exec("web", 'python -c "from act_ci.spa import check_packaged_build; check_packaged_build()"')
+        print(checked)
+        build_id = packaged_build_id(checked)
+        page_patterns = _exec(
+            "web",
+            "python -c 'from act_ci.spa import SPA_PAGE_PATTERNS; print(*SPA_PAGE_PATTERNS, sep=chr(10))'",
+        ).splitlines()
+        assert "/" in page_patterns and "/runs/{run_id}" in page_patterns, page_patterns
         logs = subprocess.run(
             ["docker", "compose", "-p", COMPOSE_PROJECT, "logs", "web"],
             check=True,
@@ -563,6 +654,8 @@ def main() -> None:
                     "    steps:\n"
                     "      - name: Smoke step\n"
                     "        run: echo 'LEVEL3_SMOKE_WORKFLOW_OK'\n"
+                    "      - name: Print the secret (the logs must mask it)\n"
+                    "        run: echo \"secret=${{ secrets.LEVEL3_SECRET }}\"\n"
                     "      - name: Reach the dependency cache\n"
                     "        run: |\n"
                     "          node -e '\n"
@@ -584,46 +677,21 @@ def main() -> None:
         listener_port = _start_host_listener()
         net_targets = _add_network_probe(gateway, listener_port, cache_proxy)
 
-        # 1. Create an operator token through the Web UI
-        code, tok_html, _ = _http("GET", "/tokens")
-        assert code == 200
-        csrf = re.search(r'name="csrf_token" value="([^"]+)"', tok_html).group(1)  # type: ignore[union-attr]
+        # 1. Create an operator token through the admin API, like the web interface
+        raw_token = _create_token("smoke-operator", "operator")
+        print("==> Created operator token via the admin API:", raw_token[:12] + "...")
 
-        form_tok = urllib.parse.urlencode(
-            {"csrf_token": csrf, "name": "smoke-operator", "role": "operator"}
-        ).encode("utf-8")
-        code, created_html, _ = _http(
-            "POST",
-            "/tokens",
-            data=form_tok,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        # 2. Add the fixture repo through the admin API, with a secret
+        smoke_repo = _add_repo(
+            "smoke-repo", "/data/fixtures/smoke-repo", f"LEVEL3_SECRET={SMOKE_SECRET}\n"
         )
-        assert code == 201, f"Expected 201 creating token, got {code}"
-        raw_token = re.search(
-            r'id="new-token-value"[^>]*>(actci_[A-Za-z0-9_-]+)</code>', created_html
-        ).group(1)  # type: ignore[union-attr]
-        print("==> Created operator token via UI:", raw_token[:12] + "...")
-
-        # 2. Add the fixture repo through the Web UI
-        form_repo = urllib.parse.urlencode(
-            {
-                "csrf_token": csrf,
-                "name": "smoke-repo",
-                "git_url": "/data/fixtures/smoke-repo",
-                "credential_type": "none",
-                "default_image": "node:20-bookworm-slim",
-                "timeout_seconds": "180",
-                "secrets_text": "",
-            }
-        ).encode("utf-8")
-        code, repos_html, _ = _http(
-            "POST",
-            "/repos",
-            data=form_repo,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        assert code == 200 and "smoke-repo" in repos_html
-        print("==> Registered smoke-repo via UI")
+        repo_id = smoke_repo["id"]
+        code, _, repos_text = _admin("GET", "/repos")
+        assert code == 200 and "smoke-repo" in repos_text
+        listed = next(r for r in json.loads(repos_text)["repos"] if r["id"] == repo_id)
+        assert listed["secret_keys"] == ["LEVEL3_SECRET"], listed
+        assert SMOKE_SECRET not in repos_text, "The repo list shows a secret's value"
+        print("==> Registered smoke-repo via the admin API; it shows the secret's name only")
 
         # 3. Trigger a run over the REST API
         auth_hdr = {
@@ -641,43 +709,41 @@ def main() -> None:
         run_id = json.loads(trig_body)["id"]
         print("==> Triggered run via REST API:", run_id)
 
-        # 4. Watch live log updates through the UI's live endpoint & HTML page, and through
-        # the run page's incremental endpoints (ACT-43).
+        # 4. Watch the logs grow through the run page's incremental endpoints (ACT-43).
         final_ui_status = None
         shown: dict[tuple[str, str], tuple[str, str | None]] = {}
         for _ in range(120):
-            code, live_body, _ = _http("GET", f"/runs/{run_id}/live")
-            assert code == 200
-            live_data = json.loads(live_body)
-            _poll_admin_api(run_id, shown)
-            st = live_data["run"]["status"]
-            if st in ("passed", "failed", "cancelled", "timed_out"):
+            details = _poll_admin_api(run_id, shown)
+            st = details["run"]["status"]
+            if st in FINISHED:
                 final_ui_status = st
                 break
             time.sleep(1.0)
-        job_log = "\n".join(step["log"] for job in live_data["jobs"] for step in job["steps"])
+        # After the run ends, one more update (late output), then the pieces add up to the logs.
+        _poll_admin_api(run_id, shown)
+        full = _full_logs(run_id)
+        job_log = _job_log(full)
         for line in job_log.splitlines():
             if "ADMIN_PROBE" in line:
                 print("   ", line.strip())
         if final_ui_status != "passed":
-            print("==> Run error:", live_data["run"].get("error_message"))
-            for job in live_data["jobs"]:
-                for step in job["steps"]:
-                    print(f"--- {job['job_name']} / {step['step_name']}\n{step['log']}")
+            print("==> Run error:", details["run"].get("error_message"))
+            for (job, step), text in full.items():
+                print(f"--- {job} / {step}\n{text}")
         assert "ADMIN_PROBE_BLOCKED" in job_log, "The job's admin page check didn't pass"
         assert final_ui_status == "passed", f"Expected passed, got {final_ui_status}"
+        assert full, "No step logs"
+        for key, text in full.items():
+            got = shown.get(key, ("", None))[0]
+            assert got == text, f"Live updates differ for {key[0]}/{key[1]}"
+        assert "LEVEL3_SMOKE_WORKFLOW_OK" in job_log
+        assert "secret=" in job_log and SMOKE_SECRET not in job_log, "The secret wasn't masked"
+        code, report, report_text = _admin("GET", f"/runs/{run_id}/report")
+        assert code == 200 and "artifacts" in report, report_text
+        print(f"==> Verified incremental log updates for {len(shown)} steps, with the secret masked")
 
-        # After the run ends, one more update (late output), then the pieces add up to the logs.
-        _poll_admin_api(run_id, shown)
-        code, final_body, _ = _http("GET", f"/runs/{run_id}/live")
-        assert code == 200
-        for job in json.loads(final_body)["jobs"]:
-            for step in job["steps"]:
-                got = shown.get((job["job_id"], step["step_id"]), ("", None))[0]
-                assert got == step["log"], f"Live updates differ for {job['job_id']}/{step['step_id']}"
-        code, report_body, _ = _http("GET", f"/admin/api/runs/{run_id}/report")
-        assert code == 200 and "artifacts" in json.loads(report_body), report_body
-        print(f"==> Verified incremental log updates for {len(shown)} steps")
+        # Every page URL serves the image's build (the run and repo pages with real IDs).
+        _check_pages(build_id, page_patterns, run_id, repo_id)
 
         # The firewall blocks private addresses by default, but not the internet.
         probes = _probe_results(job_log)
@@ -688,10 +754,6 @@ def main() -> None:
         assert probes.get(net_targets[3]) in BLOCKED_CODES, probes
         assert "LEVEL3_CACHE_STATUS_204" in job_log, "The job couldn't reach the cache proxy"
         assert probes.get("dns") == "ok", probes
-
-        code, detail_html, _ = _http("GET", f"/runs/{run_id}")
-        assert code == 200 and "LEVEL3_SMOKE_WORKFLOW_OK" in detail_html
-        print("==> Verified run logs rendered in Web UI")
 
         # 5. Read run status and logs over HTTP MCP (/mcp)
         code, mcp_status_body, _ = _http(
@@ -729,30 +791,16 @@ def main() -> None:
         assert code == 200
         mcp_logs = json.loads(mcp_log_body)["result"]["structuredContent"]
         assert "LEVEL3_SMOKE_WORKFLOW_OK" in mcp_logs["raw_log"]
+        assert SMOKE_SECRET not in mcp_log_body, "MCP logs show the secret"
         print("==> Verified run status & logs over MCP (/mcp)")
 
         # 5b. Allow the gateway for this repository: now the job can reach it.
-        code, repos_page, _ = _http("GET", "/repos")
-        repo_id = re.search(r"/repos\?edit=(\d+)", repos_page).group(1)  # type: ignore[union-attr]
-        form_edit = urllib.parse.urlencode(
-            {
-                "csrf_token": csrf,
-                "name": "smoke-repo",
-                "git_url": "/data/fixtures/smoke-repo",
-                "credential_type": "none",
-                "default_image": "node:20-bookworm-slim",
-                "timeout_seconds": "180",
-                "job_networks_shown": "1",
-                "job_allowed_networks": gateway,
-            }
-        ).encode("utf-8")
-        code, _, _ = _http(
-            "POST",
-            f"/repos/{repo_id}/edit",
-            data=form_edit,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        code, saved, text = _admin(
+            "PUT", f"/repos/{repo_id}", {"job_allowed_networks": [gateway]}
         )
-        assert code == 200, f"Saving the allowed network failed: {code}"
+        assert code == 200, f"Saving the allowed network failed: {code} {text}"
+        assert saved["job_allowed_networks"] == [f"{gateway}/32"], saved
+        assert saved["secret_keys"] == ["LEVEL3_SECRET"], "An edit lost the saved secret"
         status2, log2 = _run_and_wait(auth_hdr)
         probes2 = _probe_results(log2)
         print("==> Network probes with the gateway allowed:", probes2)
@@ -762,7 +810,26 @@ def main() -> None:
         print("==> Verified the job firewall and a repository's allowed network")
 
         # 5c. Kept artifacts through the artifact proxy, and get_run_failures (ACT-36, ACT-35)
-        _check_kept_artifacts(csrf, raw_token)
+        _check_kept_artifacts(raw_token)
+
+        # 5d. A run started from the web interface can be stopped from it.
+        code, started, text = _admin("POST", "/runs", {"repo": "smoke-repo", "ref": "main"})
+        assert code == 200 and not started["merged_into_existing"], f"{code} {text}"
+        stop_id = started["run"]["id"]
+        code, stopping, text = _admin("POST", f"/runs/{stop_id}/cancel")
+        assert code == 200, f"Stopping the run failed: {code} {text}"
+        stopped = _wait_finished(stop_id)
+        assert stopped["run"]["status"] == "cancelled", stopped["run"]
+        print("==> Verified a web interface run can be stopped")
+
+        # 6. The activity log recorded the API and MCP calls with the operator token.
+        code, activity, text = _admin("GET", "/activity?limit=200")
+        assert code == 200, f"Activity failed: {code} {text}"
+        ours = [e for e in activity["entries"] if e["token_name"] == "smoke-operator"]
+        assert {"api", "mcp"} <= {e["source"] for e in ours}, ours
+        assert any(e["run_id"] == run_id for e in ours), ours
+        assert raw_token not in text
+        print(f"==> Verified the activity log ({len(ours)} entries for smoke-operator)")
 
         # 6. Verify DinD sidecar has zero leftover job containers
         ps_sidecar = subprocess.run(

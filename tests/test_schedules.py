@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +19,8 @@ from act_ci.db import Database
 from act_ci.models import ValidationApiError
 from act_ci.schedules import ScheduleRunner
 from act_ci.ui_routes import ADMIN_PRINCIPAL
+from tests import spa_build
+from tests.admin_api_client import AdminApi
 
 UTC = timezone.utc
 # Monday 2 March 2026, 10:00 UTC
@@ -414,104 +415,87 @@ def test_migration_adds_schedule_column_to_old_databases(tmp_path: Path) -> None
 # ---- Admin UI, API and MCP ----
 
 
-def _csrf(html: str) -> str:
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m
-    return m.group(1)
-
-
 def _h(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_admin_ui_adds_changes_and_removes_schedules(tmp_path: Path) -> None:
+def test_admin_adds_changes_and_removes_schedules(tmp_path: Path) -> None:
     app, svc, repo_id = _app(tmp_path)
-    page_url = f"/repos/{repo_id}/schedules"
+    spa_build.serve_fake_build(app, tmp_path / "spa")
+    path = f"/repos/{repo_id}/schedules"
     with TestClient(app) as client:
-        repos_page = client.get("/repos")
-        assert f'href="{page_url}"' in repos_page.text
-
-        page = client.get(page_url)
-        assert page.status_code == 200
-        assert "No schedules yet." in page.text and "UTC" in page.text
-        token = _csrf(page.text)
+        api = AdminApi(client)
+        page = client.get(path)
+        assert page.status_code == 200 and spa_build.INDEX_MARKER in page.text
+        shown = api.get(path).json()
+        assert shown["schedules"] == [] and shown["repo_name"] == "app"
 
         # CSRF is required.
-        assert client.post(page_url, data={"cron": "0 3 * * *", "ref": "main"}).status_code == 403
+        resp = api.send("POST", path, {"cron": "0 3 * * *", "ref": "main"}, csrf=False)
+        assert resp.status_code == 403 and resp.json()["code"] == "csrf_invalid"
         assert schedules.list_schedule_rows(svc) == []
 
-        resp = client.post(
-            page_url,
-            data={"csrf_token": token, "cron": "*/5 * * * *", "ref": "main", "enabled": "1"},
-            follow_redirects=False,
-        )
-        assert resp.status_code == 303 and "error=" in resp.headers["location"]
-        shown = client.get(resp.headers["location"]).text
-        assert "at least 10 minutes apart" in shown and "Nothing was changed." in shown
+        resp = api.send("POST", path, {"cron": "*/5 * * * *", "ref": "main", "enabled": True})
+        assert resp.status_code == 422 and "at least 10 minutes apart" in resp.json()["detail"]
         assert schedules.list_schedule_rows(svc) == []
 
-        resp = client.post(
-            page_url,
-            data={
-                "csrf_token": token, "cron": "0 3 * * *", "ref": "main",
-                "workflow": ".github/workflows/nightly.yml", "enabled": "1",
-            },
-            follow_redirects=False,
+        resp = api.send(
+            "POST",
+            path,
+            {"cron": "0 3 * * *", "ref": "main", "workflow": ".github/workflows/nightly.yml", "enabled": True},
         )
-        assert resp.status_code == 303 and "flash=Schedule+added" in resp.headers["location"]
+        assert resp.status_code == 200, resp.text
         [row] = schedules.list_schedule_rows(svc)
         assert row["enabled"] == 1 and row["workflow_path"] == ".github/workflows/nightly.yml"
-        page = client.get(page_url).text
-        assert "0 3 * * *" in page and "nightly.yml" in page and " UTC" in page
+        [listed] = api.get(path).json()["schedules"]
+        assert listed["cron"] == "0 3 * * *" and listed["workflow"] == ".github/workflows/nightly.yml"
+        assert listed["next_run_at"].endswith("Z")  # UTC
 
-        edit_url = f"{page_url}/{row['id']}/edit"
-        assert client.post(edit_url, data={"cron": "0 4 * * *", "ref": "main"}).status_code == 403
-        resp = client.post(
-            edit_url,
-            data={"csrf_token": token, "cron": "15 4 * * 1", "ref": "release", "workflow": ""},
-            follow_redirects=False,
+        edit = f"{path}/{row['id']}"
+        resp = api.send("PUT", edit, {"cron": "0 4 * * *", "ref": "main"}, csrf=False)
+        assert resp.status_code == 403
+        resp = api.send(
+            "PUT", edit, {"cron": "15 4 * * 1", "ref": "release", "workflow": "", "enabled": False}
         )
-        assert resp.status_code == 303 and "flash=Schedule+saved" in resp.headers["location"]
+        assert resp.status_code == 200, resp.text
         row = schedules.get_schedule(svc, row["id"])
         assert (row["cron"], row["ref"], row["workflow_path"], row["enabled"]) == (
             "15 4 * * 1", "release", None, 0
         )
         assert row["next_run_at"] is None
 
-        # A schedule can't be changed through another repository's page.
+        # A schedule can't be changed through another repository.
         other = svc.create_repo_admin(
             name="other", git_url="https://github.com/example/other.git", credential_type="none"
         )
-        resp = client.post(
-            f"/repos/{other['id']}/schedules/{row['id']}/delete",
-            data={"csrf_token": token},
-            follow_redirects=False,
-        )
-        assert "error=" in resp.headers["location"]
+        assert api.send("DELETE", f"/repos/{other['id']}/schedules/{row['id']}").status_code == 404
         assert schedules.get_schedule(svc, row["id"]) is not None
 
-        delete_url = f"{page_url}/{row['id']}/delete"
-        assert client.post(delete_url, data={}).status_code == 403
-        resp = client.post(delete_url, data={"csrf_token": token}, follow_redirects=False)
-        assert resp.status_code == 303 and "flash=Schedule+removed" in resp.headers["location"]
+        assert api.send("DELETE", edit, csrf=False).status_code == 403
+        resp = api.send("DELETE", edit)
+        assert resp.status_code == 200 and resp.json()["id"] == row["id"]
         assert schedules.list_schedule_rows(svc) == []
 
-        # Bearer tokens can't use the admin pages.
+        # Bearer tokens can't use the admin pages or their API.
         _, op = svc.create_token(name="agent", role="operator")
-        assert client.post(
-            page_url, headers=_h(op), data={"cron": "0 3 * * *", "ref": "main"}
-        ).status_code == 403
+        assert client.get(path, headers=_h(op)).status_code == 403
+        resp = api.send("POST", path, {"cron": "0 3 * * *", "ref": "main"}, headers=_h(op))
+        assert resp.status_code == 403 and resp.json()["code"] == "bearer_rejected"
+        assert schedules.list_schedule_rows(svc) == []
 
 
-def test_scheduled_runs_are_marked_in_the_runs_ui(tmp_path: Path) -> None:
+def test_scheduled_runs_are_marked_for_the_runs_pages(tmp_path: Path) -> None:
     app, svc, repo_id = _app(tmp_path)
     row = schedules.create_schedule_admin(svc, repo_id, cron="0 3 * * *", ref="main", now=T0)
     [result] = ScheduleRunner(svc, clock=Clock(_dt(2026, 3, 3, 3, 0))).tick()
+    run_id = result["run_id"]
     with TestClient(app) as client:
-        assert f"schedule #{row['id']}" in client.get("/runs").text
-        assert f"schedule #{row['id']}" in client.get(f"/runs/{result['run_id']}").text
-        page = client.get(f"/repos/{repo_id}/schedules").text
-        assert f'href="/runs/{result["run_id"]}"' in page
+        api = AdminApi(client)
+        [run] = api.get("/runs").json()["runs"]
+        assert run["id"] == run_id and run["triggered_by"] == f"schedule #{row['id']}"
+        assert api.get(f"/runs/{run_id}").json()["run"]["triggered_by"] == f"schedule #{row['id']}"
+        [listed] = api.get(f"/repos/{repo_id}/schedules").json()["schedules"]
+        assert listed["last_run_id"] == run_id
 
 
 def test_api_and_mcp_list_schedules_for_operators_only(tmp_path: Path) -> None:

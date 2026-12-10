@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from act_ci.app import create_app
 from act_ci.config import Settings
+from tests.admin_api_client import AdminApi
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,17 +30,20 @@ def test_multi_slot_setup_also_turns_off_docker_inside_jobs() -> None:
     assert 'ACT_CI_ALLOW_DIND_JOBS: "${ACT_CI_ALLOW_DIND_JOBS:-1}"' in local
 
 
-def test_repos_page_explains_the_risk_where_docker_is_turned_on(
+def test_repos_page_gets_the_docker_switch_only_where_docker_is_turned_on(
     test_settings: Settings,
 ) -> None:
+    """The Repositories page shows the Docker switch, with its risk note, only when the server
+    allows Docker inside jobs: it reads that from ``defaults.allow_dind_jobs``. The switch is
+    checked in frontend/src/pages/repos/repos.test.tsx ("shows the Docker switch only if the
+    server allows it")."""
     app = create_app(dataclasses.replace(test_settings, allow_dind_jobs=True))
-    html = TestClient(app).get("/repos").text
-    assert 'id="dind-risk"' in html
-    assert "take over the server" in html
-    assert "master key" in html
+    with TestClient(app) as client:
+        assert AdminApi(client).get("/repos").json()["defaults"]["allow_dind_jobs"] is True
 
     # Without the server setting there's no switch, so no warning either.
     off = create_app(
         dataclasses.replace(test_settings, data_dir=test_settings.data_dir / "off")
     )
-    assert 'id="dind-risk"' not in TestClient(off).get("/repos").text
+    with TestClient(off) as client:
+        assert AdminApi(client).get("/repos").json()["defaults"]["allow_dind_jobs"] is False

@@ -1,4 +1,4 @@
-// Run workflow: the same fields, defaults and hints as the server page's dialog.
+// Run workflow: fields, defaults and hints.
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ActionButton } from "../../components/ActionButton";

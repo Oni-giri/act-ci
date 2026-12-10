@@ -1,6 +1,5 @@
 // The app's navigation, in one place: the sidebar, the phone menu and search all show these, in
-// the same order as the server's pages (templates/base.html). Pages not yet in the React app are
-// plain links to the server's pages; RouterLink (and useGo) send app pages through the router.
+// one order. RouterLink (and useGo) send app pages through the router; other URLs are plain links.
 
 import { createContext, createElement, useCallback, useContext, type ReactNode } from "react";
 import { useNavigate, type RouteObject } from "react-router";
@@ -50,7 +49,7 @@ export function repoRunsHref(name: string): string {
   return `/runs?repo=${encodeURIComponent(name)}`;
 }
 
-/** Which sidebar item the address belongs to, as on the server's pages. */
+/** Which sidebar item the address belongs to. */
 export function activeNav(pathname: string, search: string): NavKey | null {
   const params = new URLSearchParams(search);
   const first = pathname.split("/")[1] ?? "";

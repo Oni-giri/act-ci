@@ -4,7 +4,6 @@ Jinja Runs and Run details pages, behind the same access and CSRF checks."""
 from __future__ import annotations
 
 import dataclasses
-import re
 from pathlib import Path
 from typing import Any
 
@@ -173,19 +172,20 @@ def test_runs_list_has_tabs_counts_needs_you_and_step_results(api: TestClient, a
     assert queued_run.wait_reason
 
 
-def test_runs_list_matches_the_jinja_page(api: TestClient, app: FastAPI) -> None:
+def test_runs_list_matches_the_shared_view(api: TestClient, app: FastAPI) -> None:
+    made = []
     for i in range(6):
         rid = _trigger(app, "alpha" if i % 2 else "beta", ref=f"r{i % 3}")
         _finish(app, rid, ("failed", "passed", "timed_out")[i % 3])
+        made.append(rid)
+    newest_first = [r["id"] for r in api.get("/admin/api/runs").json()["runs"]]
+    assert newest_first == made[::-1]
     for repo, status in (("", ""), ("alpha", ""), ("", "attention"), ("beta", "failed")):
         expected = runs_list(app.state.service, ADMIN_PRINCIPAL, repo, status)
         got = api.get("/admin/api/runs", params={"repo": repo, "status": status}).json()
         assert [r["id"] for r in got["runs"]] == [r.id for r in expected.runs]
         assert got["attention_count"] == expected.attention_count
         assert got["tab_counts"] == expected.tab_counts
-        html = api.get("/runs", params={"repo": repo, "status": status}).text
-        # The Jinja page lists the same runs in the same order.
-        assert re.findall(r'data-href="/runs/(run_[0-9a-f]+)"', html) == [r.id for r in expected.runs]
 
 
 def test_runs_list_limits_are_100_listed_and_200_counted(api: TestClient, app: FastAPI) -> None:

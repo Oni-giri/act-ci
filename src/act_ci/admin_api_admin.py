@@ -396,7 +396,7 @@ def admin_impact(
     days: int = Query(default=insights.DEFAULT_IMPACT_WINDOW_DAYS, ge=0, le=100_000),
 ) -> AdminImpact:
     """Queue, capacity and estimated cost over the last ``days`` (one of ``window_choices``;
-    another value gets the default, as on the server's page)."""
+    another value gets the default)."""
     return _impact(request, days)
 
 
