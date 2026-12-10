@@ -516,8 +516,9 @@ def test_focus_stays_in_the_row_after_token_actions(admin_app: LiveApp, open_pag
     assert page.evaluate("document.activeElement.getAttribute('aria-label') || document.activeElement.title") in (
         "Queue priority", "Save queue limits for focus-op")
     assert row.get_by_label("Queue priority for focus-op").input_value() == "5"
-    hold = row.get_by_role("button", name=re.compile("focus-op: Hold to revoke"))
-    assert "(press and hold Space or Enter)" in (hold.text_content() or "")
+    hold = row.get_by_role("button", name="focus-op: Hold to revoke", exact=True)
+    assert hold.evaluate("el => document.getElementById(el.getAttribute('aria-describedby')).textContent") == (
+        "Press and hold Space or Enter")
     hold.focus()
     page.keyboard.down("Enter")
     page.wait_for_timeout(1600)
@@ -586,3 +587,43 @@ def test_github_secret_fields_ask_password_managers_to_stay_away(admin_app: Live
         assert el.get_attribute("type") == "password"
         assert el.get_attribute("autocomplete") == "new-password"
         assert el.get_attribute("data-lpignore") == "true"
+
+
+def test_revoke_and_approve_by_keyboard_keep_the_focus_or_hand_it_to_the_heading(
+        admin_app: LiveApp, open_page: Any) -> None:
+    """Hold to revoke and Approve and run, by keyboard: the pressed button keeps the focus while the
+    server answers (never `disabled`, which sends it to the page itself in Chromium); a revoked token
+    hands it to its row's new status, and a row that goes hands it to its section's heading."""
+    svc, db = admin_app.app.state.service, admin_app.app.state.db
+    repo = admin_app.seeded["repo"]  # type: ignore[attr-defined]
+    svc.create_token(name="kbd-op", role="operator")
+    page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
+    row = page.get_by_role("row", name=re.compile("kbd-op"))
+    hold = row.get_by_role("button", name="kbd-op: Hold to revoke", exact=True)
+    hold.focus()
+    page.keyboard.down("Space")
+    page.wait_for_timeout(1500)
+    page.keyboard.up("Space")
+    page.get_by_text("Token kbd-op revoked").wait_for()
+    page.wait_for_function(
+        "() => { const el = document.activeElement; return el && el.textContent === 'Revoked'"
+        " && el.closest('tr').textContent.includes('kbd-op'); }")
+
+    # A fork commit closed elsewhere while the page is open: approving it by keyboard is refused,
+    # its row goes with the refresh, and the focus moves to the section's heading.
+    sha = "7" * 40
+    store.add_pr_commit(db, repo_id=repo["id"], pr_number=77, head_sha=sha, head_ref="kbd", base_ref="main",
+                        head_repo="stranger/kbd", is_fork=True, state="awaiting_approval", source="poll")
+    page, watch = _open(open_page, f"{admin_app.url}/github", "GitHub")
+    waiting = page.get_by_role("region", name="Waiting commits table")
+    commit_row = waiting.get_by_role("row", name=re.compile(sha[:12]))
+    commit_row.get_by_role("textbox").focus()
+    page.keyboard.type("Keyboard Admin")
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.textContent") == "Approve and run"
+    store.close_prs(db, repo["id"], pr_number=77)
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => document.activeElement && document.activeElement.id === 'waiting-title'")
+    assert commit_row.count() == 0
+    assert page.evaluate("document.activeElement.textContent") == "Fork commits waiting for approval"
+    watch.errors[:] = [e for e in watch.errors if "status of 4" not in e]
