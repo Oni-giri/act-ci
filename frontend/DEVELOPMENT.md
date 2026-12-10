@@ -248,8 +248,6 @@ asked for earlier:
   (`lib/boot.ts`), or 300 ms have passed, so the page appears whole in one render. A route's
   `handle.firstLoad` adds what the page asks for once its data is in (Run details: report, actions,
   logs).
-- `index.html` preloads Omakase's two latin fonts, which every page uses, so the first layout
-  doesn't wait for them.
 
 ## Size limits
 

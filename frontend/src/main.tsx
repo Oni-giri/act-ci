@@ -14,7 +14,6 @@ import "./app.css";
 import { createRouterLink } from "./lib/routerLink";
 import { routes } from "./routes";
 
-performance.mark("act:eval");
 const queryClient = createQueryClient();
 const router = createBrowserRouter(routes, { basename: "/" });
 reloadOnNewBuild(router);
@@ -27,7 +26,6 @@ const here = window.location.pathname + window.location.search;
 void loadFirstPage({ routes, queryClient, prefetch, href: here }).then(render);
 
 function render() {
-  performance.mark("act:render");
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
@@ -39,5 +37,4 @@ function render() {
       </QueryClientProvider>
     </StrictMode>,
   );
-  queueMicrotask(() => performance.mark("act:rendered-sync"));
 }
