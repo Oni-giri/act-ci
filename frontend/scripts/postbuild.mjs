@@ -73,6 +73,8 @@ const manifest = {
   theme_script_sha256: scriptHash(inlineScripts(html)[0] ?? ""),
   routes,
   entry: graph.entry,
+  // Started instead of the data preloads in Firefox and WebKit (src/early.ts, spa.py).
+  early: graph.early,
   first_load_js: graph.firstLoadJs,
   first_load_css: graph.firstLoadCss,
   lazy_js: graph.lazyJs,

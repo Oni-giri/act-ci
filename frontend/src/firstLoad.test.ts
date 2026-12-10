@@ -120,6 +120,32 @@ describe("loadFirstPage", () => {
     }
   });
 
+  it("calls onSettled once everything has answered, even after it stopped waiting", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      vi.spyOn(client, "prefetchQuery").mockResolvedValue(undefined);
+      let finish!: () => void;
+      const slow = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const onSettled = vi.fn();
+      let rendered = false;
+      void loadFirstPage({ routes: [], queryClient: client, prefetch: () => slow, href: "/", waitMs: 300, onSettled }).then(() => {
+        rendered = true;
+      });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(rendered).toBe(true);
+      expect(onSettled).not.toHaveBeenCalled();
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      // With no arguments: main.tsx passes dropEarlyReads, whose argument is where the reads are.
+      expect(onSettled).toHaveBeenCalledExactlyOnceWith();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("runFirstLoad does nothing for unknown pages", async () => {
     const firstLoad = vi.fn(async () => {});
     await runFirstLoad({ routes: firstLoadRoutes(firstLoad), queryClient: new QueryClient(), href: "/nope" });

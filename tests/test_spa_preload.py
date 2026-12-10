@@ -266,28 +266,80 @@ def test_only_chromium_reuses_fetch_preloads(ua, reuses: bool) -> None:
     assert spa.reuses_fetch_preloads(ua) is reuses
 
 
+def early_script(resp) -> list[tuple[str, str]]:
+    """The early scripts in index.html: (src, data-act-ci-reads)."""
+    return re.findall(r'<script src="([^"]+)" data-act-ci-reads="([^"]*)"></script>', resp.text)
+
+
 @pytest.mark.parametrize("ua", [FIREFOX_UA, SAFARI_UA, IOS_CHROME_UA, None])
-def test_other_browsers_get_the_code_and_css_hints_only(test_settings, tmp_path: Path, ua) -> None:
+def test_other_browsers_get_the_early_script_instead(test_settings, tmp_path: Path, ua) -> None:
     calls = []
 
     def provider(request, params):
-        calls.append(params)
+        calls.append(dict(params))
         return ["/things/abc/report"]
 
     headers = {} if ua is None else {"User-Agent": ua}
     with TestClient(provider_app(test_settings, tmp_path, provider), headers=headers) as c:
         resp = c.get("/spa-test")
+        # The code and CSS hints as for Chromium, and no fetch preloads.
         assert hints(resp) == [
             ("modulepreload", "/ui-assets/app/assets/unhashed.js"),
             ("stylesheet", "/ui-assets/app/assets/index-Zz_9-xYw.css"),
         ]
         assert 'as="fetch"' not in resp.text
-        assert resp.headers["etag"] == f'"{BUILD_ID}"'
+        # The same reads, for early.ts to start: a classic script ahead of the entry (and of any
+        # stylesheet), so it runs while the app's code loads.
+        assert early_script(resp) == [
+            ("/ui-assets/app/assets/early-Ee12Rr34.js", "/admin/api/session /admin/api/shell /admin/api/things?limit=5")
+        ]
+        assert resp.text.index("early-Ee12Rr34.js") < resp.text.index("index-AbCd1234.js")
+        assert resp.headers["etag"] == f'"{BUILD_ID}-early"'
         assert resp.headers["vary"] == "User-Agent"
-        # The provider's database read is skipped: none of its reads would go out.
+        # The provider's reads too.
         resp = c.get("/spa-test/abc")
-        assert hints(resp) == [] and resp.headers["etag"] == f'"{BUILD_ID}"'
-        assert calls == []
+        assert early_script(resp) == [(
+            "/ui-assets/app/assets/early-Ee12Rr34.js",
+            "/admin/api/session /admin/api/things/abc /admin/api/things/abc/more /admin/api/things/abc/report",
+        )]
+        assert hints(resp) == [] and calls == [{"item": "abc"}]
+        assert re.fullmatch(rf'"{BUILD_ID}-early-[0-9a-f]{{16}}"', resp.headers["etag"])
+        # A query string: the layout's reads only.
+        resp = c.get("/spa-test?limit=50")
+        assert early_script(resp)[0][1] == "/admin/api/session /admin/api/shell"
+
+
+def test_the_early_script_goes_before_the_first_stylesheet(test_settings, tmp_path: Path) -> None:
+    """A parser-blocking script after a stylesheet would wait for it."""
+    dist = write_preload_build(tmp_path / "dist")
+    index = dist / "index.html"
+    html = index.read_text(encoding="utf-8")
+    sheet = '<link rel="stylesheet" href="/ui-assets/omakase/css/omakase.css?v=0.3.0">'
+    index.write_text(html.replace('<script type="module"', sheet + '<script type="module"'), encoding="utf-8")
+    with TestClient(make_app(test_settings, dist), headers={"User-Agent": FIREFOX_UA}) as c:
+        text = c.get("/spa-test").text
+    assert text.index("early-Ee12Rr34.js") < text.index("omakase.css") < text.index("index-AbCd1234.js")
+    # The theme script still runs first.
+    assert text.index("</script>") < text.index("early-Ee12Rr34.js")
+
+
+def test_no_reads_no_early_script(test_settings, tmp_path: Path) -> None:
+    preload = {
+        "/spa-test": {**PRELOAD["/spa-test"], "data": [], "layout_data": []},
+        "/spa-test/:item": PRELOAD["/spa-test/:item"],
+    }
+    app = make_app(test_settings, write_preload_build(tmp_path / "dist", preload))
+    with TestClient(app, headers={"User-Agent": FIREFOX_UA}) as c:
+        resp = c.get("/spa-test")
+        assert early_script(resp) == [] and "early-" not in resp.text
+        assert hints(resp)[0] == ("modulepreload", "/ui-assets/app/assets/unhashed.js")
+
+
+def test_the_early_scripts_reads_are_escaped(test_settings, tmp_path: Path) -> None:
+    app = provider_app(test_settings, tmp_path, lambda r, p: ["/things/abc?a=1&b='2'"])
+    with TestClient(app, headers={"User-Agent": FIREFOX_UA}) as c:
+        resp = c.get("/spa-test/abc")
+    assert "/admin/api/things/abc?a=1&amp;b=&#x27;2&#x27;" in resp.text
 
 
 def test_each_variant_has_its_own_etag(test_settings, tmp_path: Path) -> None:
@@ -308,7 +360,7 @@ def test_each_variant_has_its_own_etag(test_settings, tmp_path: Path) -> None:
             assert c.get("/spa-test/abc", headers={"User-Agent": ua, "If-None-Match": other}).status_code == 200
         # The same for a page without provider reads.
         chrome, firefox = (c.get("/spa-test", headers={"User-Agent": ua}) for ua in (CHROME_UA, FIREFOX_UA))
-        assert chrome.headers["etag"] == FETCH_ETAG and firefox.headers["etag"] == f'"{BUILD_ID}"'
+        assert chrome.headers["etag"] == FETCH_ETAG and firefox.headers["etag"] == f'"{BUILD_ID}-early"'
 
 
 # ---- Built files kept in memory ----

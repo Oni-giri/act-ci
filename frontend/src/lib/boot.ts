@@ -23,6 +23,8 @@ export interface FirstLoadOptions {
   /** The address opened: path and query. */
   href: string;
   waitMs?: number;
+  /** Called once everything the first load started has answered (or failed), however long it took. */
+  onSettled?: () => void;
 }
 
 /**
@@ -30,12 +32,13 @@ export interface FirstLoadOptions {
  * sidebar, and resolves once all are done
  * (failed ones included: the page shows their errors as usual) or after `waitMs`.
  */
-export function loadFirstPage({ routes, queryClient, prefetch, href, waitMs = FIRST_RENDER_WAIT_MS }: FirstLoadOptions): Promise<void> {
+export function loadFirstPage({ routes, queryClient, prefetch, href, waitMs = FIRST_RENDER_WAIT_MS, onSettled }: FirstLoadOptions): Promise<void> {
   const work = Promise.allSettled([
     queryClient.prefetchQuery(sessionQuery),
     queryClient.prefetchQuery(shellQuery),
     prefetch(href).then(() => runFirstLoad({ routes, queryClient, href })),
   ]);
+  if (onSettled) void work.then(() => onSettled());
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, waitMs);

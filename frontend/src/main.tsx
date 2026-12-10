@@ -5,6 +5,7 @@ import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { loadFirstPage } from "./lib/boot";
 import { reloadOnNewBuild } from "./lib/buildWatch";
+import { dropEarlyReads } from "./lib/earlyReads";
 import { LinkProvider } from "./lib/links";
 import { AppRoutesProvider } from "./lib/nav";
 import { createPrefetcher } from "./lib/prefetch";
@@ -23,7 +24,9 @@ const RouterLink = createRouterLink(routes, prefetch);
 // The opened page's code and data, the session and the sidebar load together, then the first
 // render shows them (lib/boot.ts).
 const here = window.location.pathname + window.location.search;
-void loadFirstPage({ routes, queryClient, prefetch, href: here }).then(render);
+// Reads src/early.ts started (Firefox and WebKit) that the first load didn't take are dropped once
+// it's done, so no later request gets an old answer.
+void loadFirstPage({ routes, queryClient, prefetch, href: here, onSettled: dropEarlyReads }).then(render);
 
 function render() {
   createRoot(document.getElementById("root")!).render(

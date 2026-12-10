@@ -77,6 +77,10 @@ export function addBuildMeta(html, buildId) {
   return html.replace(charset, (m) => `${m}\n  ${tag}`);
 }
 
+/** The app's entry and the first-load reads script's, as keys of Vite's manifest. */
+export const INDEX_ENTRY = "index.html";
+export const EARLY_ENTRY = "src/early.ts";
+
 /**
  * What a first visit downloads (the entry and everything it imports statically, and their CSS),
  * the lazily loaded chunks, and for each lazily loaded page what opening it downloads on top of
@@ -85,9 +89,16 @@ export function addBuildMeta(html, buildId) {
  */
 export function chunkGraph(viteManifest) {
   const entries = Object.entries(viteManifest);
-  const entryKey = entries.find(([, chunk]) => chunk.isEntry)?.[0];
-  if (!entryKey) throw new Error("Vite's manifest has no entry");
+  const entryKey = viteManifest[INDEX_ENTRY]?.isEntry ? INDEX_ENTRY : undefined;
+  if (!entryKey) throw new Error("Vite's manifest has no index.html entry");
   const first = staticClosure(viteManifest, entryKey, { js: new Set(), css: new Set() });
+  // The first-load reads script (src/early.ts): part of the first load in Firefox and WebKit.
+  const early = viteManifest[EARLY_ENTRY];
+  if (!early?.isEntry) throw new Error(`Vite's manifest has no ${EARLY_ENTRY} entry`);
+  if (early.imports?.length || early.dynamicImports?.length || early.css?.length) {
+    throw new Error(`${EARLY_ENTRY} must be one file: it imports ${[...(early.imports ?? []), ...(early.dynamicImports ?? []), ...(early.css ?? [])].join(", ")}`);
+  }
+  first.js.add(early.file);
   /** @type {Set<string>} */
   const css = new Set();
   for (const [, chunk] of entries) for (const file of chunk.css ?? []) css.add(file);
@@ -103,6 +114,7 @@ export function chunkGraph(viteManifest) {
   }
   return {
     entry: /** @type {ViteChunk} */ (viteManifest[entryKey]).file,
+    early: early.file,
     firstLoadJs: [...first.js].sort(),
     firstLoadCss: [...first.css].sort(),
     lazyJs: [...new Set(lazy)].sort(),

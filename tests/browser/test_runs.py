@@ -974,7 +974,8 @@ FIRST_LOADS = [
 def test_first_loads_use_every_preload_and_read_each_thing_once(site: Seeded, browser: Any) -> None:
     """ACT-51: index.html asks Chromium to preload the page's first reads; the app's own requests
     must reuse them (one request each, none unused), on every page and kind of run. Firefox and
-    WebKit wouldn't reuse them, so they get no data hints: still one request per read."""
+    WebKit wouldn't reuse them, so they get the early script instead, which starts the same reads:
+    the app must take each one (one request each) and leave none behind."""
     chromium = browser.browser_type.name == "chromium"
     opened = []
     for kind, value in FIRST_LOADS:
@@ -1000,11 +1001,19 @@ def test_first_loads_use_every_preload_and_read_each_thing_once(site: Seeded, br
         assert any(read.endswith("/admin/api/session") for read in reads), url
         # The code and CSS hints go to every engine.
         assert page.evaluate("() => document.querySelectorAll('link[rel=modulepreload]').length"), url
+        early = page.evaluate(
+            "() => [...document.querySelectorAll('script[data-act-ci-reads]')]"
+            ".map((s) => s.getAttribute('data-act-ci-reads'))"
+        )
         if not chromium:
-            assert hinted == [], url
-            watch.check()
-            context.close()
-            continue
+            assert hinted == [] and len(early) == 1, url
+            started = [site.url + read for read in early[0].split(" ")]
+            # Started by the early script, then taken by the app: each sent once.
+            assert set(started) <= set(reads), url
+            assert page.evaluate("() => '__actCiEarlyReads' in window") is False, url
+            hinted = started
+        else:
+            assert early == [], url
         assert hinted, url
         assert set(hinted) <= set(reads), url
         if "/runs/run_" in url and any(url.endswith(site.ids[k]) for k in ("failed", "logs", "passed")):

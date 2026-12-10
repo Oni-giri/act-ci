@@ -48,12 +48,15 @@ describe("chunkGraph", () => {
     "src/pages/Runs.tsx": { file: "assets/Runs-1.js", isDynamicEntry: true, imports: ["_shared", "_table"], css: ["assets/Runs-1.css"], dynamicImports: ["src/pages/Home.tsx"] },
     _shared: { file: "assets/shared-1.js", css: ["assets/shared-1.css", "assets/index-1.css"] },
     _table: { file: "assets/table-1.js", imports: ["_shared", "_vendor"] },
+    "src/early.ts": { file: "assets/early-1.js", isEntry: true },
   };
 
   it("splits the first load from lazy chunks, and works out what each page adds", () => {
     expect(chunkGraph(manifest)).toEqual({
       entry: "assets/index-1.js",
-      firstLoadJs: ["assets/index-1.js", "assets/vendor-1.js"],
+      // Firefox and WebKit load it first (spa.py): it counts toward the first load.
+      early: "assets/early-1.js",
+      firstLoadJs: ["assets/early-1.js", "assets/index-1.js", "assets/vendor-1.js"],
       firstLoadCss: ["assets/index-1.css"],
       lazyJs: ["assets/Home-1.js", "assets/Runs-1.js", "assets/shared-1.js", "assets/table-1.js"],
       css: ["assets/Runs-1.css", "assets/index-1.css", "assets/shared-1.css"],
@@ -67,6 +70,17 @@ describe("chunkGraph", () => {
         },
       },
     });
+  });
+
+  it("needs the index.html entry and a one-file early script", () => {
+    const { "src/early.ts": _early, ...noEarly } = manifest;
+    expect(() => chunkGraph(noEarly)).toThrow("no src/early.ts entry");
+    const { "index.html": _index, ...noIndex } = manifest;
+    expect(() => chunkGraph(noIndex)).toThrow("no index.html entry");
+    for (const extra of [{ imports: ["_vendor"] }, { dynamicImports: ["src/pages/Home.tsx"] }, { css: ["assets/x.css"] }]) {
+      const early = { file: "assets/early-1.js", isEntry: true, ...extra };
+      expect(() => chunkGraph({ ...manifest, "src/early.ts": early })).toThrow("must be one file");
+    }
   });
 });
 

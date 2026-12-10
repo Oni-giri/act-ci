@@ -39,6 +39,7 @@ PAGES = ["/spa-test", "/spa-test/{item}"]
 # The same pages as the app's routes (React Router syntax), as the build manifest lists them.
 ROUTES = ["/spa-test", "/spa-test/:item"]
 ENTRY = "assets/index-AbCd1234.js"
+EARLY = "assets/early-Ee12Rr34.js"
 
 
 def write_build(
@@ -64,6 +65,7 @@ def write_build(
     (assets / "index-Zz_9-xYw.css.gz").write_bytes(gzip.compress(CSS))
     (assets / "logo-Qq12Ww34.svg").write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
     (assets / "unhashed.js").write_bytes(b"1;")
+    (assets / "early-Ee12Rr34.js").write_bytes(b"(()=>{})();")
     (dist / "build-manifest.json").write_text(
         json.dumps(manifest_for(build=build, theme=theme, routes=routes)),
         encoding="utf-8",
@@ -78,7 +80,8 @@ def manifest_for(
         "build_id": build,
         "theme_script_sha256": script_hash(theme),
         "entry": ENTRY,
-        "first_load_js": [ENTRY],
+        "first_load_js": [ENTRY, EARLY],
+        "early": EARLY,
         "lazy_js": ["assets/unhashed.js"],
         "css": ["assets/index-Zz_9-xYw.css"],
         "routes": list(ROUTES if routes is None else routes),
@@ -135,7 +138,9 @@ def test_index_is_served_for_page_urls_with_csp_and_no_cache(spa_client: TestCli
         assert resp.headers["x-content-type-options"] == "nosniff"
         assert resp.headers["x-frame-options"] == "DENY"
         assert resp.headers["x-act-ci-build"] == BUILD_ID
-        assert resp.headers["etag"] == f'"{BUILD_ID}"'
+        # The build and the variant (spa.page_etag): the test client isn't Chromium.
+        assert resp.headers["etag"] == f'"{BUILD_ID}-early"'
+        assert resp.headers["vary"] == "User-Agent"
         assert resp.headers["content-security-policy"] == (
             "default-src 'self'; "
             f"script-src 'self' 'sha256-{script_hash(THEME_SCRIPT)}'; "
@@ -154,7 +159,7 @@ def test_csp_hash_is_the_one_inline_script_in_the_built_file(spa_client: TestCli
 
 
 def test_index_revalidates_with_etag(spa_client: TestClient) -> None:
-    resp = spa_client.get("/spa-test", headers={"If-None-Match": f'"{BUILD_ID}"'})
+    resp = spa_client.get("/spa-test", headers={"If-None-Match": f'"{BUILD_ID}-early"'})
     assert resp.status_code == 304
     assert resp.content == b""
     assert resp.headers["cache-control"] == "no-cache"
@@ -227,6 +232,12 @@ DAMAGED_MANIFESTS = {
     "first-load-without-entry": lambda m: m.update(first_load_js=[]),
     "first-load-not-a-list": lambda m: m.update(first_load_js="assets/index-AbCd1234.js"),
     "listed-file-traversal": lambda m: m["lazy_js"].append("assets/../../spa.py"),
+    "no-early": lambda m: m.pop("early"),
+    "early-not-first-load": lambda m: m.update(first_load_js=[ENTRY]),
+    "early-is-entry": lambda m: m.update(early=ENTRY),
+    "early-missing-file": lambda m: m.update(
+        early="assets/gone-AbCd1234.js", first_load_js=[ENTRY, "assets/gone-AbCd1234.js"]
+    ),
     "no-routes": lambda m: m.pop("routes"),
     "routes-differ": lambda m: m.update(routes=["/spa-test"]),
     "extra-route": lambda m: m["routes"].append("/elsewhere"),
