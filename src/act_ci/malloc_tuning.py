@@ -37,19 +37,23 @@ def _set_in_environment() -> bool:
 
 
 def tune_malloc(libc: Any = None) -> bool:
-    """Fix glibc's mmap and trim thresholds at 128 KiB. True when they were set."""
+    """Fix glibc's mmap and trim thresholds at 128 KiB. True when they were set.
+
+    Optional tuning: it never raises, so it can never stop Act-CI from starting.
+    """
+    try:
+        return _tune(libc)
+    except Exception:  # noqa: BLE001 - e.g. libc_ver() reading an unreadable sys.executable
+        return False
+
+
+def _tune(libc: Any) -> bool:
     if libc is None:
         if platform.system() != "Linux" or platform.libc_ver()[0] != "glibc":
             return False
-        try:
-            libc = ctypes.CDLL("libc.so.6")
-        except OSError:
-            return False  # optional: never stop Act-CI from starting
+        libc = ctypes.CDLL("libc.so.6")
     if _set_in_environment():
         return False
-    try:
-        mmap_set = libc.mallopt(M_MMAP_THRESHOLD, THRESHOLD_BYTES) == 1
-        trim_set = libc.mallopt(M_TRIM_THRESHOLD, THRESHOLD_BYTES) == 1
-    except (AttributeError, OSError):
-        return False
+    mmap_set = libc.mallopt(M_MMAP_THRESHOLD, THRESHOLD_BYTES) == 1
+    trim_set = libc.mallopt(M_TRIM_THRESHOLD, THRESHOLD_BYTES) == 1
     return mmap_set and trim_set

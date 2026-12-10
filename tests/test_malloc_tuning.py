@@ -164,3 +164,27 @@ def test_a_libc_that_cannot_be_loaded_or_called_never_stops_startup(monkeypatch)
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("GLIBC_TUNABLES", raising=False)
     assert malloc_tuning.tune_malloc(NoMallopt()) is False
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("no python binary"), ValueError("bad")])
+def test_a_failing_libc_check_never_stops_startup(monkeypatch, error: Exception) -> None:
+    """On musl, libc_ver() scans sys.executable; an unreadable one must not stop create_app."""
+
+    def broken(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(malloc_tuning.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(malloc_tuning.platform, "libc_ver", broken)
+    assert tune_malloc() is False
+
+
+def test_a_missing_python_binary_on_musl_never_stops_startup(monkeypatch) -> None:
+    """The reviewer's case for real: no CS_GNU_LIBC_VERSION, and sys.executable is gone."""
+    monkeypatch.setattr(malloc_tuning.platform, "system", lambda: "Linux")
+
+    def no_confstr(name):
+        raise ValueError("unrecognized configuration name")
+
+    monkeypatch.setattr(os, "confstr", no_confstr)
+    monkeypatch.setattr(sys, "executable", "/nonexistent/python3")
+    assert tune_malloc() is False
