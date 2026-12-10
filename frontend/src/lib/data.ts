@@ -29,7 +29,16 @@ import {
   type ApiPath,
   type ApiSchema,
 } from "./api";
-import { ACCESS_REFUSED, appBlock, blockApp, isSignedOut, LOGIN_REQUIRED, useAuthState, whenSignedIn } from "./auth";
+import {
+  ACCESS_REFUSED,
+  appBlock,
+  blockApp,
+  isSignedOut,
+  isSigningOut,
+  LOGIN_REQUIRED,
+  useAuthState,
+  whenSignedIn,
+} from "./auth";
 
 export { useCsrfToken } from "./api";
 export type { ApiSchema } from "./api";
@@ -56,6 +65,11 @@ export function whileSignedIn<T>(queryFn: (context: QueryFunctionContext) => Pro
     const observed = () =>
       (context.client.getQueryCache().find({ queryKey: context.queryKey, exact: true })?.getObserversCount() ?? 0) > 0;
     for (;;) {
+      // Signing out: wait (with nothing sent and nothing shown) until the page goes away.
+      if (isSigningOut()) {
+        await whenSignedIn(context.signal);
+        continue;
+      }
       if (isSignedOut()) {
         if (!hasData && !(observed() && somethingOnScreen(context.client.getQueryCache()))) {
           const block = appBlock() ?? { code: LOGIN_REQUIRED, message: LOGIN_REQUIRED_MESSAGE };
@@ -67,6 +81,8 @@ export function whileSignedIn<T>(queryFn: (context: QueryFunctionContext) => Pro
       try {
         return await queryFn(context);
       } catch (error) {
+        // Signing out began while it was sent: wait for the page to go (loop), show nothing.
+        if (isSigningOut() && !context.signal.aborted) continue;
         // A 401 older than a request that has since worked changed nothing (auth.ts): not ours to act on.
         if (!hasData && isLoginRequired(error) && observed() && isSignedOut()) {
           // Its own 401 signed the tab out: wait with the page (loop), or stop the app if there

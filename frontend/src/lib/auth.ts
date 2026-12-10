@@ -62,10 +62,25 @@ export function failureIsCurrent(ticket: number | undefined): boolean {
 const listeners = new Set<() => void>();
 let waiters: (() => void)[] = [];
 
+// Signing out (signOut.ts): the form has gone to /logout and the page is about to be replaced.
+// Nothing more is sent to /admin/api, and nothing changes on screen: no banner, no full-page
+// message (a request racing the logout may answer 401), and queries wait instead of fetching.
+// It only ends with the page (or a reload, if the browser brings the page back from its cache).
+let signingOut = false;
+
+/** The Sign out form was submitted: see above. */
+export function beginSignOut(): void {
+  signingOut = true;
+}
+
+export function isSigningOut(): boolean {
+  return signingOut;
+}
+
 function set(next: AuthState): void {
   if (next.signedOut === state.signedOut && next.block === state.block) return;
   state = next;
-  if (!next.signedOut && !next.block) {
+  if (!next.signedOut && !next.block && !signingOut) {
     const ready = waiters;
     waiters = [];
     for (const resume of ready) resume();
@@ -81,14 +96,14 @@ export function appBlock(): AppBlock | null {
   return state.block;
 }
 
-/** True while signed out or blocked: queries must not send anything. */
+/** True while signed out, blocked or signing out: queries must not send anything. */
 export function isSignedOut(): boolean {
-  return state.signedOut || state.block !== null;
+  return signingOut || state.signedOut || state.block !== null;
 }
 
 /** The server answered 401 login_required (to the request with this ticket). */
 export function noteSignedOut(ticket?: number): void {
-  if (!failureIsCurrent(ticket)) return;
+  if (signingOut || !failureIsCurrent(ticket)) return;
   if (ticket !== undefined) lastOut = Math.max(lastOut, ticket);
   if (!state.signedOut) set({ ...state, signedOut: true });
 }
@@ -99,7 +114,7 @@ export function noteSignedOut(ticket?: number): void {
  */
 export function blockApp(next: AppBlock, ticket?: number): void {
   const replaces = state.block?.code === LOGIN_REQUIRED && next.code === ACCESS_REFUSED;
-  if ((state.block && !replaces) || !failureIsCurrent(ticket)) return;
+  if (signingOut || (state.block && !replaces) || !failureIsCurrent(ticket)) return;
   if (ticket !== undefined) lastOut = Math.max(lastOut, ticket);
   set({ signedOut: state.signedOut || next.code === LOGIN_REQUIRED, block: next });
 }
@@ -145,6 +160,7 @@ export function useAppBlock(): AppBlock | null {
 /** For tests only. */
 export function resetAppBlock(): void {
   state = OK;
+  signingOut = false;
   waiters = [];
   issued = 0;
   lastOk = 0;

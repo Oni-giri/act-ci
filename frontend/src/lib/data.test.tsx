@@ -15,9 +15,10 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "v
 import { ActionError } from "../components/ActionError";
 import { AppShell } from "../components/AppShell";
 import { apiRequest, currentCsrfToken, loadSession, probeSession, resetCsrfState, setCsrfToken } from "./api";
-import { appBlock, authState, resetAppBlock, signedInWaiterCount } from "./auth";
+import { appBlock, authState, blockApp, isSigningOut, noteSignedOut, resetAppBlock, signedInWaiterCount } from "./auth";
 import { browser } from "./browser";
 import {
+  apiQuery,
   getQuery,
   MAX_POLL_BACKOFF_MS,
   pollDelay,
@@ -34,7 +35,7 @@ import {
   type AppSession,
   type Shell,
 } from "./data";
-import { clearOnSignOut, useSignOut } from "./signOut";
+import { startSignOut, useSignOut } from "./signOut";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -621,17 +622,47 @@ describe("signed out: the page and what was typed stay", () => {
 });
 
 describe("signing out", () => {
-  it("clears the cache and token only after the form has been read", () => {
+  it("stops every request, and clears the cache and token only as the page goes", async () => {
     const client = testClient();
     client.setQueryData(["admin-api", "/shell"], SHELL);
     setCsrfToken("token-1");
-    let run: (() => void) | undefined;
-    clearOnSignOut(client, (fn) => (run = fn));
+    const fetchMock = vi.fn(async () => json(SESSION));
+    vi.stubGlobal("fetch", fetchMock);
+    const page = new EventTarget();
+    const reload = vi.fn();
+    startSignOut(client, page as unknown as Window, reload);
+    expect(isSigningOut()).toBe(true);
+    // Nothing is sent: reads, the probe, actions.
+    await expect(apiRequest("/shell")).rejects.toMatchObject({ code: "signing_out" });
+    await expect(probeSession({ force: true })).resolves.toBe(false);
+    await expect(apiRequest("/runs", { method: "POST", body: {} })).rejects.toMatchObject({ code: "signing_out" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    // A request racing the logout that answers 401 or 403 changes nothing on screen.
+    noteSignedOut();
+    blockApp({ code: "login_required", message: "Admin login required" });
+    expect(authState()).toEqual({ signedOut: false, block: null });
+    // The form still holds its token until the page goes.
     expect(client.getQueryData(["admin-api", "/shell"])).toEqual(SHELL);
     expect(currentCsrfToken()).toBe("token-1");
-    run!();
+    page.dispatchEvent(new Event("pagehide"));
     expect(client.getQueryData(["admin-api", "/shell"])).toBeUndefined();
     expect(currentCsrfToken()).toBeNull();
+    page.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a query refreshing while signing out waits, keeping its data, and sends nothing", async () => {
+    const fetchMock = vi.fn(async () => json(SHELL));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = testClient();
+    const query = apiQuery<typeof SHELL>("/shell");
+    client.setQueryData(query.queryKey, SHELL);
+    startSignOut(client, new EventTarget() as unknown as Window, () => {});
+    void client.fetchQuery({ ...query, staleTime: 0 }).catch(() => {});
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(client.getQueryState(query.queryKey)?.fetchStatus).toBe("fetching");
+    expect(client.getQueryData(query.queryKey)).toEqual(SHELL);
   });
 
   it("useSignOut gives the form its token, and clears on submit", async () => {
@@ -654,8 +685,9 @@ describe("signing out", () => {
     );
     expect(view.querySelector("input")?.value).toBe("token-9");
     await act(async () => view.querySelector("button")!.click());
+    expect(isSigningOut()).toBe(true);
     expect(view.querySelector("input")?.value).toBe("token-9"); // still there as the form leaves
-    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await act(async () => window.dispatchEvent(new Event("pagehide")));
     expect(client.getQueryData(["x"])).toBeUndefined();
   });
 });

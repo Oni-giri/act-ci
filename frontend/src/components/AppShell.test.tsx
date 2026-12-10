@@ -220,6 +220,51 @@ describe("the sidebar", () => {
     expect(form.querySelector("button")!.disabled).toBe(false);
   });
 
+  it("Sign out sends nothing more to the API and changes nothing on screen until the page goes", async () => {
+    server({ session: { password_login: true } });
+    const { view, client } = await render();
+    const form = view.querySelector<HTMLFormElement>('.act-sidebar form[action="/logout"]')!;
+    const before = fetchMock.mock.calls.length;
+    // Whatever would be asked from now on answers 401, as after a logout.
+    fetchMock.mockImplementation(async () => json({ detail: "Admin login required", code: "login_required" }, 401));
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(65_000)); // polling, retries
+    expect(fetchMock.mock.calls.slice(before)).toEqual([]);
+    expect(view.querySelector("main h1")?.textContent).toBe("One");
+    expect(view.textContent).not.toContain("Sign in again");
+    expect(view.querySelector('.act-sidebar form[action="/logout"]')).not.toBeNull();
+    expect(form.querySelector<HTMLInputElement>('input[name="csrf_token"]')!.value).toBe("token-1");
+    // As the page goes, the cache and the token are cleared, still without a request.
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(client.getQueryData(shellQuery.queryKey)).toBeUndefined();
+    expect(fetchMock.mock.calls.slice(before)).toEqual([]);
+    expect(view.textContent).not.toContain("Sign in again");
+  });
+
+  it("a page brought back from the back/forward cache after Sign out reloads", async () => {
+    server({ session: { password_login: true } });
+    const reload = vi.spyOn(browser, "reload").mockImplementation(() => {});
+    const { view } = await render();
+    const form = view.querySelector<HTMLFormElement>('.act-sidebar form[action="/logout"]')!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: false }));
+    expect(reload).not.toHaveBeenCalled();
+    window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it("refreshes its counts after an action", async () => {
     const { view } = await render("/saver");
     const shells = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/shell")).length;

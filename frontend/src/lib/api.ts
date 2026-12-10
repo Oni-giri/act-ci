@@ -20,6 +20,7 @@ import {
   blockApp,
   failureIsCurrent,
   isSignedOut,
+  isSigningOut,
   LOGIN_REQUIRED,
   noteSignedIn,
   noteSignedOut,
@@ -33,6 +34,7 @@ export const API_BASE = "/admin/api";
 export const CSRF_HEADER = "X-CSRF-Token";
 export const CSRF_INVALID = "csrf_invalid";
 export const ORIGIN_REJECTED = "origin_rejected";
+export const SIGNING_OUT = "signing_out";
 
 // ---- Types generated from the server's schema (src/api/types.ts) ----
 
@@ -148,6 +150,8 @@ export async function apiRequest<T>(
     throw new Error(`API paths start with one "/": ${path}`);
   }
   const method = init.method ?? "GET";
+  // Signing out (auth.ts): nothing at all, not even the probe or an action.
+  if (isSigningOut()) throw new ApiError(0, "Signing out.", SIGNING_OUT);
   // Nothing more to send once access was refused, and no reads once the login has ended
   // (auth.ts): only the probe and what the user asks for (an action) go out.
   if (!init.probe) {
