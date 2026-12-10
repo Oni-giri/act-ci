@@ -174,6 +174,20 @@ def open_page(browser: Any) -> Iterator[Any]:
         context.close()
 
 
+def wait_js(page: Any, js: str, arg: Any = None, timeout: float = 10_000) -> Any:
+    """Wait until ``js`` (an expression, or a function of ``arg``) is truthy in the page. Not
+    ``page.wait_for_function``: in WebKit its polling sometimes evaluates a string, which the app's
+    CSP refuses (and the page reports as a violation)."""
+    deadline = time.monotonic() + timeout / 1000
+    while True:
+        value = page.evaluate(js, arg)
+        if value:
+            return value
+        if time.monotonic() > deadline:
+            raise AssertionError(f"still false after {timeout:.0f} ms: {js}")
+        page.wait_for_timeout(50)
+
+
 def _axe(page: Any) -> list[dict[str, Any]]:
     """axe's serious and critical violations on the page as it is now."""
     assert AXE_JS.is_file(), f"run `npm ci` in frontend/ for axe-core {AXE_VERSION}"
@@ -240,12 +254,10 @@ def test_sidebar_matches_the_server_pages(shell_app: LiveApp, open_page: Any) ->
     _shot(page, "desktop-light")
 
 
-def test_sidebar_links_load_the_server_pages(shell_app: LiveApp, open_page: Any) -> None:
+def test_sidebar_links_open_the_pages(shell_app: LiveApp, open_page: Any) -> None:
     page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^Repositories")).click()
     page.wait_for_url(f"{shell_app.url}/repos")
-    # The server's page, or the app's once it has one (ACT-48): either way, the Repositories page.
-    # (Not wait_for_function: its polling evaluates a string, which the server page's CSP refuses.)
     from playwright.sync_api import expect  # here, not at the top: Level 1 imports this file without Playwright
 
     expect(page).to_have_title(re.compile(r"^Repositories"))
@@ -277,7 +289,7 @@ def test_themes_light_dark_and_auto_without_a_flash(shell_app: LiveApp, open_pag
     other.goto(f"{shell_app.url}/backup")
     other.get_by_role("heading", name="Backup", exact=True).wait_for()
     other.get_by_role("radiogroup", name="Theme").get_by_role("radio", name="Auto").click()
-    page.wait_for_function("document.documentElement.dataset.theme === 'auto'")
+    wait_js(page, "document.documentElement.dataset.theme === 'auto'")
     other.close()
 
 
@@ -353,12 +365,12 @@ def test_navigation_moves_focus_to_the_heading_and_sets_the_title(shell_app: Liv
     page.evaluate("window.__sameDocument = true")
     page.get_by_role("link", name="Go to the start page").click()
     page.get_by_role("heading", name="Workflow runs", exact=True).wait_for()
-    page.wait_for_function("document.activeElement && document.activeElement.tagName === 'H1'")
+    wait_js(page, "document.activeElement && document.activeElement.tagName === 'H1'")
     assert page.title() == "Workflow runs · Act-CI"
     assert page.evaluate("window.__sameDocument") is True
     page.go_back()
     page.get_by_role("heading", name="Page not found").wait_for()
-    page.wait_for_function("document.activeElement && document.activeElement.tagName === 'H1'")
+    wait_js(page, "document.activeElement && document.activeElement.tagName === 'H1'")
     assert page.title() == "Page not found · Act-CI"
 
 
@@ -466,7 +478,7 @@ def test_sign_out_shows_with_password_login_and_posts_the_form(password_app: Liv
     page.get_by_role("heading", name="Backup", exact=True).wait_for()
     sign_out = page.get_by_role("button", name="Sign out")
     sign_out.wait_for()
-    page.wait_for_function("document.querySelector('input[name=csrf_token]').value.length > 0")
+    wait_js(page, "document.querySelector('input[name=csrf_token]')?.value.length > 0")
     assert _axe(page) == []
     # Nothing races the logout: no API request after the click, and no "Sign in again" page,
     # even when /logout is slow to answer.

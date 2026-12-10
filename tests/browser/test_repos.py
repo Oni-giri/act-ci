@@ -18,6 +18,7 @@ import pytest
 
 from tests.browser.conftest import LiveApp
 from tests.browser.test_shell import (  # noqa: F401 - open_page is a fixture
+    wait_js,
     DESKTOP,
     PHONE,
     _axe,
@@ -128,7 +129,7 @@ def _expect_focus(page: Any, expected: str) -> None:
     from playwright.sync_api import TimeoutError as PlaywrightTimeout  # Level 1 has no Playwright
 
     try:
-        page.wait_for_function(f"(expected) => ({FOCUSED_JS})() === expected", arg=expected, timeout=5000)
+        wait_js(page, f"(expected) => ({FOCUSED_JS})() === expected", arg=expected, timeout=5000)
     except PlaywrightTimeout:
         assert _focused(page) == expected
 
