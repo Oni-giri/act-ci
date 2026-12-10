@@ -1,0 +1,666 @@
+// @vitest-environment jsdom
+// The Repositories, Limits and Schedules pages (ACT-48) against a fake admin API.
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { createMemoryRouter, Outlet, RouterProvider, type RouteObject } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetCsrfState } from "../../lib/api";
+import { resetAppBlock } from "../../lib/auth";
+import { LinkProvider } from "../../lib/links";
+import { AppRoutesProvider } from "../../lib/nav";
+import { createQueryClient } from "../../lib/queryClient";
+import { initialRepoForm, repoFormBody } from "../../lib/repoForm";
+import {
+  formatBytes,
+  formatCpus,
+  formatUtc,
+  parseLimits,
+  parseWhole,
+  repoIdParam,
+  scheduleBody,
+  splitNetworks,
+  type Repo,
+  type Repos,
+} from "../../lib/repos";
+import { createRouterLink } from "../../lib/routerLink";
+import { resetToasts, toastItems } from "../../lib/toasts";
+import { Component as LimitsPage } from "./RepoLimits";
+import { Component as ReposPage } from "./Repos";
+import { Component as SchedulesPage } from "./RepoSchedules";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const SECRET = "s3cr3t-never-kept-anywhere";
+const TOKEN = "github_pat_NEVERKEPT0123456789";
+
+const REPO: Repo = {
+  id: 7,
+  name: "api",
+  color: "sky",
+  git_url: "https://github.com/example/api.git",
+  credential_type: "token",
+  has_credential: true,
+  default_image: "ghcr.io/catthehacker/ubuntu:act-latest",
+  timeout_seconds: 1800,
+  allow_dind: false,
+  reuse_max_age_hours: 0,
+  max_active_runs: null,
+  queue_priority: 2,
+  cancel_outdated_branches: true,
+  default_branch: "main",
+  secret_keys: ["NPM_TOKEN", "DEPLOY"],
+  default_branch_secret_keys: ["DEPLOY"],
+  job_allowed_networks: ["10.0.5.0/24"],
+  runner_build: "fail",
+  default_ram_mb: 2048,
+  default_cpus: 1.5,
+  updated_at: "2026-12-10T00:00:00.000000Z",
+};
+
+function repos(overrides: Partial<Repos> = {}): Repos {
+  return {
+    repos: [REPO, { ...REPO, id: 9, name: "web", color: "pink", credential_type: "global", has_credential: false, secret_keys: [], default_branch_secret_keys: [] }],
+    git_connection: { configured: true, type: "token", updated_at: null },
+    slots: [
+      { slot_id: "slot-0", state: "busy", detail: "Running a workflow", run_id: "run_abc" },
+      { slot_id: "slot-1", state: "unavailable", detail: "Failed a health check", run_id: null },
+    ],
+    defaults: {
+      default_image: "ghcr.io/catthehacker/ubuntu:act-latest",
+      timeout_seconds: 1800,
+      max_timeout_seconds: 86400,
+      max_reuse_hours: 168,
+      max_active_runs_limit: 1000,
+      priority_min: -10,
+      priority_max: 10,
+      allow_dind_jobs: false,
+      server_job_networks: [],
+    },
+    dependency_cache: { saved_bytes: 4096, max_bytes: 10 * 1024 * 1024, problem: null },
+    ...overrides,
+  };
+}
+
+const LIMITS = {
+  repo_id: 7,
+  limits: {
+    repo: "api",
+    default_ram_mb: 2048,
+    default_cpus: 1.5,
+    workflows: [{ workflow: ".github/workflows/ci.yml", ram_mb: 1024, cpus: null, updated_at: "x" }],
+    server: { enforced: true, ram_budget_mb: 8192, cpu_budget: 4, default_run_ram_mb: 4096, default_run_cpus: 2 },
+    order: ["request", "workflow", "repo", "default"],
+  },
+  suggestions: [
+    {
+      workflow: ".github/workflows/ci.yml", event: "push", target: "workflow", runs: 12, runs_needed: 0, peak_mb: 1000,
+      suggested_ram_mb: 1300, ready: true, over_budget: false, current_ram_mb: 1024, current_source: "workflow",
+      same_as_current: false, oom_runs: 1, oom_max_limit_mb: 1500, oom_warning: true,
+    },
+    {
+      workflow: null, event: "push", target: "repo", runs: 3, runs_needed: 7, peak_mb: 900, suggested_ram_mb: null,
+      ready: false, over_budget: false, current_ram_mb: 2048, current_source: "repo", same_as_current: false,
+      oom_runs: 0, oom_max_limit_mb: null, oom_warning: false,
+    },
+  ],
+  suggestion_min_runs: 10,
+  suggestion_headroom_pct: 30,
+};
+
+const SCHEDULE = {
+  id: 3, repo: "api", cron: "0 3 * * *", ref: "main", workflow: null, event: null, enabled: true,
+  next_run_at: "2026-12-11T03:00:00.000000Z", last_run_at: "2026-12-10T03:00:01.000000Z", last_run_id: "run_s1",
+  last_result: null, created_at: "x", updated_at: "u1",
+};
+
+const SCHEDULES = {
+  repo_id: 7, repo_name: "api", default_ref: "trunk", schedules: [SCHEDULE], min_interval_minutes: 10, max_schedules: 20,
+  draining: true,
+};
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+type Handler = (url: string, init: RequestInit & { body?: string }) => Response | Promise<Response> | undefined;
+let handler: Handler;
+let calls: { method: string; url: string; body: unknown }[];
+let root: Root | null = null;
+let container: HTMLElement | null = null;
+
+function server(extra: Handler = () => undefined) {
+  calls = [];
+  handler = extra;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit & { body?: string } = {}) => {
+      const method = init.method ?? "GET";
+      calls.push({ method, url, body: init.body ? JSON.parse(init.body) : undefined });
+      const own = await handler(url, init);
+      if (own) return own;
+      if (url.endsWith("/session")) return json({ csrf_token: "t", password_login: false, version: "1", build_id: null });
+      if (url.endsWith("/shell")) return json({ repos: [], counts: { runs: 0, needs_you: 0, needs_you_failed: false, repos: 0, active_tokens: 0, blocked_requests: 0 } });
+      if (url.endsWith("/admin/api/repos") && method === "GET") return json(repos());
+      if (url.endsWith("/repos/7/limits") && method === "GET") return json(LIMITS);
+      if (url.endsWith("/repos/7/schedules") && method === "GET") return json(SCHEDULES);
+      return json({ detail: "Not Found", code: "not_found" }, 404);
+    }),
+  );
+}
+
+const routes: RouteObject[] = [
+  {
+    path: "/",
+    Component: Outlet,
+    children: [
+      { path: "repos", Component: ReposPage },
+      { path: "repos/:repoId/limits", Component: LimitsPage },
+      { path: "repos/:repoId/schedules", Component: SchedulesPage },
+      { path: "runs/:runId", Component: () => <h1>Run page</h1> },
+    ],
+  },
+];
+
+async function render(initial: string) {
+  const client = createQueryClient();
+  const router = createMemoryRouter(routes, { initialEntries: [initial] });
+  const Link = createRouterLink(routes, async () => {});
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={client}>
+        <LinkProvider component={Link}>
+          <AppRoutesProvider routes={routes}>
+            <RouterProvider router={router} />
+          </AppRoutesProvider>
+        </LinkProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  await settle();
+  return { view: container, router, client };
+}
+
+const settle = async (ms = 0) => {
+  for (let i = 0; i < 5; i++) await act(async () => vi.advanceTimersByTimeAsync(ms / 5));
+};
+
+function byLabel<T extends HTMLElement = HTMLInputElement>(view: HTMLElement, text: string): T {
+  const label = [...view.querySelectorAll("label")].find((l) => l.textContent?.trim().startsWith(text));
+  if (!label) throw new Error(`no label ${text}`);
+  const el = (label.htmlFor ? view.querySelector(`#${CSS.escape(label.htmlFor)}`) : label.querySelector("input")) as T | null;
+  if (!el) throw new Error(`no control for ${text}`);
+  return el;
+}
+
+async function type(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement : el instanceof HTMLSelectElement ? HTMLSelectElement : HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+  });
+}
+
+async function click(el: Element) {
+  await act(async () => (el as HTMLElement).click());
+  await settle();
+}
+
+function button(view: HTMLElement, text: string | RegExp): HTMLButtonElement {
+  const found = [...view.querySelectorAll("button")].find((b) =>
+    typeof text === "string" ? b.textContent?.trim() === text || b.getAttribute("aria-label") === text : text.test(b.textContent ?? ""),
+  );
+  if (!found) throw new Error(`no button ${text}`);
+  return found;
+}
+
+const sent = (method: string, suffix: string) => calls.filter((c) => c.method === method && c.url.endsWith(suffix));
+
+/** Everything the query and mutation caches hold, as text. */
+function cachedText(client: QueryClient): string {
+  const queries = client.getQueryCache().getAll().map((q) => q.state.data);
+  const mutations = client.getMutationCache().getAll().map((m) => [m.state.variables, m.state.data, String(m.state.error)]);
+  return JSON.stringify([queries, mutations]);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  vi.setSystemTime(new Date("2026-12-10T12:00:00Z"));
+  localStorage.clear();
+  sessionStorage.clear();
+  server();
+});
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount());
+  container?.remove();
+  root = null;
+  container = null;
+  resetToasts();
+  resetCsrfState();
+  resetAppBlock();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+// ---- Pure helpers ----
+
+describe("helpers", () => {
+  it("formats sizes, times and CPUs like the server's pages", () => {
+    expect([formatBytes(512), formatBytes(4096), formatBytes(10 * 1024 * 1024), formatBytes(3 * 1024 ** 4)]).toEqual([
+      "512 B", "4.0 KB", "10.0 MB", "3072.0 GB",
+    ]);
+    expect(formatUtc("2026-12-11T03:00:00.000000Z")).toBe("2026-12-11 03:00 UTC");
+    expect(formatUtc(null)).toBeNull();
+    expect([formatCpus(1.5), formatCpus(2), formatCpus(0.1 + 0.2)]).toEqual(["1.5", "2", "0.3"]);
+  });
+
+  it("reads numbers, limits, networks and ids", () => {
+    expect([parseWhole(""), parseWhole(" 12 "), parseWhole("1.5"), parseWhole("x")]).toEqual([null, 12, "invalid", "invalid"]);
+    expect(parseLimits("", "")).toEqual({ ram_mb: null, cpus: null });
+    expect(parseLimits("2048", "1.5")).toEqual({ ram_mb: 2048, cpus: 1.5 });
+    expect(parseLimits("2.5", "")).toEqual({ problem: "RAM must be a whole number of MB, or blank" });
+    expect(parseLimits("", "lots")).toEqual({ problem: "CPUs must be a number, or blank" });
+    expect(splitNetworks(" 10.0.0.1\n10.1.0.0/16, 192.168.1.2 ")).toEqual(["10.0.0.1", "10.1.0.0/16", "192.168.1.2"]);
+    expect([repoIdParam("7"), repoIdParam("0"), repoIdParam("abc"), repoIdParam(undefined), repoIdParam("7x")]).toEqual([
+      "7", null, null, null, null,
+    ]);
+    expect(scheduleBody({ cron: " 0 3 * * * ", ref: " main ", workflow: " ", event: "", enabled: false })).toEqual({
+      cron: "0 3 * * *", ref: "main", workflow: null, event: null, enabled: false,
+    });
+  });
+});
+
+describe("the repository form's body", () => {
+  const data = repos();
+  it("adds with every field and the server's defaults", () => {
+    const form = { ...initialRepoForm(data, null), name: "new", git_url: "https://x/y.git", secrets_text: "A=1" };
+    expect(form.default_image).toBe(data.defaults.default_image);
+    expect(form.timeout_seconds).toBe("1800");
+    const result = repoFormBody(form, null, false);
+    expect(result).toEqual({
+      body: expect.objectContaining({ name: "new", credential_type: "global", credential_value: "", allow_dind: false,
+        secrets_text: "A=1", max_active_runs: null, queue_priority: 0, reuse_max_age_hours: 0, default_branch: null,
+        job_allowed_networks: [], runner_build: "off", timeout_seconds: 1800 }),
+    });
+  });
+
+  it("leaves out a blank credential, so the saved one stays", () => {
+    const form = initialRepoForm(data, REPO);
+    expect(form.credential_value).toBe("");
+    const result = repoFormBody({ ...form, credential_value: "   " }, REPO, false);
+    expect("body" in result && "credential_value" in result.body).toBe(false);
+    const typed = repoFormBody({ ...form, credential_value: TOKEN }, REPO, false);
+    expect("body" in typed && typed.body.credential_value).toBe(TOKEN);
+  });
+
+  it("sends the tick boxes and Replace only when secrets are saved, and Docker only when allowed", () => {
+    const withSecrets = repoFormBody({ ...initialRepoForm(data, REPO), replace_secrets: true }, REPO, false);
+    expect(withSecrets).toEqual({ body: expect.objectContaining({ default_branch_secret_keys: ["DEPLOY"], replace_secrets: true }) });
+    expect("body" in withSecrets && "allow_dind" in withSecrets.body).toBe(false);
+    const bare = { ...REPO, secret_keys: [], default_branch_secret_keys: [] };
+    const without = repoFormBody({ ...initialRepoForm(data, bare), replace_secrets: true }, bare, true);
+    expect("body" in without && "default_branch_secret_keys" in without.body).toBe(false);
+    expect(without).toEqual({ body: expect.objectContaining({ replace_secrets: false, allow_dind: false }) });
+  });
+
+  it("sends null to clear, and refuses what isn't a whole number", () => {
+    const form = { ...initialRepoForm(data, REPO), max_active_runs: "", default_branch: " ", job_allowed_networks: "" };
+    expect(repoFormBody(form, REPO, false)).toEqual({
+      body: expect.objectContaining({ max_active_runs: null, default_branch: null, job_allowed_networks: [] }),
+    });
+    expect(repoFormBody({ ...form, timeout_seconds: "" }, REPO, false)).toEqual({ problem: "Enter a run timeout in seconds" });
+    expect(repoFormBody({ ...form, queue_priority: "1.5" }, REPO, false)).toEqual({ problem: "Priority must be a whole number" });
+  });
+});
+
+// ---- Repositories page ----
+
+describe("Repositories", () => {
+  it("shows slots, the Git connection, the repositories and the cache", async () => {
+    const { view } = await render("/repos");
+    expect(document.title).toBe("Repositories · Act-CI");
+    const slots = view.querySelectorAll('ul[aria-label="Runner slots"] li');
+    expect([...slots].map((s) => s.getAttribute("data-slot-state"))).toEqual(["busy", "unavailable"]);
+    expect(slots[0]!.querySelector("a")!.getAttribute("href")).toBe("/runs/run_abc");
+    expect(slots[1]!.textContent).toContain("Failed a health check");
+    expect(view.textContent).toContain("Connected · token");
+    const rows = view.querySelectorAll('section[aria-label="Configured repositories"] tbody tr');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("2 key(s) · 1 default branch only");
+    expect(rows[0]!.textContent).toContain("priority +2");
+    expect(rows[0]!.textContent).toContain("builds image");
+    expect(rows[1]!.textContent).toContain("0 keys");
+    expect(view.textContent).toContain("4.0 KB of 10.0 MB");
+    expect(view.querySelector("h2")!.textContent).toBe("Git account connection");
+    // Real links: Edit, Limits, Schedules.
+    const links = [...rows[0]!.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(links).toEqual(["/repos?edit=7", "/repos/7/limits", "/repos/7/schedules"]);
+    // The Docker switch is hidden when the server doesn't allow it; Replace needs saved secrets.
+    expect(view.textContent).not.toContain("Allow Docker inside workflow jobs");
+    expect(view.textContent).not.toContain("Replace existing secrets");
+  });
+
+  it("shows the Docker switch only if the server allows it", async () => {
+    server((url, init) => (url.endsWith("/admin/api/repos") && (init.method ?? "GET") === "GET" ? json(repos({ defaults: { ...repos().defaults, allow_dind_jobs: true } })) : undefined));
+    const { view } = await render("/repos");
+    expect(view.textContent).toContain("Allow Docker inside workflow jobs");
+  });
+
+  it("hides the cache when it's off, and says so when the list is empty", async () => {
+    server((url, init) => (url.endsWith("/admin/api/repos") && (init.method ?? "GET") === "GET" ? json(repos({ repos: [], dependency_cache: null })) : undefined));
+    const { view } = await render("/repos");
+    expect(view.textContent).not.toContain("Dependency cache");
+    expect(view.textContent).toContain("No repositories configured yet.");
+  });
+
+  it("edits with ?edit=, keeps a blank credential, and clears secrets after saving", async () => {
+    server((url, init) =>
+      init.method === "PUT" && url.endsWith("/repos/7") ? json({ ...REPO, secret_keys: ["A", "DEPLOY", "NPM_TOKEN"] }) : undefined,
+    );
+    const { view, router, client } = await render("/repos?edit=7");
+    expect(view.textContent).toContain("Edit repository · api");
+    expect(byLabel(view, "Repository name").value).toBe("api");
+    expect(byLabel<HTMLTextAreaElement>(view, "Credential secret").placeholder).toBe("Leave blank to keep existing encrypted credential");
+    // Saved secret names, never values; Replace shows because some are saved.
+    expect(view.textContent).toContain("Stored keys: NPM_TOKEN, DEPLOY.");
+    expect(view.textContent).toContain("Replace existing secrets");
+    const deploy = [...view.querySelectorAll<HTMLInputElement>('[role="group"] input[type="checkbox"]')];
+    expect(deploy.map((c) => c.checked)).toEqual([false, true]);
+    await type(byLabel<HTMLTextAreaElement>(view, "Workflow secrets"), `A=${SECRET}`);
+    await click(button(view, "Save changes"));
+    const [put] = sent("PUT", "/repos/7");
+    expect(put!.body).toEqual(expect.objectContaining({ secrets_text: `A=${SECRET}`, replace_secrets: false, default_branch_secret_keys: ["DEPLOY"] }));
+    expect(put!.body).not.toHaveProperty("credential_value");
+    expect(router.state.location.pathname + router.state.location.search).toBe("/repos");
+    expect(toastItems().map((t) => t.message)).toContain("Repository updated");
+    // Nothing typed is kept: not on screen, not in the caches, not in browser storage.
+    await settle(10);
+    expect(view.textContent).toContain("Add repository");
+    expect(byLabel<HTMLTextAreaElement>(view, "Workflow secrets").value).toBe("");
+    expect(cachedText(client)).not.toContain(SECRET);
+    expect(JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage })).not.toContain(SECRET);
+  });
+
+  it("keeps what was typed when saving fails, and never puts it in a cache", async () => {
+    server((url, init) =>
+      init.method === "POST" && url.endsWith("/admin/api/repos")
+        ? json({ detail: "Workflow secrets, line 1: expected KEY=VALUE", code: "invalid_request" }, 422)
+        : undefined,
+    );
+    const { view, client } = await render("/repos");
+    await type(byLabel(view, "Repository name"), "new");
+    await type(byLabel(view, "Git clone URL"), "https://x/y.git");
+    const token = view.querySelector<HTMLInputElement>('input[type="radio"][value="token"]')!;
+    await click(token);
+    await type(byLabel<HTMLTextAreaElement>(view, "Credential secret"), TOKEN);
+    await type(byLabel<HTMLTextAreaElement>(view, "Workflow secrets"), SECRET);
+    await click(button(view, "Save repository"));
+    expect(sent("POST", "/admin/api/repos")).toHaveLength(1);
+    expect(view.querySelector('[role="alert"]')!.textContent).toContain("Workflow secrets, line 1: expected KEY=VALUE");
+    expect(byLabel<HTMLTextAreaElement>(view, "Credential secret").value).toBe(TOKEN);
+    expect(byLabel<HTMLTextAreaElement>(view, "Workflow secrets").value).toBe(SECRET);
+    expect(byLabel(view, "Repository name").value).toBe("new");
+    expect(cachedText(client)).not.toContain(SECRET);
+    expect(cachedText(client)).not.toContain(TOKEN);
+    expect(JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage })).not.toContain(TOKEN);
+  });
+
+  it("checks numbers before sending anything", async () => {
+    const { view } = await render("/repos");
+    await type(byLabel(view, "Repository name"), "new");
+    await type(byLabel(view, "Run timeout (seconds)"), "");
+    await click(button(view, "Save repository"));
+    expect(sent("POST", "/admin/api/repos")).toHaveLength(0);
+    expect(view.textContent).toContain("Enter a run timeout in seconds");
+  });
+
+  it("disables Save while saving, and shows nothing as done before the server answers", async () => {
+    let answer: (r: Response) => void = () => {};
+    server((url, init) =>
+      init.method === "POST" && url.endsWith("/admin/api/repos") ? new Promise<Response>((r) => (answer = r)) : undefined,
+    );
+    const { view } = await render("/repos");
+    await type(byLabel(view, "Repository name"), "new");
+    await click(button(view, "Save repository"));
+    expect(button(view, "Saving…").disabled).toBe(true);
+    expect(toastItems()).toHaveLength(0);
+    await act(async () => answer(json({ ...REPO, id: 11, name: "new" })));
+    await settle();
+    expect(toastItems().map((t) => t.message)).toEqual(["Repository saved"]);
+    expect(byLabel(view, "Repository name").value).toBe("");
+  });
+
+  it("Run HEAD starts a run and opens it", async () => {
+    server((url, init) => (init.method === "POST" && url.endsWith("/repos/7/run") ? json({ run_id: "run_new" }) : undefined));
+    const { view, router } = await render("/repos");
+    await click(button(view, "Run HEAD of api"));
+    expect(sent("POST", "/repos/7/run")).toHaveLength(1);
+    await settle();
+    expect(router.state.location.pathname).toBe("/runs/run_new");
+  });
+
+  it("Run HEAD says why it failed", async () => {
+    server((url, init) => (init.method === "POST" && url.endsWith("/repos/7/run") ? json({ detail: "Drain mode is on", code: "conflict" }, 409) : undefined));
+    const { view, router } = await render("/repos");
+    await click(button(view, "Run HEAD of api"));
+    expect(router.state.location.pathname).toBe("/repos");
+    expect(toastItems().map((t) => t.message)).toEqual(["Couldn't start api: Drain mode is on"]);
+  });
+
+  it("removes a repository only after holding, and only once the server confirms", async () => {
+    let answer: (r: Response) => void = () => {};
+    let removed = false;
+    server((url, init) => {
+      if (init.method === "DELETE" && url.endsWith("/repos/7")) return new Promise<Response>((r) => (answer = r));
+      if (removed && url.endsWith("/admin/api/repos")) return json(repos({ repos: repos().repos.slice(1) }));
+      return undefined;
+    });
+    const { view } = await render("/repos");
+    const row = view.querySelector('section[aria-label="Configured repositories"] tbody tr')!;
+    const hold = [...row.querySelectorAll("button")].find((b) => b.textContent === "Hold to remove")!;
+    await act(async () => hold.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    await settle(600);
+    await act(async () => hold.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true })));
+    expect(sent("DELETE", "/repos/7")).toHaveLength(0); // let go too early
+    await act(async () => hold.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await settle(1300);
+    expect(sent("DELETE", "/repos/7")).toHaveLength(1);
+    expect(button(view, "Removing…").disabled).toBe(true);
+    expect(view.querySelectorAll('section[aria-label="Configured repositories"] tbody tr')).toHaveLength(2);
+    removed = true;
+    await act(async () => answer(json({ id: 7, name: "api" })));
+    await settle();
+    expect(view.querySelectorAll('section[aria-label="Configured repositories"] tbody tr')).toHaveLength(1);
+    expect(toastItems().map((t) => t.message)).toContain("Repository removed");
+  });
+
+  it("saves, keeps or disconnects the Git connection, and clears the typed value", async () => {
+    server((url, init) =>
+      init.method === "PUT" && url.endsWith("/git-credential")
+        ? json({ configured: JSON.parse(init.body!).type !== "none", type: JSON.parse(init.body!).type, updated_at: null })
+        : undefined,
+    );
+    const { view, client } = await render("/repos");
+    const value = byLabel<HTMLTextAreaElement>(view, "Token or private key");
+    expect(value.placeholder).toBe("Leave blank to keep the saved credential");
+    await type(byLabel<HTMLSelectElement>(view, "Credential type"), "deploy_key");
+    expect(value.placeholder).toContain("BEGIN OPENSSH");
+    await type(value, TOKEN);
+    await click(button(view, "Save Git connection"));
+    expect(sent("PUT", "/git-credential")[0]!.body).toEqual({ type: "deploy_key", value: TOKEN });
+    expect(value.value).toBe("");
+    expect(cachedText(client)).not.toContain(TOKEN);
+    await type(byLabel<HTMLSelectElement>(view, "Credential type"), "none");
+    expect(value.disabled).toBe(true);
+    await click(button(view, "Disconnect"));
+    expect(sent("PUT", "/git-credential")[1]!.body).toEqual({ type: "none", value: "" });
+    expect(toastItems().map((t) => t.message)).toContain("Git connection removed");
+  });
+
+  it("clears the dependency cache after holding", async () => {
+    server((url, init) => (init.method === "POST" && url.endsWith("/dependency-cache/clear") ? json({ cleared_bytes: 4096 }) : undefined));
+    const { view } = await render("/repos");
+    const hold = button(view, "Hold to clear cache");
+    await act(async () => hold.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    await settle(1300);
+    expect(sent("POST", "/dependency-cache/clear")).toHaveLength(1);
+    expect(toastItems().map((t) => t.message)).toContain("Cleared 4.0 KB from the dependency cache");
+  });
+
+  it("keeps a form being typed in while the list refreshes", async () => {
+    const { view } = await render("/repos?edit=7");
+    await type(byLabel(view, "Repository name"), "renamed");
+    await settle(10_500); // the 10 s poll
+    expect(calls.filter((c) => c.method === "GET" && c.url.endsWith("/admin/api/repos")).length).toBeGreaterThan(1);
+    expect(byLabel(view, "Repository name").value).toBe("renamed");
+  });
+
+  it("an unknown ?edit= adds a new repository instead, and says so", async () => {
+    const { view } = await render("/repos?edit=999");
+    expect(view.textContent).toContain("Add repository");
+    expect(view.textContent).toContain("Repository id=999 wasn't found");
+  });
+});
+
+// ---- Limits page ----
+
+describe("Limits", () => {
+  it("shows how the limit is chosen, the defaults, workflow limits and suggestions", async () => {
+    const { view } = await render("/repos/7/limits");
+    expect(document.title).toBe("Limits · api · Act-CI");
+    expect(view.querySelector("h1")!.textContent).toBe("Limits · api");
+    expect(view.textContent).toContain("Enforced");
+    expect(view.textContent).toContain("Server budget: 8192 MB RAM and 4 CPUs");
+    expect(byLabel(view, "RAM (MB)").value).toBe("2048");
+    expect(byLabel(view, "CPUs").value).toBe("1.5");
+    expect(view.textContent).toContain("1 set");
+    const sg = view.querySelectorAll('section[aria-label="Suggested RAM limits"] tbody tr');
+    expect(sg[0]!.textContent).toContain("1 out of memory");
+    expect(sg[0]!.textContent).toContain("A run ran out of memory at 1500 MB, so it needs more than that.");
+    expect(sg[0]!.textContent).toContain("1024 MB (workflow)");
+    expect(sg[1]!.textContent).toContain("needs 7 more");
+    expect(sg[1]!.textContent).toContain("all workflows (repository default)");
+    expect(sg[1]!.querySelector("button")).toBeNull();
+  });
+
+  it("saves and clears repository defaults, and checks numbers first", async () => {
+    server((url, init) => (init.method === "PUT" && url.endsWith("/repos/7/limits") ? json(LIMITS) : undefined));
+    const { view } = await render("/repos/7/limits");
+    await type(byLabel(view, "RAM (MB)"), "1.5");
+    await click(button(view, "Save repository defaults"));
+    expect(view.textContent).toContain("RAM must be a whole number of MB, or blank");
+    expect(sent("PUT", "/repos/7/limits")).toHaveLength(0);
+    await type(byLabel(view, "RAM (MB)"), "");
+    await type(byLabel(view, "CPUs"), "");
+    await click(button(view, "Save repository defaults"));
+    expect(sent("PUT", "/repos/7/limits")[0]!.body).toEqual({ workflow: null, ram_mb: null, cpus: null });
+    expect(toastItems().map((t) => t.message)).toContain("Limits cleared");
+  });
+
+  it("sets and clears workflow limits, and uses a suggestion", async () => {
+    server((url, init) =>
+      (init.method === "PUT" && url.endsWith("/repos/7/limits")) || (init.method === "POST" && url.endsWith("/limits/accept"))
+        ? json(LIMITS)
+        : undefined,
+    );
+    const { view } = await render("/repos/7/limits");
+    await click(button(view, "Clear .github/workflows/ci.yml"));
+    expect(sent("PUT", "/repos/7/limits")[0]!.body).toEqual({ workflow: ".github/workflows/ci.yml", ram_mb: null, cpus: null });
+    const forms = view.querySelectorAll("form");
+    const wf = forms[1]!;
+    await type(byLabel(wf, "Workflow file"), ".github/workflows/build.yml");
+    await type(byLabel(wf, "RAM (MB)"), "512");
+    await click(button(view, "Save workflow limits"));
+    expect(sent("PUT", "/repos/7/limits")[1]!.body).toEqual({ workflow: ".github/workflows/build.yml", ram_mb: 512, cpus: null });
+    expect(byLabel(wf, "Workflow file").value).toBe("");
+    await click(button(view, "Use 1300 MB"));
+    expect(sent("POST", "/limits/accept")[0]!.body).toEqual({ workflow: ".github/workflows/ci.yml", ram_mb: 1300 });
+    expect(toastItems().map((t) => t.message)).toContain("Saved 1300 MB RAM for .github/workflows/ci.yml");
+  });
+
+  it("says when the repository doesn't exist", async () => {
+    const { view } = await render("/repos/8/limits");
+    expect(view.textContent).toContain("This repository doesn't exist, or was removed.");
+    const bad = await render("/repos/abc/limits");
+    expect(bad.view.textContent).toContain("This repository doesn't exist");
+    expect(calls.some((c) => c.url.includes("/repos/abc"))).toBe(false);
+  });
+});
+
+// ---- Schedules page ----
+
+describe("Schedules", () => {
+  it("lists schedules with the next run in UTC, the last run and the explanation", async () => {
+    const { view } = await render("/repos/7/schedules");
+    expect(document.title).toBe("Schedules · api · Act-CI");
+    expect(view.textContent).toContain("a nightly run of trunk");
+    expect(view.textContent).toContain("Held: draining");
+    expect(view.textContent).toContain("Runs must be at least 10 minutes apart.");
+    expect(view.textContent).toContain("1 of 20");
+    const row = view.querySelector('section[aria-label="Schedules"] tbody tr')!;
+    expect(row.querySelector("time")!.textContent).toBe("2026-12-11 03:00 UTC");
+    expect(row.querySelector("time")!.getAttribute("datetime")).toBe("2026-12-11T03:00:00.000000Z");
+    expect(row.querySelector("a")!.getAttribute("href")).toBe("/runs/run_s1");
+    expect(byLabel(view, "Ref").value).toBe("trunk"); // the add form starts on the default branch
+  });
+
+  it("adds, saves and removes schedules", async () => {
+    server((url, init) => {
+      if (init.method === "POST" && url.endsWith("/repos/7/schedules")) return json({ ...SCHEDULE, id: 4, cron: "@daily" });
+      if (init.method === "PUT" && url.endsWith("/schedules/3")) return json({ ...SCHEDULE, cron: "0 4 * * *", updated_at: "u2" });
+      if (init.method === "DELETE" && url.endsWith("/schedules/3")) return json(SCHEDULE);
+      return undefined;
+    });
+    const { view } = await render("/repos/7/schedules");
+    await type(byLabel(view, "Cron (UTC)"), "@daily");
+    await type(byLabel(view, "Workflow file"), " ");
+    await click(button(view, "Add schedule"));
+    expect(sent("POST", "/repos/7/schedules")[0]!.body).toEqual({ cron: "@daily", ref: "trunk", workflow: null, event: null, enabled: true });
+    expect(byLabel(view, "Cron (UTC)").value).toBe("");
+    const cron = view.querySelector<HTMLInputElement>('input[aria-label="Cron expression for schedule #3"]')!;
+    await type(cron, "0 4 * * *");
+    await click(button(view, "Save schedule #3"));
+    expect(sent("PUT", "/schedules/3")[0]!.body).toEqual({ cron: "0 4 * * *", ref: "main", workflow: null, event: null, enabled: true });
+    expect(toastItems().map((t) => t.message)).toContain("Schedule saved");
+    await click(button(view, "Remove schedule #3"));
+    expect(sent("DELETE", "/schedules/3")).toHaveLength(1);
+    expect(toastItems().map((t) => t.message)).toContain("Schedule removed");
+  });
+
+  it("keeps a row being edited while the list refreshes, and follows the server otherwise", async () => {
+    let version = 1;
+    server((url, init) =>
+      (init.method ?? "GET") === "GET" && url.endsWith("/repos/7/schedules")
+        ? json({ ...SCHEDULES, schedules: [{ ...SCHEDULE, ref: `r${version}`, updated_at: `u${version}` }] })
+        : undefined,
+    );
+    const { view } = await render("/repos/7/schedules");
+    const ref = () => view.querySelector<HTMLInputElement>('input[aria-label="Ref for schedule #3"]')!;
+    expect(ref().value).toBe("r1");
+    version = 2;
+    await settle(31_000);
+    expect(ref().value).toBe("r2"); // untouched: follows the server
+    await type(ref(), "mine");
+    version = 3;
+    await settle(31_000);
+    expect(ref().value).toBe("mine"); // typed: kept
+  });
+
+  it("shows the server's error for a bad cron, and keeps the text", async () => {
+    server((url, init) =>
+      init.method === "POST" && url.endsWith("/repos/7/schedules")
+        ? json({ detail: "Schedule: runs must be at least 10 minutes apart", code: "invalid_request" }, 422)
+        : undefined,
+    );
+    const { view } = await render("/repos/7/schedules");
+    await type(byLabel(view, "Cron (UTC)"), "* * * * *");
+    await click(button(view, "Add schedule"));
+    expect(view.textContent).toContain("Schedule: runs must be at least 10 minutes apart");
+    expect(byLabel(view, "Cron (UTC)").value).toBe("* * * * *");
+  });
+});
+
