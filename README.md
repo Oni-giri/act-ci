@@ -52,7 +52,7 @@ Anyone who can use the admin pages controls Act-CI, including every repository's
 
 The API and MCP always need a bearer token.
 
-The admin pages' own JSON endpoints, under `/admin/api`, follow the same rules as the pages and refuse bearer tokens. They're for the admin pages only: agents and scripts should use `/api/v1` or MCP. Requests there that change something also need the page's CSRF token and must come from the same site, like the pages' forms, and their bodies are limited to 1 MiB. These checks run before Act-CI reads the request body. The admin pages can't be shown inside another website (frame protection), so their buttons can't be clicked through a hidden frame.
+The admin pages' own JSON endpoints, under `/admin/api`, follow the same rules as the pages and refuse bearer tokens. They're for the admin pages only: agents and scripts should use `/api/v1` or MCP. Requests there that change something also need the CSRF token from `/admin/api/session` (sent as `X-CSRF-Token`, with its cookie) and must come from the same site, and their bodies are limited to 1 MiB. These checks run before Act-CI reads the request body. The admin pages can't be shown inside another website (frame protection), so their buttons can't be clicked through a hidden frame.
 
 While a run is active, its page updates every 1.5 seconds and receives only new log output, not the whole log again. Each update still masks secrets across the step's whole log, and a secret added during the run is hidden in steps already shown too. If the run is deleted, access is refused, or you're signed out again within a minute, the page stops updating and says why.
 
@@ -174,7 +174,7 @@ COMPOSE_PROFILES=artifacts
 
 ## Adding a Repository
 
-1. Open the Act-CI web UI and navigate to **Repos**.
+1. Open the Act-CI web UI and go to **Repositories**.
 2. Fill in:
    - **Name:** Short slug used in API and MCP calls (for example, `my-service`).
    - **Git URL:** HTTPS (`https://github.com/owner/repo.git`) or SSH (`git@github.com:owner/repo.git`) clone URL.
@@ -189,9 +189,9 @@ COMPOSE_PROFILES=artifacts
    - **Max Active Runs** and **Queue Priority:** optional, see [Sharing the queue fairly](#sharing-the-queue-fairly).
    - **Cancel Outdated Branch Runs** and **Default Branch:** optional, off by default, see [Cancel outdated branch runs by default](#cancel-outdated-branch-runs-by-default-per-repository).
    - **Default branch only secrets:** The same, for deploy keys and anything a branch must not read. See [Secrets only for the default branch](#secrets-only-for-the-default-branch).
-3. Click **Add Repository**.
+3. Click **Add repository**.
    - Clone credentials and workflow secrets are encrypted at rest with Fernet (`AES-128-CBC` + `HMAC-SHA256`), never returned by any API or UI response, and automatically masked (`***`) in run logs.
-4. Click **Run** next to any repository to queue an immediate run from `HEAD`, or use the **Runs** page to specify a branch, tag, commit SHA, or workflow file.
+4. Click **Run HEAD** next to any repository to queue an immediate run from `HEAD`, or use **Run workflow** on the **Runs** page to specify a branch, tag, commit SHA, or workflow file.
 
 ### Secrets only for the default branch
 
@@ -203,7 +203,7 @@ A run gets these secrets only if the commit it checked out is the latest commit 
 
 ## Creating Bearer Tokens & Access Roles
 
-1. Open **Tokens** in the web UI.
+1. Open **API tokens** in the web UI.
 2. Enter a **Token Name** (for example, `coding-agent`) and choose a **Role**:
 
 | Role | Capabilities |
@@ -211,7 +211,7 @@ A run gets these secrets only if the commit it checked out is the latest commit 
 | `operator` | Trigger runs (including overlays, replacement workflows, and `private` runs), cancel runs, list repos, set repository and workflow RAM and CPU limits, and read all run statuses and logs. |
 | `viewer` | List repos, list runs, read run status for all runs, and read logs of **non-private** runs only (`private: true` logs and overlays are forbidden). |
 
-3. Click **Create Token** and copy the `actci_...` token immediately.
+3. Click **Create token** and copy the `actci_...` token immediately.
    - The plaintext token is shown **once**; only its `SHA-256` hash is stored in SQLite.
    - Every API and MCP request (reads and denials included) is recorded in the append-only **Activity** audit log.
    - Click **Revoke** at any time to immediately invalidate a token.
@@ -707,7 +707,17 @@ pytest -m browser -v
 
 ### Web app (frontend)
 
-The admin pages are moving to a React app in `frontend/` (built with Node 24). The Docker image builds it; Python tests and the API don't need Node. When running from source, build it and copy `frontend/dist` to `src/act_ci/static/app` before `pip install .`; without a build, the app's pages return a `503` with instructions. A damaged or incomplete build gets its own `503`, and Act-CI logs why when it starts; the Docker image refuses to build with one. The app's TypeScript types come from the `/admin/api` routes: after changing one, run `python scripts/admin_api_types.py` and commit `frontend/src/api/`; a Level 1 test fails until you do. See [frontend/DEVELOPMENT.md](frontend/DEVELOPMENT.md) for checks, size limits and the dev server.
+The admin pages are a React app in `frontend/` (built with Node 24). The server sends the same `index.html` for every page URL, after the usual access checks, and the app gets its data from `/admin/api`. Only the login page (`/login`) is still made by the server. A browser that opens an unknown address gets the app's "Page not found" page with a `404` status; the API, MCP and other clients get the usual JSON `404`.
+
+The Docker image builds the app. Python tests and the API don't need Node. To run from source, build it and copy it into the package before `pip install .`:
+
+```bash
+(cd frontend && npm ci && npm run build)
+rm -rf src/act_ci/static/app && cp -r frontend/dist src/act_ci/static/app
+pip install .
+```
+
+Without a build, the pages return a `503` with these instructions. A damaged or incomplete build gets its own `503`, and Act-CI logs why when it starts; the Docker image refuses to build with one. The app's TypeScript types come from the `/admin/api` routes: after changing one, run `python scripts/admin_api_types.py` and commit `frontend/src/api/`; a Level 1 test fails until you do. See [frontend/DEVELOPMENT.md](frontend/DEVELOPMENT.md) for checks, size limits and the dev server.
 
 ### Level 2 (Real isolated Docker-in-Docker daemon + `act` v0.2.98)
 
@@ -727,7 +737,7 @@ python3 scripts/level3_smoke_test.py
 
 ### Design system (Omakase)
 
-The admin pages use [Omakase](https://github.com/Oni-giri/omakase-design). `src/act_ci/static/omakase/` (CSS, self-hosted fonts, docs) and `frontend/src/omakase/` (React components) are copies of one release, written by one script; don't edit them. The version is in each folder's `VERSION`. To update, run the script, then apply the "Upgrade steps" in `CHANGELOG.md` and bump `?v=` where the templates and `frontend/index.html` link `omakase.css` (at the current version the stylesheet and its fonts are cached for a year):
+The admin pages use [Omakase](https://github.com/Oni-giri/omakase-design). `src/act_ci/static/omakase/` (CSS, self-hosted fonts, docs) and `frontend/src/omakase/` (React components) are copies of one release, written by one script; don't edit them. The version is in each folder's `VERSION`. To update, run the script, then apply the "Upgrade steps" in `CHANGELOG.md` and bump `?v=` where `templates/login.html` and `frontend/index.html` link `omakase.css` (at the current version the stylesheet and its fonts are cached for a year):
 
 ```bash
 python3 scripts/update_omakase.py https://github.com/Oni-giri/omakase-design --ref v0.3.0
@@ -735,11 +745,13 @@ python3 scripts/update_omakase.py https://github.com/Oni-giri/omakase-design --r
 
 ### UI speed
 
-`scripts/ui_bench` measures page loads, page changes and live updates of the admin UI in Chromium, with 200 test runs and a growing 2 MiB log. It doesn't use Docker. See [scripts/ui_bench/README.md](scripts/ui_bench/README.md).
+`scripts/ui_bench` measures page loads, page changes and live updates of the admin UI in Chromium, with 200 test runs and a growing 2 MiB log, and compares them with the old Jinja pages' numbers (kept in `scripts/ui_bench/baseline/jinja.json`). It doesn't use Docker. See [scripts/ui_bench/README.md](scripts/ui_bench/README.md).
 
 ```bash
 pip install -e ".[dev,bench]" && python -m playwright install chromium
 PYTHONPATH=src python -m scripts.ui_bench --out /tmp/ui-bench/run1
 ```
 
-`frontend/route-map.json` says where each UI route goes in the React UI; `tests/test_ui_route_inventory.py` fails when a route is missing from it.
+To look at every page, `scripts/capture_ui_screenshots.py` takes screenshots at desktop and phone width, in light and dark, with the same test data, and writes `summary.html` (needs the build and Playwright).
+
+`frontend/route-map.json` says where each old UI route went in the React UI; `tests/test_ui_route_inventory.py` fails when a route is missing from it.

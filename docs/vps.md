@@ -182,6 +182,7 @@ Runs that were active when the backup was made show as failed (`Run interrupted 
    docker compose -p act-ci -f docker-compose.vps.yml up -d web
    curl -fsS http://127.0.0.1:8755/healthz
    ```
+   The admin pages are a React app inside the image (since ACT-50), so there's nothing else to install. After an update, reload any open admin tab; bookmarked page addresses still work. A page that returns `503` means the image has no web interface build: check the `web` logs.
 
 ---
 
