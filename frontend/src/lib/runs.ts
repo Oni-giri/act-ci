@@ -64,15 +64,11 @@ export function runsPollMs(data: RunsList | undefined): number {
 
 export function runsQuery(repo: string, status: string) {
   const path = `/runs${runsSearch(repo, status)}`;
-  return queryOptions(
-    polling(
-      {
-        queryKey: ["admin-api", path] as const,
-        queryFn: whileSignedIn(({ signal }) => apiRequest<RunsList>(path, { signal })),
-      },
-      runsPollMs,
-    ),
-  );
+  const base = queryOptions({
+    queryKey: ["admin-api", path] as const,
+    queryFn: whileSignedIn(({ signal }) => apiRequest<RunsList>(path, { signal })),
+  });
+  return queryOptions(polling(base, (data) => runsPollMs(data as RunsList | undefined)));
 }
 
 export function useRuns(repo: string, status: string) {
@@ -182,7 +178,7 @@ export function reportPhase(details: RunDetails | undefined): "final" | "failed"
 export function useRunReport(runId: string, details: RunDetails | undefined) {
   const phase = reportPhase(details);
   const path = `/runs/${encodeURIComponent(runId)}/report`;
-  return useQuery({
+  return useQuery<RunReport>({
     queryKey: ["admin-api", path, phase] as const,
     queryFn: whileSignedIn(({ signal }) => apiRequest<RunReport>(path, { signal })),
     enabled: phase !== null,
@@ -196,7 +192,7 @@ export function useRunReport(runId: string, details: RunDetails | undefined) {
 export function useRunActions(runId: string, details: RunDetails | undefined) {
   const ended = details ? !isActive(details.run.status) : null;
   const path = `/runs/${encodeURIComponent(runId)}/actions`;
-  return useQuery({
+  return useQuery<RunActions>({
     queryKey: ["admin-api", path, ended] as const,
     queryFn: whileSignedIn(({ signal }) => apiRequest<RunActions>(path, { signal })),
     enabled: ended !== null,

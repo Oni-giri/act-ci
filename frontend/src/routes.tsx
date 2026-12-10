@@ -11,14 +11,25 @@ import { Loading } from "./components/Loading";
 import { RouteError } from "./components/RouteError";
 import type { AppRouteHandle } from "./lib/prefetch";
 import { routeTree, type RouteId, type RouteSpec } from "./routePaths";
+import { runQuery, runsQuery } from "./lib/runs";
 
 type RouteParts = Omit<RouteObject, "id" | "path" | "index" | "children" | "caseSensitive">;
+
+const runsHandle = {
+  prefetch: ({ searchParams }) => [runsQuery(searchParams.get("repo")?.trim() ?? "", searchParams.get("status")?.trim() ?? "")],
+} satisfies AppRouteHandle;
+// Run details only, never its logs (they load for the steps the page opens).
+const runHandle = {
+  prefetch: ({ params }) => (params.runId ? [runQuery(params.runId)] : []),
+} satisfies AppRouteHandle;
 
 const parts: Record<RouteId, RouteParts> = {
   // The shell's own errors replace everything; a page's show in the shell (the "pages" layout).
   root: { Component: AppShell, ErrorBoundary: RouteError, HydrateFallback: Loading },
   pages: { Component: Outlet, ErrorBoundary: RouteError },
-  home: { lazy: () => import("./pages/Home"), handle: {} satisfies AppRouteHandle },
+  home: { lazy: () => import("./pages/runs/RunsPage"), handle: runsHandle },
+  runs: { lazy: () => import("./pages/runs/RunsPage"), handle: runsHandle },
+  run: { lazy: () => import("./pages/runs/RunPage"), handle: runHandle },
   "not-found": { lazy: () => import("./pages/NotFound") },
 };
 

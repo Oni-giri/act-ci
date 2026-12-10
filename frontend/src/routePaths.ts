@@ -26,7 +26,10 @@ export const routeTree = [
         // Every page sits in this layout, whose error page shows inside the shell (sidebar kept).
         id: "pages",
         children: [
+          // "/" is the Runs page, as on the server (ACT-47).
           { id: "home", index: true },
+          { id: "runs", path: "runs" },
+          { id: "run", path: "runs/:runId" },
           { id: "not-found", path: "*" },
         ],
       },

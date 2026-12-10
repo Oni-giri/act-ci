@@ -46,7 +46,8 @@ describe("pages and components (rule 6)", () => {
   });
 
   it("every page, and every page shown in a page's place, sets its title (rule 5)", () => {
-    const pages = sourceFiles("pages");
+    // Page modules (they export the route's Component); a page's own parts live beside them.
+    const pages = sourceFiles("pages").filter((f) => /^export function Component\b/m.test(readFileSync(f, "utf8")));
     expect(pages.length).toBeGreaterThan(0);
     const inPlace = ["RouteError.tsx", "BlockedPage.tsx"].map((name) => join(SRC, "components", name));
     for (const file of [...pages, ...inPlace]) expect(readFileSync(file, "utf8"), file).toMatch(/\busePageTitle\(/);
@@ -78,7 +79,7 @@ describe("pages and components (rule 6)", () => {
 describe("the build manifest's routes", () => {
   it("come from routePaths.ts, the same tree the router is built from", async () => {
     const { pagePaths } = await import("../scripts/buildinfo.mjs");
-    expect(pagePaths(routeTree)).toEqual(["/"]);
+    expect(pagePaths(routeTree)).toEqual(["/", "/runs", "/runs/:runId"]);
     expect(pagePaths(routes)).toEqual(pagePaths(routeTree));
     const ids = (list: readonly { id?: string; children?: readonly unknown[] }[]): string[] =>
       list.flatMap((r) => [r.id ?? "?", ...ids((r.children ?? []) as typeof list)]);

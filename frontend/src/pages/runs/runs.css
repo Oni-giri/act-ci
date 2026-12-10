@@ -1,0 +1,551 @@
+/* Runs and Run details (ACT-47). Bundled with the pages' chunk: the CSP allows no inline styles,
+   so what templates/runs.html, run_detail.html and base.html set inline lives here. */
+
+.act-grow {
+  flex: 1;
+}
+
+.act-runs-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.act-search-btn {
+  min-width: 240px;
+  justify-content: flex-start;
+  color: var(--ink-subtle);
+  font-weight: 400;
+}
+
+.act-search-btn .om-kbd {
+  margin-left: auto;
+}
+
+.act-drain-b {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.act-drain-p {
+  margin: 0;
+  color: var(--ink-2);
+  flex: 1;
+  min-width: 240px;
+}
+
+.act-runs-card {
+  overflow: hidden;
+}
+
+.act-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.act-filter-repo {
+  width: auto;
+  min-width: 180px;
+}
+
+.act-filter-status {
+  width: auto;
+  min-width: 150px;
+}
+
+.act-filter-sel {
+  padding: 5px 36px 5px 10px;
+  font-size: 13px;
+}
+
+.act-cond-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.act-reset {
+  margin-left: auto;
+}
+
+.act-table-scroll {
+  overflow-x: auto;
+}
+
+.act-runs-table .act-row-link {
+  cursor: pointer;
+}
+
+.act-dim {
+  opacity: 0.6;
+  transition: opacity 0.15s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .act-dim {
+    transition: none;
+  }
+}
+
+.act-run-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.act-run-id {
+  color: var(--ink-muted);
+  text-decoration: none;
+  font-size: 12.5px;
+}
+
+.act-run-id:hover {
+  text-decoration: underline;
+}
+
+.act-run-repo {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.act-mark-gap {
+  margin-left: 6px;
+}
+
+.act-wait {
+  font-size: 11.5px;
+  color: var(--ink-subtle);
+  margin-top: 2px;
+}
+
+.act-cell-mono {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.act-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.act-muted {
+  color: var(--ink-muted);
+}
+
+.act-subtle {
+  color: var(--ink-subtle);
+}
+
+.act-started {
+  font-size: 12.5px;
+  color: var(--ink-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.act-started-in {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.act-ratio-84 {
+  width: 84px;
+}
+
+.act-ratio-90 {
+  width: 90px;
+}
+
+.act-empty-wrap {
+  padding: 18px;
+}
+
+.act-runs-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-sunken);
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+/* ---- Dialogs ---- */
+
+.act-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.act-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.act-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.act-switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.act-modal-p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+
+@media (max-width: 860px) {
+  .act-search-btn {
+    display: none;
+  }
+}
+
+/* ---- Run details ---- */
+
+.act-run-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 22px;
+  align-items: start;
+}
+
+.act-run-main,
+.act-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.act-run-main {
+  gap: 22px;
+}
+
+.act-run-top {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.act-run-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.act-h1-ref {
+  font-weight: 400;
+  font-size: 16px;
+  color: var(--ink-muted);
+}
+
+.act-head-error {
+  flex-basis: 100%;
+}
+
+.act-run-marks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--ink-subtle);
+}
+
+.act-bar {
+  padding: 14px 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.act-bar-text {
+  flex: 1;
+  color: var(--ink-2);
+}
+
+.act-bar-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+}
+
+.act-note-card {
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.act-reruns {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.act-alert-ic {
+  flex: none;
+  margin-top: 1px;
+  color: var(--text-danger);
+}
+
+.act-alert-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.act-strong {
+  font-weight: 600;
+}
+
+.act-strong5 {
+  font-weight: 500;
+}
+
+.act-ink2 {
+  color: var(--ink-2);
+}
+
+.act-meta {
+  font-size: 12px;
+  color: var(--ink-subtle);
+}
+
+.act-push {
+  margin-left: auto;
+}
+
+.act-m0 {
+  margin: 0;
+}
+
+.act-right {
+  text-align: right;
+}
+
+.act-cell-sm {
+  font-size: 12px;
+}
+
+.act-hint-top {
+  margin: 8px 0 0;
+}
+
+.act-hint-bottom {
+  margin-bottom: 6px;
+}
+
+.act-col-12 {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.act-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.act-file {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.act-flush {
+  overflow: hidden;
+}
+
+.act-containers-note {
+  margin: 0;
+  padding: 10px 18px 14px;
+}
+
+.act-slot {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+/* Steps: a disclosure button per step (open steps load their logs). */
+
+.act-steps {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.act-step-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  color: var(--ink-2);
+  border-radius: var(--radius-sm);
+}
+
+.act-step-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.act-caret {
+  width: 0;
+  height: 0;
+  border-left: 5px solid var(--ink-subtle);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  flex: none;
+  transition: transform 0.12s;
+}
+
+.act-caret-open {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .act-caret {
+    transition: none;
+  }
+}
+
+.act-step-icon {
+  display: inline-flex;
+}
+
+.act-step-name {
+  font-weight: 500;
+  color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.act-step-dur {
+  margin-left: 0;
+  min-width: 4.5em;
+  text-align: right;
+}
+
+.act-step-body {
+  padding: 6px 0 8px 24px;
+}
+
+.act-details > .act-summary {
+  cursor: pointer;
+}
+
+/* Logs (base.html's .om-log-pre, which the app doesn't have). */
+
+.om-log-pre {
+  margin: 0;
+  padding: var(--space-3) var(--space-3\.5);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-2);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.act-log-loading {
+  color: var(--ink-subtle);
+}
+
+.act-log-long {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.act-log-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.act-log-bar .om-hint {
+  flex: 1;
+}
+
+.act-log-box {
+  max-height: 70vh;
+  height: 70vh;
+  overflow: auto;
+  white-space: pre;
+  word-break: normal;
+  line-height: 18px;
+  position: relative;
+  overscroll-behavior: contain;
+}
+
+.act-log-space {
+  position: relative;
+  min-width: max-content;
+}
+
+.act-log-rows {
+  will-change: transform;
+}
+
+.act-log-line {
+  height: 18px;
+  white-space: pre;
+}
+
+/* Properties: a column beside the page, under it on narrow screens. */
+
+.act-run-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  position: sticky;
+  top: 20px;
+}
+
+.act-rail-t {
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.act-stat-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (max-width: 1180px) {
+  .act-run-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .act-run-rail {
+    position: static;
+  }
+}
