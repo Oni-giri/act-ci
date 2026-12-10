@@ -167,3 +167,42 @@ describe("RouteError: after signing in again", () => {
     expect(view.querySelector("h1")?.textContent).toBe("The page");
   });
 });
+
+describe("RouteError: the tab title names what's shown (rule 5)", () => {
+  beforeEach(() => {
+    document.title = "Runs · Act-CI";
+  });
+  afterEach(() => resetAppBlock());
+
+  it("while reloading for a missing code file", async () => {
+    await render(<RouterProvider router={routerWithError(chunkError())} />);
+    expect(document.title).toBe("Loading… · Act-CI");
+  });
+
+  it("for an error, a login redirect, and a missing file it won't reload for", async () => {
+    await render(<RouterProvider router={routerWithError(new Error("boom"))} />);
+    expect(document.title).toBe("Something went wrong · Act-CI");
+    await act(async () => root!.unmount());
+    root = null;
+    document.title = "Runs · Act-CI";
+    await render(<RouterProvider router={routerWithError(new ApiError(0, "Sign in.", "login_redirect"))} />);
+    expect(document.title).toBe("Sign in again · Act-CI");
+    await act(async () => root!.unmount());
+    root = null;
+    window.sessionStorage.setItem(CHUNK_KEY, "build-a");
+    await render(<RouterProvider router={routerWithError(chunkError())} />);
+    expect(document.title).toBe("Something went wrong · Act-CI");
+  });
+
+  it("for the full-page messages: signed out, and access refused", async () => {
+    blockApp({ code: "login_required", message: "Admin login required" });
+    await render(
+      <QueryClientProvider client={createQueryClient()}>
+        <RouterProvider router={routerWithError(new ApiError(401, "Admin login required", "login_required"))} />
+      </QueryClientProvider>,
+    );
+    expect(document.title).toBe("Sign in again · Act-CI");
+    await act(async () => blockApp({ code: "access_refused", message: "Set a password first." }));
+    expect(document.title).toBe("Access refused · Act-CI");
+  });
+});

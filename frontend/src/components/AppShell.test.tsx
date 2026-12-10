@@ -416,9 +416,15 @@ describe("pages (rule 5)", () => {
 
   it("a page's error shows inside the shell, with the sidebar kept", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const { view } = await render("/broken");
+    const { view, router } = await render("/broken");
     expect(view.querySelector("main h1")?.textContent).toBe("Something went wrong");
     expect(sidebar(view)).not.toBeNull();
+    // The tab title follows, also when coming from another page.
+    expect(document.title).toBe("Something went wrong · Act-CI");
+    await act(async () => router.navigate("/one"));
+    expect(document.title).toBe("One · Act-CI");
+    await act(async () => router.navigate("/broken"));
+    expect(document.title).toBe("Something went wrong · Act-CI");
   });
 });
 

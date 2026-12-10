@@ -45,10 +45,11 @@ describe("pages and components (rule 6)", () => {
     }
   });
 
-  it("every page sets its title (rule 5)", () => {
+  it("every page, and every page shown in a page's place, sets its title (rule 5)", () => {
     const pages = sourceFiles("pages");
     expect(pages.length).toBeGreaterThan(0);
-    for (const file of pages) expect(readFileSync(file, "utf8"), file).toMatch(/\busePageTitle\(/);
+    const inPlace = ["RouteError.tsx", "BlockedPage.tsx"].map((name) => join(SRC, "components", name));
+    for (const file of [...pages, ...inPlace]) expect(readFileSync(file, "utf8"), file).toMatch(/\busePageTitle\(/);
   });
 
   it("no inline <style> or style attributes in markup (the CSP allows only bundled CSS)", () => {
