@@ -16,7 +16,7 @@ when a change needs it, and never one that injects `<style>` tags (the CSP forbi
 
 ```text
 index.html          the page, with the inline theme script (the only inline script allowed)
-vite.config.ts      build (base /ui-assets/app/, one first-load chunk) and dev-server proxy
+vite.config.ts      build (base /ui-assets/app/, first-load chunks) and dev-server proxy
 scripts/            postbuild.mjs (gzip copies, build manifest), check-size.mjs, tests
 src/main.tsx        router, QueryClient, LinkProvider; imports Omakase's CSS and app.css
 src/app.css         the shell's styles (sidebar, phone bar and menu, messages); no inline styles
@@ -173,7 +173,8 @@ fields that were changed, so a change made elsewhere meanwhile isn't undone.
 - `build-manifest.json`: the build ID, the theme script's SHA-256, the app's page URLs (from
   `src/routePaths.ts`, the tree the router is built from, so they can't drift: every route with a
   path, layouts included, as React Router matches them), the entry, the first-load and lazy chunks,
-  each page's chunks, and every file's size.
+  each page's chunks, what `index.html` preloads for each page (`preload`, `param_patterns`; see
+  "First load" below), and every file's size.
 
 The Docker image builds this in a Node stage and copies `dist/` to `src/act_ci/static/app/` before
 `pip install .`. From source, do the same by hand:
@@ -195,7 +196,8 @@ rm -rf ../src/act_ci/static/app && cp -r dist ../src/act_ci/static/app
   `routes`; parameter names may differ), or the build counts as damaged. Add a page to both.
 - `/ui-assets/app/assets/*` with `public, max-age=31536000, immutable`, the `.gz` copy when the
   browser accepts gzip (`Content-Encoding: gzip`, `Vary: Accept-Encoding`), and `404` for anything
-  else under `/ui-assets/app/`.
+  else under `/ui-assets/app/`. Hashed files are kept in memory once read (4 MiB at most, checked
+  against the file's stat on each request).
 - Without a build, page URLs return `503` ("isn't built"). A damaged build gets its own `503`
   ("files are damaged") and an error in the log at startup: the manifest's script hash must match
   `index.html`, `index.html` must load the manifest's entry, every file the manifest lists must
@@ -218,6 +220,37 @@ rm -rf ../src/act_ci/static/app && cp -r dist ../src/act_ci/static/app
 The theme script in `index.html` is a copy of the one in `templates/base.html` (the `om-theme`
 setting). Change both together. The CSP hash is computed from the built file, never by hand.
 
+## First load
+
+A first load with an empty cache must be no slower than the Jinja page it replaces (the plan's
+quality gate, measured with `scripts/ui_bench`). Nothing may wait for something it could have
+asked for earlier:
+
+- Each page in `src/routePaths.ts` names its module (`page`) and the `/admin/api` reads it makes
+  straight away (`data`); the root route's `data` are the shell's (`/session`, `/shell`). A `:name`
+  in a read is the route's parameter, preloaded only when the value matches `PARAM_PATTERNS`.
+  `src/firstLoad.test.ts` checks `data` against what each route's `handle.prefetch` really asks
+  for, so a change to a page's queries that forgets `data` fails there.
+- The build turns that into the manifest's `preload` map, and `spa.py` adds, at the end of
+  `<head>`: `modulepreload` and stylesheet links for the page's chunks, and
+  `<link rel="preload" as="fetch" crossorigin>` for its reads (the page's own only for an address
+  without a query string, whose reads depend on it). Hints only: no data goes into `index.html`.
+  The app's `fetch` reuses them because it asks for the same URL with the same mode and
+  credentials. An unused preload is a console warning (and fails the browser tests), so list only
+  reads the page always makes.
+- Reads that depend on the data come from a server-side provider
+  (`app.state.spa.add_preload_provider(route, provider)`). Run details has one
+  (`admin_api.run_page_preloads`): for a run that has ended, its report, its actions and its open
+  steps' logs, built the same way as `lib/runs.ts` (`openSteps`, `fetchLogs`). Change both
+  together; `tests/test_run_page_preloads.py` and the browser test
+  `test_first_loads_use_every_preload_and_read_each_thing_once` check they agree.
+- `main.tsx` doesn't render until the page's code and data, the session and the sidebar are in
+  (`lib/boot.ts`), or 300 ms have passed, so the page appears whole in one render. A route's
+  `handle.firstLoad` adds what the page asks for once its data is in (Run details: report, actions,
+  logs).
+- `index.html` preloads Omakase's two latin fonts, which every page uses, so the first layout
+  doesn't wait for them.
+
 ## Size limits
 
 From the plan's quality gates, checked by `npm run size` in CI:
@@ -233,10 +266,10 @@ From the plan's quality gates, checked by `npm run size` in CI:
   CSS, 50 KB gzipped at most. A chunk shared by two pages counts for both.
 - Each lazily loaded chunk on its own: 50 KB gzipped at most.
 
-Everything but the page modules goes in one entry chunk (React, React Router, TanStack Query, the
-shell and the components pages share): on a first load each extra file waits for one of the
-browser's six connections, which measured slower than what a separate `vendor` chunk saved after
-upgrades (ACT-51). Don't raise a limit without asking.
+The first load's code is three chunks of similar size: `react` (React and React DOM), `libs` (React
+Router, TanStack Query and any other library) and the entry (the shell and what pages share). The
+browser compiles each on its own thread as it arrives, which measured faster than one big chunk or a
+separate small vendor chunk (ACT-51). Don't raise a limit without asking.
 
 ## Dev server
 

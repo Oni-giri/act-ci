@@ -32,7 +32,7 @@ const toBackend: ProxyOptions = {
   },
 };
 
-// Page modules (src/pages/), each loaded on demand. Everything else is in the entry chunk.
+// Page modules (src/pages/), each loaded on demand. Everything else loads first.
 const PAGES = /[\\/]src[\\/]pages[\\/]/;
 const REACT = /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/;
 
@@ -52,11 +52,11 @@ export default defineConfig(({ command }) => ({
     rolldownOptions: {
       output: {
         codeSplitting: {
-          // One chunk for the first load: the libraries, the shell and the parts pages share (ACT-51).
-          // Every extra file on a first load waits its turn on the browser's six connections and
-          // costs the server a request, and measured, that was slower than the separate vendor
-          // chunk's caching across upgrades was worth. A page then needs its own chunk and the
-          // chunks its family shares (src/pages/runs, repos), with their CSS.
+          // The first load's code in three chunks of similar size (ACT-51): React; the other
+          // libraries; the app's shell and the parts pages share. The browser compiles each on its
+          // own thread while they download, so three parse in about a third of the time of one,
+          // while a file per library would make more requests than the browser sends at once.
+          // Each page module (src/pages/) gets its own chunk, plus the chunk its family shares.
           groups: [
             { name: "react", test: REACT, priority: 3 },
             { name: "libs", test: /[\\/]node_modules[\\/]/, priority: 2 },
