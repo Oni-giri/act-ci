@@ -45,6 +45,19 @@ describe("pages and components (rule 6)", () => {
     }
   });
 
+  it("every page sets its title (rule 5)", () => {
+    const pages = sourceFiles("pages");
+    expect(pages.length).toBeGreaterThan(0);
+    for (const file of pages) expect(readFileSync(file, "utf8"), file).toMatch(/\busePageTitle\(/);
+  });
+
+  it("no inline <style> or style attributes in markup (the CSP allows only bundled CSS)", () => {
+    for (const file of [...sourceFiles("pages"), ...sourceFiles("components"), ...sourceFiles("lib")]) {
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/<style[\s>]|dangerouslySetInnerHTML/);
+    }
+    expect(readFileSync(join(SRC, "..", "index.html"), "utf8")).not.toMatch(/<style[\s>]|\sstyle=/);
+  });
+
   it("never import page modules statically", () => {
     for (const file of sourceFiles(".").filter((f) => !f.includes("/pages/"))) {
       expect(readFileSync(file, "utf8"), file).not.toMatch(/^import[^;]*from\s+["']\.{1,2}\/(?:\.\.\/)*pages\//m);

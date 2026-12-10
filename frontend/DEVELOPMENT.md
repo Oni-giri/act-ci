@@ -18,12 +18,14 @@ when a change needs it, and never one that injects `<style>` tags (the CSP forbi
 index.html          the page, with the inline theme script (the only inline script allowed)
 vite.config.ts      build (base /ui-assets/app/, vendor chunk) and dev-server proxy
 scripts/            postbuild.mjs (gzip copies, build manifest), check-size.mjs, tests
-src/main.tsx        router, QueryClient, LinkProvider
+src/main.tsx        router, QueryClient, LinkProvider; imports Omakase's CSS and app.css
+src/app.css         the shell's styles (sidebar, phone bar and menu, messages); no inline styles
 src/routePaths.ts   the route tree as plain data (ids, paths, nesting), with no imports
 src/routes.tsx      builds the router from it: each route's component or lazy page module
 src/pages/          one module per page, exporting `Component`
-src/components/     app parts (layout, error and loading states)
-src/lib/            API client, data hooks, links, prefetch, build ID
+src/components/     app parts: the shell (AppShell, Sidebar, MobileNav, SearchPalette, Toaster),
+                    error pages (RouteError, PageError, BlockedPage) and loading placeholders
+src/lib/            API client, data hooks, links, prefetch, build ID, nav, theme, toasts
 src/api/            openapi.json and types.ts, generated from the server (don't edit)
 ```
 
@@ -35,8 +37,38 @@ Rules the unit tests enforce (`src/structure.test.ts`):
   (its path) and in `routes.tsx` (its module); the type check requires both.
 - Pages and components get data through hooks in `lib/data.ts`, never `fetch` or `lib/api.ts`
   directly, and never use `dangerouslySetInnerHTML`.
-- Links use `<AppLink href>`. `main.tsx` provides React Router's `Link` through `LinkProvider`;
-  links to URLs the app doesn't own become normal links, so the server page loads.
+- Links use `<AppLink href>`. `main.tsx` provides React Router's `Link` through `LinkProvider`
+  (which also feeds Omakase's `NavItem`, `Breadcrumb` and `StatusTabs`); links to URLs the app
+  doesn't own become normal links, so the server page loads.
+- Every page sets its title with `usePageTitle` (rule 5).
+
+## The shell
+
+`components/AppShell.tsx` is the layout around every page. Everything in it comes from
+`lib/nav.ts` (`NAV`), in the same order as `templates/base.html`:
+
+- **Sidebar** (`Sidebar.tsx`): Runs, Needs you (a red count only for unresolved failures),
+  Repositories, Impact, the repos (their runs), then API tokens, GitHub, Activity log (a red count
+  of blocked requests) and Backup; the theme (Light, Dark, Auto) and Sign out (only when password
+  login is on: a real form POST to `/logout` with the CSRF token). Counts come from
+  `/admin/api/shell`, every 30 s and after every action (`queryClient.ts`). Pages not yet in the
+  app are plain links to the server's pages; when a page moves, add it to `routePaths.ts` and the
+  same links go through the router, with code and data preloaded on hover and focus.
+- **Phone** (under 860 px, `MobileNav.tsx`): a bottom bar with Runs, Needs you, Repos, Search and
+  Menu. Menu opens the whole sidebar as a sheet, so nothing is cut off at 390 px.
+- **Theme** (`lib/theme.ts`): `om-theme` in localStorage, `data-theme` on `<html>`, set before the
+  first paint by `index.html`'s script; other tabs follow.
+- **Search** (`SearchPalette.tsx`, Omakase's `CommandPalette`): `/` (not while typing or in a
+  dialog) and Cmd/Ctrl+K open it, Esc closes, Enter goes. Pages, repos and themes.
+- **Messages** (`lib/toasts.ts`): `toast.success(text)`, `toast.error(text)`, or
+  `toast.pending(text)` then `.success(...)`/`.error(...)` on what it returns; an optional
+  `action` (`{ label, href }` or `{ label, onClick }`). Text only. Errors stay until dismissed.
+- **Errors and loading**: a page's error shows inside the shell (the `pages` layout route);
+  `PageError` (with Try again) and `RefreshNote` for a page's own data; `PageLoading` for content
+  still loading (render the page's `<h1>` first); a thin bar while a navigation takes over 150 ms.
+- **Focus** (rule 5): on a page change, focus moves to the page's `<h1>` (or `<main>` until it
+  appears), never on background refreshes or a change of filters. A "Skip to content" link
+  comes first.
 
 ## Commands
 
@@ -162,10 +194,11 @@ setting). Change both together. The CSP hash is computed from the built file, ne
 
 From the plan's quality gates, checked by `npm run size` in CI:
 
-- First load (the entry, its static imports, their CSS, and the server's `omakase.css` that
-  `index.html` links): 150 KB gzipped at most. The plan's gate counts only JavaScript; counting
-  CSS too is stricter. `omakase.css` is measured from `src/act_ci/static` at gzip level 9, though
-  `/ui-assets` sends it uncompressed today; the check prints both sizes.
+- First load (the entry, its static imports and their CSS, Omakase's included): 150 KB gzipped
+  at most. The plan's gate counts only JavaScript; counting CSS too is stricter. `main.tsx`
+  bundles `omakase.css` (and its fonts) from `src/act_ci/static/omakase`, so it's hashed, gzipped
+  and cached for a year like the app's own files. A stylesheet `index.html` linked from the
+  server would be measured too. The browser tests also measure what a first visit downloads.
 - Each page, on top of the first load: its own chunk, everything it imports statically and their
   CSS, 50 KB gzipped at most. A chunk shared by two pages counts for both.
 - Each lazily loaded chunk on its own: 50 KB gzipped at most.
@@ -225,8 +258,12 @@ routes; the app shows them as "not found") and checks: no console errors, nothin
 CSP, the theme set before the body exists, a lazy page loaded on hover and click without a full
 reload, Back and refresh, and cache and gzip headers on hashed files.
 
-Until ACT-42 lands, `omakase.css` still `@import`s Google Fonts, which the CSP blocks; the smoke
-test ignores that one violation (`KNOWN_UNTIL_ACT_42`).
+The shell tests (`test_shell.py`) check the sidebar, themes (no flash, across tabs), search,
+the phone bar and menu at 390 px (nothing cut off, no sideways scroll), focus and titles on
+navigation, Sign out with password login, the first load's size, and run axe-core (the exact
+version in `package.json`, read from `frontend/node_modules`, so run `npm ci` first) on each
+screen: no serious or critical violations, light and dark. Set `ACT_CI_SCREENSHOTS_DIR` to save
+screenshots of each screen.
 
 ## CI
 
