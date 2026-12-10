@@ -349,10 +349,19 @@ export function formatWait(seconds: number): string {
 export function formatBytes(n: number): string {
   let size = n;
   for (const unit of ["B", "KB", "MB", "GB"]) {
-    if (size < 1024 || unit === "GB") return unit === "B" ? `${size.toFixed(0)} B` : `${size.toFixed(1)} ${unit}`;
+    if (size < 1024 || unit === "GB") return unit === "B" ? `${fixed(size, 0)} B` : `${fixed(size, 1)} ${unit}`;
     size /= 1024;
   }
-  return `${size.toFixed(1)} GB`;
+  return `${fixed(size, 1)} GB`;
+}
+
+/** Like Python's f"{value:.{digits}f}": an exact half rounds to even (3.25 -> "3.2"). */
+function fixed(value: number, digits: number): string {
+  const scale = 10 ** digits;
+  const scaled = value * scale;
+  const floor = Math.floor(scaled);
+  if (scaled - floor === 0.5) return ((floor % 2 === 0 ? floor : floor + 1) / scale).toFixed(digits);
+  return value.toFixed(digits);
 }
 
 /** "$12.34". */
