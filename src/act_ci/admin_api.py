@@ -38,6 +38,7 @@ from typing import (
     get_type_hints,
     is_typeddict,
 )
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -727,6 +728,45 @@ def _parse_steps(raw: str) -> list[live_logs.StepRequest]:
         seen.add((job_id, step_id))
         wanted.append(live_logs.StepRequest(job_id, step_id, cursor))
     return wanted
+
+
+def run_page_preloads(request: Request, params: abc.Mapping[str, str]) -> list[str]:
+    """What Run details asks for as soon as it opens, beyond the run's details (which the build's
+    preload map already lists): its report, its actions, and the logs of the steps open by
+    default (spa.SpaServer.add_preload_provider, ACT-51).
+
+    Only for a run that has ended: then its steps, their status and the report's phase no longer
+    change, so the URLs are exactly the ones the app is about to ask for
+    (frontend/src/lib/runs.ts loadRunPage, openSteps and fetchLogs). An active run gets none.
+    """
+    run_id = params.get("runId", "")
+    db = request.app.state.service.db
+    row = db.get_run(run_id)
+    if row is None or row["status"] in live_logs.ACTIVE_RUN_STATUSES:
+        return []
+    jobs: dict[str, list[dict[str, Any]]] = {}
+    for step in db.list_run_step_meta(run_id):
+        jobs.setdefault(step["job_id"], []).append(step)
+    # openSteps: failed, running and each job's last step start open; the first request asks
+    # for up to MAX_LOG_STEPS_PER_REQUEST of them, in the page's order, with no cursor.
+    shown = [
+        {"job_id": step["job_id"], "step_id": step["step_id"], "cursor": None}
+        for steps in jobs.values()
+        for i, step in enumerate(steps)
+        if step["status"] in ("failed", "running") or i == len(steps) - 1
+    ][: live_logs.MAX_LOG_STEPS_PER_REQUEST]
+    base = f"/runs/{_uri_component(run_id)}"
+    out = [f"{base}/report", f"{base}/actions"]
+    if shown:
+        # JSON.stringify's output, then encodeURIComponent: the same bytes as the app's URL.
+        steps = json.dumps(shown, separators=(",", ":"), ensure_ascii=False)
+        out.append(f"{base}/logs?steps={_uri_component(steps)}")
+    return out
+
+
+def _uri_component(value: str) -> str:
+    """JavaScript's encodeURIComponent."""
+    return quote(value, safe=spa.URI_COMPONENT_SAFE)
 
 
 @admin_api_router.get("/runs/{run_id}/logs", response_model=AdminStepLogs)

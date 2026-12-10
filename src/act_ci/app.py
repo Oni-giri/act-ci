@@ -248,6 +248,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mcp_router)
     # Before ui_router, whose /ui-assets route would otherwise serve the app's files.
     install_spa(app)
+    # Run details: its report, actions and open steps' logs load with the page (ACT-51).
+    app.state.spa.add_preload_provider("/runs/:runId", admin_api.run_page_preloads)
     app.include_router(ui_router)
     app.include_router(github_admin_router)
     app.include_router(backup_router)

@@ -235,7 +235,9 @@ export function preloadMap(routes, pageFiles, paramPatterns) {
  * @param {Readonly<Record<string, string>>} paramPatterns
  */
 function checkDataPath(item, path, paramPatterns) {
-  if (!DATA_PATH.test(item)) throw new Error(`Bad /admin/api read ${JSON.stringify(item)} for ${path}`);
+  if (!DATA_PATH.test(item) || item.split("?")[0].split("/").some((p) => p === "." || p === "..")) {
+    throw new Error(`Bad /admin/api read ${JSON.stringify(item)} for ${path}`);
+  }
   const routeParams = new Set(path.split("/").filter((p) => p.startsWith(":")).map((p) => p.slice(1)));
   for (const name of (item.split("?")[0] ?? "").split("/").filter((p) => p.startsWith(":")).map((p) => p.slice(1))) {
     if (!routeParams.has(name)) throw new Error(`${JSON.stringify(item)} uses :${name}, which ${path} doesn't have`);

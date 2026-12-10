@@ -34,7 +34,7 @@ import stat
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Mapping, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import quote
 
 from fastapi import FastAPI
@@ -95,6 +95,8 @@ BUILD_META = re.compile(r'<meta\s+name="act-ci-build"\s+content="([^"]*)"\s*/?>'
 _DATA_PART = r"(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)"
 PRELOAD_DATA = re.compile(rf"/{_DATA_PART}(?:/{_DATA_PART})*(?:\?[A-Za-z0-9._~=&-]+)?")
 PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# A read a preload provider adds: an encoded path after /admin/api, with an optional query string.
+PRELOAD_URL = re.compile(r"/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*(?:\?[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*)?")
 ADMIN_API = "/admin/api"
 APP_URL = "/ui-assets/app/"
 # encodeURIComponent's unescaped characters, so a filled-in URL is the one the app asks for.
@@ -200,6 +202,9 @@ class BuildError(Exception):
     """The build is there but incomplete or damaged."""
 
 
+PreloadProvider = Callable[[Request, Mapping[str, str]], Iterable[str]]
+
+
 @dataclass(frozen=True)
 class PagePreload:
     """What index.html preloads for one of the app's pages."""
@@ -227,32 +232,40 @@ class SpaBuild:
     def etag(self) -> str:
         return f'"{self.build_id}"'
 
-    def index_for(self, path: str, query: bool) -> bytes:
+    def match_page(self, path: str) -> tuple[PagePreload, dict[str, str]] | None:
+        """The app page at this URL (decoded path) and its parameters, or None."""
+        for page in self.preloads:
+            match = page.regex.fullmatch(path)
+            if match is not None:
+                return page, match.groupdict()
+        return None
+
+    def index_for(self, path: str, query: bool, extra: Sequence[str] = ()) -> bytes:
         """index.html for this page URL (decoded path), with its preload hints.
 
         ``query``: the address has a query string, so the page's own reads depend on it and
-        aren't preloaded. The body depends only on the build, the path and ``query``, so the
-        build's ETag still holds for each URL.
+        aren't preloaded. ``extra``: more /admin/api reads (paths after /admin/api) from the
+        page's preload provider (SpaServer.add_preload_provider). Without ``extra`` the body
+        depends only on the build, the path and ``query``, so the build's ETag holds for each URL.
         """
-        hints = self.preload_hints(path, query)
+        hints = self.preload_hints(path, query, extra)
         if not hints:
             return self.index_html
         return self.index_html[: self.hints_at] + hints.encode("utf-8") + self.index_html[self.hints_at :]
 
-    def preload_hints(self, path: str, query: bool) -> str:
-        for page in self.preloads:
-            match = page.regex.fullmatch(path)
-            if match is None:
-                continue
-            params = match.groupdict()
-            links = [f'<link rel="modulepreload" crossorigin href="{_attr(APP_URL + f)}">' for f in page.js]
-            links.extend(f'<link rel="stylesheet" crossorigin href="{_attr(APP_URL + f)}">' for f in page.css)
-            for item in (*page.layout_data, *(() if query else page.data)):
-                url = self._fill(item, params)
-                if url is not None:
-                    links.append(f'<link rel="preload" as="fetch" crossorigin href="{_attr(ADMIN_API + url)}">')
-            return "".join(links)
-        return ""
+    def preload_hints(self, path: str, query: bool, extra: Sequence[str] = ()) -> str:
+        found = self.match_page(path)
+        if found is None:
+            return ""
+        page, params = found
+        links = [f'<link rel="modulepreload" crossorigin href="{_attr(APP_URL + f)}">' for f in page.js]
+        links.extend(f'<link rel="stylesheet" crossorigin href="{_attr(APP_URL + f)}">' for f in page.css)
+        urls = [self._fill(item, params) for item in (*page.layout_data, *(() if query else page.data))]
+        urls.extend(extra)
+        for url in urls:
+            if url is not None:
+                links.append(f'<link rel="preload" as="fetch" crossorigin href="{_attr(ADMIN_API + url)}">')
+        return "".join(links)
 
     def _fill(self, item: str, params: Mapping[str, str]) -> str | None:
         """The read's URL with the route's parameters, or None when one isn't a value the app
@@ -268,6 +281,18 @@ class SpaBuild:
                 part = quote(value, safe=URI_COMPONENT_SAFE)
             parts.append(part)
         return "/" + "/".join(parts) + sep + query
+
+
+def _has_dot_segment(url: str) -> bool:
+    """An empty, "." or ".." part (also percent-encoded): a browser would resolve the last two
+    out of /admin/api, and no read has the first."""
+    parts = url.partition("?")[0].split("/")[1:]
+    return any(part.lower().replace("%2e", ".") in ("", ".", "..") for part in parts)
+
+
+def _extra_etag(build_id: str, extra: Sequence[str]) -> str:
+    digest = hashlib.sha256("\n".join(extra).encode("utf-8")).hexdigest()[:16]
+    return f'"{build_id}-{digest}"'
 
 
 def _attr(value: str) -> str:
@@ -383,7 +408,7 @@ def _read_preloads(
                 raise BuildError(f"the build manifest preloads {name!r}, which isn't one of its files")
         route_params = {part[1:] for part in route.split("/") if part.startswith(":")}
         for item in (*lists["data"], *lists["layout_data"]):
-            if not PRELOAD_DATA.fullmatch(item):
+            if not PRELOAD_DATA.fullmatch(item) or _has_dot_segment(item):
                 raise BuildError(f"the build manifest preloads a bad /admin/api read: {item!r}")
             for part in item.partition("?")[0].split("/"):
                 if part.startswith(":") and (part[1:] not in route_params or part[1:] not in param_patterns):
@@ -648,6 +673,7 @@ class SpaServer:
         # Hashed built files read so far, by path: (stat key, bytes). See _file_response.
         self._assets: dict[Path, tuple[tuple[int, int, int], bytes]] = {}
         self._asset_total = 0
+        self._preload_providers: dict[str, PreloadProvider] = {}
         self.page_patterns: list[str] = []
 
     # ---- Routes ----
@@ -669,6 +695,17 @@ class SpaServer:
             routes.insert(routes.index(self._last_route) + 1, route)
             self._last_route = route
             self.page_patterns.append(pattern)
+
+    def add_preload_provider(self, route: str, provider: PreloadProvider) -> None:
+        """More /admin/api reads to preload for one of the app's pages (``route`` as in the build
+        manifest, "/runs/:runId"), only for its address without a query string.
+
+        ``provider(request, params)`` returns paths after /admin/api, already URL-encoded
+        exactly as the app asks for them. Return only reads the app is sure to make as soon as
+        the page opens (an unused preload is a console warning and wasted server work). It runs
+        on the event loop for every index.html of that page: keep it to a quick database read.
+        """
+        self._preload_providers[route] = provider
 
     def check_pages(self) -> None:
         """Refuse page patterns that would shadow another route. ``create_app`` calls it last."""
@@ -738,17 +775,40 @@ class SpaServer:
                 media_type="text/html",
                 headers=MISSING_BUILD_HEADERS,
             )
+        path = request.scope["path"]
+        query = bool(request.scope.get("query_string"))
+        extra = () if query else self._extra_preloads(request, build, path)
+        # Hints from the provider depend on the data, not only on the build.
+        etag = build.etag if not extra else _extra_etag(build.build_id, extra)
         headers = {
             "Cache-Control": INDEX_CACHE_CONTROL,
-            "ETag": build.etag,
+            "ETag": etag,
             "Content-Security-Policy": build.csp,
             BUILD_HEADER: build.build_id,
             **SECURITY_HEADERS,
         }
-        if _etag_matches(request.headers.get("if-none-match"), build.etag):
+        if _etag_matches(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers=headers)
-        body = build.index_for(request.scope["path"], bool(request.scope.get("query_string")))
+        body = build.index_for(path, query, extra)
         return Response(body, media_type="text/html", headers=headers)
+
+    def _extra_preloads(self, request: Request, build: SpaBuild, path: str) -> tuple[str, ...]:
+        if not self._preload_providers:
+            return ()
+        found = build.match_page(path)
+        provider = self._preload_providers.get(found[0].route) if found else None
+        if found is None or provider is None:
+            return ()
+        try:
+            extra = tuple(provider(request, found[1]))
+        except Exception:  # noqa: BLE001 - hints are optional: the page still works without
+            logger.exception("Preload hints for %s failed", found[0].route)
+            return ()
+        bad = [item for item in extra if not PRELOAD_URL.fullmatch(item) or _has_dot_segment(item)]
+        if bad:
+            logger.error("Preload hints for %s aren't /admin/api paths: %r", found[0].route, bad)
+            return ()
+        return extra
 
     async def asset(self, request: Request) -> Response:
         # Assets need no login, like the rest of /ui-assets, but bearer tokens are still refused.
