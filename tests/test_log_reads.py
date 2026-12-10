@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import sys
 import threading
 from typing import Any
@@ -14,9 +13,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from markupsafe import escape
 
-from act_ci import cli, log_reads, ui_routes
+from act_ci import cli, log_reads
 from act_ci.log_reads import MAX_CONCURRENT_LOG_READS, encode_json, iter_json
 from act_ci.ui_routes import ADMIN_PRINCIPAL
 
@@ -25,7 +23,10 @@ TRICKY_LOG = (
 )
 
 
-def _add_run(app: FastAPI, *, log: str, private: bool = False, **repo: Any) -> str:
+def _add_run(
+    app: FastAPI, *, log: str, private: bool = False, step_status: str = "passed", **repo: Any
+) -> str:
+    """A run with one step ``build``/``s1``. A failed step makes its report read the logs."""
     svc = app.state.service
     if svc.db.get_repo_by_name("app") is None:
         svc.create_repo_admin(name="app", git_url="https://github.com/example/app.git", **repo)
@@ -37,7 +38,7 @@ def _add_run(app: FastAPI, *, log: str, private: bool = False, **repo: Any) -> s
     )["id"]
     svc.db.upsert_step_log(
         run_id, job_id="build", job_name="Build", step_id="s1", step_name="Test",
-        status="passed", append_text=log,
+        status=step_status, append_text=log,
     )
     return run_id
 
@@ -54,12 +55,20 @@ def _tool_call(name: str, req_id: int = 1, **arguments: Any) -> dict[str, Any]:
     }
 
 
+STEPS_S1 = json.dumps([{"job_id": "build", "step_id": "s1", "cursor": None}])
+
+
 def _log_requests(run_id: str, bearer: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """Every way to read a run's logs, as arguments for a client's ``request()``."""
+    """Every way to read a run's logs, as arguments for a client's ``request()``. The run
+    page's ``logs`` and ``report`` are the admin's (signed in through the test client); the
+    report reads logs only when a step failed."""
     call = _tool_call("get_run_log", run_id=run_id)
     return {
-        "page": {"method": "GET", "url": f"/runs/{run_id}"},
-        "live": {"method": "GET", "url": f"/runs/{run_id}/live"},
+        "logs": {
+            "method": "GET", "url": f"/admin/api/runs/{run_id}/logs",
+            "params": {"steps": STEPS_S1},
+        },
+        "report": {"method": "GET", "url": f"/admin/api/runs/{run_id}/report"},
         "api": {"method": "GET", "url": f"/api/v1/runs/{run_id}/logs", "headers": bearer},
         "mcp": {"method": "POST", "url": "/mcp", "headers": bearer, "json": call},
         "mcp batch": {"method": "POST", "url": "/mcp", "headers": bearer, "json": [call]},
@@ -109,11 +118,13 @@ def test_log_responses_keep_their_exact_format(
     assert api.headers["content-type"] == "application/json"
     assert api.content == logs.model_dump_json().encode()
 
-    live = client.request(**requests["live"])
-    run = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
-    live_data = {"run": run.model_dump(), "jobs": [j.model_dump() for j in logs.jobs]}
-    assert live.headers["content-type"] == "application/json"
-    assert live.content == JSONResponse(live_data).body
+    # The run page's logs: the masked text, encoded exactly like JSONResponse.
+    page_logs = client.request(**requests["logs"])
+    assert page_logs.headers["content-type"] == "application/json"
+    assert page_logs.headers["cache-control"] == "no-store"
+    assert page_logs.content == JSONResponse(page_logs.json()).body
+    step = page_logs.json()["steps"][0]
+    assert (step["text"], step["complete"]) == (logs.jobs[0].steps[0].log, True)
 
     payload = logs.model_dump()
     reply = {
@@ -130,31 +141,33 @@ def test_log_responses_keep_their_exact_format(
     assert mcp.content == JSONResponse(reply).body
     assert client.request(**requests["mcp batch"]).content == JSONResponse([reply]).body
 
-    page = client.request(**requests["page"])
-    assert page.headers["content-type"] == "text/html; charset=utf-8"
-    # Not resp.text or splitlines(): the log contains characters they could treat as newlines.
-    html = page.content.decode("utf-8")
-    shown = re.findall(r'<pre[^>]*class="om-log-pre">(.*?)</pre>', html, re.DOTALL)
-    # The page's script also contains a matching <pre>, after these two. A step's <pre> starts
-    # with a newline the HTML parser drops, and has CR as "&#13;", which the parser keeps (a
-    # literal CR becomes LF), so the browser gets exactly the log (ACT-43).
-    assert shown[:2] == [
-        "\n" + str(escape(logs.jobs[0].steps[0].log)).replace("\r", "&#13;"),
-        str(escape(logs.raw_log)),
-    ]
+    report = client.request(**requests["report"])
+    assert report.headers["content-type"] == "application/json"
+    assert report.content == JSONResponse(report.json()).body
 
 
 def test_missing_and_empty_logs(client: TestClient) -> None:
     bearer = _bearer(client.app)
     run_id = _add_run(client.app, log="")
-    page = client.get(f"/runs/{run_id}").text
-    assert page.count("(no output)</pre>") == 2
+    empty = client.request(**_log_requests(run_id, bearer)["logs"]).json()["steps"][0]
+    assert (empty["found"], empty["text"], empty["complete"], empty["log_chars"]) == (
+        True, "", True, 0,
+    )
+    gone = client.get(
+        f"/admin/api/runs/{run_id}/logs",
+        params={"steps": json.dumps([{"job_id": "build", "step_id": "nope", "cursor": None}])},
+    ).json()["steps"][0]
+    assert (gone["found"], gone["text"]) == (False, "")
 
     missing = _log_requests("run_missing", bearer)
-    for name in ("page", "live", "api"):
+    resp = client.request(**missing["api"])
+    assert resp.status_code == 404
+    assert resp.json() == {"detail": "Run 'run_missing' not found"}
+    for name in ("logs", "report"):
         resp = client.request(**missing[name])
-        assert resp.status_code == 404
-        assert resp.json() == {"detail": "Run 'run_missing' not found"}
+        assert resp.status_code == 404, name
+        assert resp.json() == {"detail": "Run 'run_missing' not found", "code": "not_found"}
+    assert client.get("/admin/api/runs/run_missing").status_code == 404
     assert client.request(**missing["mcp"]).json()["error"]["code"] == -32004
 
 
@@ -166,7 +179,10 @@ def test_secrets_stay_masked_wherever_the_text_is_split(
     multi = "first-secret-line\nsecond-secret-line"
     # Stored unmasked, so only masking on read can hide these.
     log = f"a={single} b={later}\n{multi}\nend\n"
-    run_id = _add_run(app, log=log, secrets_dict={"ONE": single, "MANY": multi})
+    # Failed, so the report's summary holds the step's output too.
+    run_id = _add_run(
+        app, log=log, step_status="failed", secrets_dict={"ONE": single, "MANY": multi}
+    )
     repo = app.state.service.db.get_repo_by_name("app")
     app.state.service.update_repo_admin(
         repo["id"], name="app", git_url=repo["git_url"], credential_type="none",
@@ -185,7 +201,7 @@ def test_secrets_stay_masked_wherever_the_text_is_split(
 def test_log_reads_and_their_responses_stay_off_the_event_loop(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_id = _add_run(client.app, log="output\n")
+    run_id = _add_run(client.app, log="output\n", step_status="failed")
     requests = _log_requests(run_id, _bearer(client.app))
     db = client.app.state.service.db
     calls: list[tuple[str, bool]] = []
@@ -200,12 +216,13 @@ def test_log_reads_and_their_responses_stay_off_the_event_loop(
         monkeypatch.setattr(target, name, wrapper)
 
     record(db, "list_run_steps")
+    record(db, "get_step_log")  # the run page's logs
     record(log_reads, "encode_pieces")  # JSON
-    record(ui_routes, "encode_pieces")  # HTML
     for name, request in requests.items():
         calls.clear()
         assert client.request(**request).status_code == 200
-        assert calls == [("list_run_steps", False), ("encode_pieces", False)], name
+        read = "get_step_log" if name == "logs" else "list_run_steps"
+        assert calls == [(read, False), ("encode_pieces", False)], name
 
 
 def test_mcp_batch_keeps_its_order_and_scheduler_calls_on_the_event_loop(
@@ -268,16 +285,20 @@ class _SlowReads:
         self.started = 0
         self.timed_out = False
         self._lock = threading.Lock()
-        real = app.state.service.db.list_run_steps
+        db = app.state.service.db
+        # list_run_steps: API, MCP and the report; get_step_log: the run page's logs.
+        for name in ("list_run_steps", "get_step_log"):
+            monkeypatch.setattr(db, name, self._slow(getattr(db, name)))
 
-        def slow(run_id: str) -> Any:
+    def _slow(self, real: Any) -> Any:
+        def slow(*args: Any) -> Any:
             with self._lock:
                 self.started += 1
             if not self.release.wait(timeout=5):
                 self.timed_out = True
-            return real(run_id)
+            return real(*args)
 
-        monkeypatch.setattr(app.state.service.db, "list_run_steps", slow)
+        return slow
 
     async def wait_for(self, count: int) -> None:
         async with asyncio.timeout(4):
@@ -285,11 +306,11 @@ class _SlowReads:
                 await asyncio.sleep(0.005)
 
 
-@pytest.mark.parametrize("name", ["page", "live", "api", "mcp", "mcp batch"])
+@pytest.mark.parametrize("name", ["logs", "report", "api", "mcp", "mcp batch"])
 async def test_server_answers_other_requests_during_a_slow_log_read(
     app_instance: FastAPI, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    run_id = _add_run(app_instance, log="output\n")
+    run_id = _add_run(app_instance, log="output\n", step_status="failed")
     request = _log_requests(run_id, _bearer(app_instance))[name]
     reads = _SlowReads(app_instance, monkeypatch)
     transport = httpx.ASGITransport(app=app_instance)
@@ -308,7 +329,7 @@ async def test_server_answers_other_requests_during_a_slow_log_read(
 async def test_only_a_few_log_reads_run_at_once_and_failed_logins_never_wait(
     app_instance: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_id = _add_run(app_instance, log="output\n")
+    run_id = _add_run(app_instance, log="output\n", step_status="failed")
     bearer = _bearer(app_instance)
     reads = _SlowReads(app_instance, monkeypatch)
     requests = _log_requests(run_id, bearer)
@@ -323,7 +344,9 @@ async def test_only_a_few_log_reads_run_at_once_and_failed_logins_never_wait(
             bad = {"Authorization": "Bearer wrong"}
             async with asyncio.timeout(2):
                 assert (await http.get("/healthz")).status_code == 200
-                assert (await http.get("/runs")).status_code == 200  # uses a worker thread too
+                assert (await http.get("/runs")).status_code == 200
+                # Uses a worker thread too.
+                assert (await http.get("/admin/api/runs")).status_code == 200
                 for bad_request in (requests["api"], requests["mcp"]):
                     resp = await http.request(**{**bad_request, "headers": bad})
                     assert resp.status_code == 401

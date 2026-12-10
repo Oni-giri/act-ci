@@ -15,7 +15,6 @@ from act_ci.config import load_settings
 from act_ci.db import Database
 from act_ci.metrics import DockerStatsSampler, SampledRunMetrics
 from act_ci.models import Principal, TriggerRunRequest
-from act_ci.ui_routes import _format_duration
 
 GB = 1024 * 1024 * 1024
 MB = 1024 * 1024
@@ -181,29 +180,27 @@ def test_api_and_mcp_return_step_durations_and_container_peaks(app_instance, cli
     mcp_logs = client.post("/mcp", json=rpc, headers=headers).json()["result"]["structuredContent"]
     assert mcp_logs["jobs"][0]["steps"][0]["duration_seconds"] == 185.0
 
-    live = client.get(f"/runs/{run_id}/live").json()
-    assert live["run"]["resources"]["containers"][0]["name"] == "chromium"
-    assert live["jobs"][0]["steps"][0]["duration_seconds"] == 185.0
+    details = client.get(f"/admin/api/runs/{run_id}").json()
+    assert details["run"]["resources"]["containers"][0]["name"] == "chromium"
+    assert details["jobs"][0]["steps"][0]["duration_seconds"] == 185.0
 
 
-def test_run_page_shows_step_durations_and_labelled_ram(app_instance, client: TestClient) -> None:
+def test_run_details_give_step_durations_and_both_ram_peaks(app_instance, client: TestClient) -> None:
+    """What the run page shows: step durations, the sampled and the cgroup RAM peaks (labelled
+    by the React app, frontend/src/pages/runs/RunParts.tsx), and masked container names."""
     run_id = _run_with_steps_and_peaks(app_instance)
-    html = client.get(f"/runs/{run_id}").text
+    resp = client.get(f"/admin/api/runs/{run_id}")
+    data = resp.json()
+    steps = data["jobs"][0]["steps"]
+    assert [s["duration_seconds"] for s in steps] == [185.0, 0.0, None]  # the last still runs
 
-    assert 'title="Step duration">3 m 05 s</span>' in html
-    assert 'title="Step duration">0.0 s</span>' in html
-    assert 'title="Step duration"></span>' in html  # still running
-
-    assert "Peak RAM (sampled)" in html
-    assert "2.0 GB" in html
-    assert "Peak RAM incl. cache" in html
-    assert "6.7 GB" in html
-    assert "also counts page cache" in html
-
-    assert "Peak RAM per container" in html
-    assert html.index(">chromium<") < html.index(">act-CI-test-***<")
-    assert "1.5 GB" in html and "512.0 MB" in html
-    assert "supersecretvalue123" not in html
+    res = data["run"]["resources"]
+    assert res["measurement_source"] == "cgroup_v2"
+    assert (res["sampled_peak_ram_bytes"], res["peak_ram_bytes"]) == (2 * GB, int(6.7 * GB))
+    assert [(c["name"], c["peak_ram_bytes"]) for c in res["containers"]] == [
+        ("chromium", int(1.5 * GB)), ("act-CI-test-***", 512 * MB),
+    ]
+    assert "supersecretvalue123" not in resp.text
 
 
 def test_container_peaks_hidden_from_viewers_on_private_runs(app_instance, client: TestClient) -> None:
@@ -224,16 +221,6 @@ def test_container_peaks_hidden_from_viewers_on_private_runs(app_instance, clien
     body = client.get(f"/api/v1/runs/{run.id}", headers={"Authorization": f"Bearer {viewer}"}).json()
     assert body["resources"] is None
     assert "secret-job" not in str(body)
-
-
-def test_format_duration() -> None:
-    assert _format_duration(None) == ""
-    assert _format_duration(0) == "0.0 s"
-    assert _format_duration(4.24) == "4.2 s"
-    assert _format_duration(38.2) == "38 s"
-    assert _format_duration(59.7) == "1 m 00 s"
-    assert _format_duration(185) == "3 m 05 s"
-    assert _format_duration(3725) == "1 h 02 m"
 
 
 def test_migration10_adds_sampled_peak_column(tmp_path: Path) -> None:
@@ -258,13 +245,28 @@ def test_migration10_adds_sampled_peak_column(tmp_path: Path) -> None:
     assert db.list_run_container_peaks("run_missing") == []
 
 
-def test_live_script_updates_durations_and_container_table(app_instance, client: TestClient) -> None:
+def test_polled_run_details_update_durations_and_container_peaks(
+    app_instance, client: TestClient
+) -> None:
+    """The run page polls run details: a finished step gets its duration, and a new container
+    peak shows up, with no page reload."""
     run_id = _run_with_steps_and_peaks(app_instance)
-    html = client.get(f"/runs/{run_id}").text
-    assert "setText(s.dur, formatDuration(step.duration_seconds))" in html
-    assert "updateContainers(r.resources.containers || [], formatBytes)" in html
-    # The container table is filled with text, never HTML.
-    assert 'const td = makeEl("td", "om-mono", cell[0]);' in html
+    db = app_instance.state.db
+    db.upsert_step_log(
+        run_id, job_id="test", job_name="Test", step_id="3", step_name="Browser tests",
+        status="passed", exit_code=0, timestamp="2026-12-01T10:03:16Z",
+    )
+    db.record_sampled_peaks(
+        run_id,
+        sampled_peak_ram_bytes=3 * GB,
+        containers=[{"container_id": "c3", "name": "postgres", "image": "postgres:16",
+                     "peak_ram_bytes": 3 * GB, "peak_cpu_percent": 10.0}],
+    )
+    data = client.get(f"/admin/api/runs/{run_id}").json()
+    assert data["jobs"][0]["steps"][2]["duration_seconds"] == 10.0
+    res = data["run"]["resources"]
+    assert res["sampled_peak_ram_bytes"] == 3 * GB
+    assert [c["name"] for c in res["containers"]] == ["postgres", "chromium", "act-CI-test-***"]
 
 
 def test_runner_records_container_peaks_during_a_run(tmp_path: Path, monkeypatch) -> None:

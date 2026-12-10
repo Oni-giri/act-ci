@@ -179,31 +179,31 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_a_secret_split_at_every_position_from_the_pages_cursor` | GET /runs/{run_id} | S | TODO |
-| `test_nothing_sent_holds_the_raw_masker_fingerprint` | GET /runs/{run_id} | S | TODO |
-| `test_one_kilobyte_of_new_output_in_a_two_mib_step_is_a_small_update` | GET /runs/{run_id} |  | TODO |
-| `test_the_masker_tag_is_the_one_inside_every_cursor` | GET /runs/{run_id} | S | TODO |
-| `test_the_page_gives_cursors_only_while_the_run_is_active` | GET /runs/{run_id} |  | TODO |
-| `test_the_page_loads_finished_steps_again_when_a_secret_is_added` | GET /runs/{run_id} | S | TODO |
-| `test_the_page_starts_from_exactly_the_masked_text` | GET /runs/{run_id} | S | TODO |
-| `test_the_page_stops_loading_after_the_run_ends` | GET /runs/{run_id} |  | TODO |
+| `test_a_secret_split_at_every_position_from_the_pages_cursor` | GET /runs/{run_id} | S | admin-api: test_a_secret_split_at_every_position_from_the_first_cursor (GET /admin/api/runs/{id}/logs, no cursor then its cursor) |
+| `test_nothing_sent_holds_the_raw_masker_fingerprint` | GET /runs/{run_id} | S | admin-api: same test (run details, report and /logs bodies and cursors) |
+| `test_one_kilobyte_of_new_output_in_a_two_mib_step_is_a_small_update` | GET /runs/{run_id} |  | admin-api: same test (starts from /logs with no cursor) |
+| `test_the_masker_tag_is_the_one_inside_every_cursor` | GET /runs/{run_id} | S | admin-api: same test (cursor from /logs) |
+| `test_the_page_gives_cursors_only_while_the_run_is_active` | GET /runs/{run_id} |  | admin-api: test_the_first_logs_request_gives_every_step_a_cursor (page cursors are gone) |
+| `test_the_page_loads_finished_steps_again_when_a_secret_is_added` | GET /runs/{run_id} | S | admin-api: same test (Page follows needsLoad in frontend/src/lib/logMerge.ts; also logMerge.test.ts) |
+| `test_the_page_starts_from_exactly_the_masked_text` | GET /runs/{run_id} | S | admin-api: test_the_first_load_is_exactly_the_masked_text (GET /admin/api/runs/{id}/logs, no cursor) |
+| `test_the_page_stops_loading_after_the_run_ends` | GET /runs/{run_id} |  | admin-api: same test (Page follows needsLoad) |
 
 ## tests/test_log_chunks.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_masking_covers_text_split_across_chunks` | GET /runs/{run_id}, GET /runs/{run_id}/live | S | TODO |
+| `test_masking_covers_text_split_across_chunks` | GET /runs/{run_id}, GET /runs/{run_id}/live | S | admin-api: same test (/admin/api/runs/{id}/logs and /report, plus API v1 and MCP) |
 
 ## tests/test_log_reads.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_log_reads_and_their_responses_stay_off_the_event_loop` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | TODO |
-| `test_log_responses_keep_their_exact_format[*]` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | TODO |
-| `test_missing_and_empty_logs` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | TODO |
-| `test_only_a_few_log_reads_run_at_once_and_failed_logins_never_wait` | GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live | S | TODO |
-| `test_secrets_stay_masked_wherever_the_text_is_split` | GET /runs/{run_id}, GET /runs/{run_id}/live | S | TODO |
-| `test_server_answers_other_requests_during_a_slow_log_read[*]` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | TODO |
+| `test_log_reads_and_their_responses_stay_off_the_event_loop` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | admin-api: same test (/logs and /report) |
+| `test_log_responses_keep_their_exact_format[*]` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | admin-api: same test (/logs and /report bodies equal JSONResponse's) |
+| `test_missing_and_empty_logs` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | admin-api: same test (empty and missing steps from /logs; 404 from /logs, /report, details) |
+| `test_only_a_few_log_reads_run_at_once_and_failed_logins_never_wait` | GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live | S | admin-api: same test (/logs, /report; GET /runs page and /admin/api/runs answer meanwhile; bad bearer still 401 at once) |
+| `test_secrets_stay_masked_wherever_the_text_is_split` | GET /runs/{run_id}, GET /runs/{run_id}/live | S | admin-api: same test (/logs and /report of a failed step, plus API v1 and MCP) |
+| `test_server_answers_other_requests_during_a_slow_log_read[*]` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | admin-api: same test, cases logs and report |
 
 ## tests/test_log_retention.py
 
@@ -271,9 +271,9 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_live_json_gives_the_script_what_it_needs` | GET /runs/{run_id}/live |  | TODO |
-| `test_live_script_updates_in_place_and_writes_logs_as_text` | GET /runs/{run_id} |  | TODO |
-| `test_run_page_marks_jobs_and_steps_for_in_place_updates` | GET /runs/{run_id} | S | TODO |
+| `test_live_json_gives_the_script_what_it_needs` | GET /runs/{run_id}/live |  | admin-api: test_run_details_and_logs_give_the_page_what_it_needs |
+| `test_live_script_updates_in_place_and_writes_logs_as_text` | GET /runs/{run_id} |  | deleted: covered by tests/browser/test_runs.py::test_live_updates_keep_selected_text_and_scroll_position and ::test_failed_running_and_last_steps_start_open_then_the_users_choice_wins, frontend/src/lib/logMerge.test.ts, structure.test.ts (no dangerouslySetInnerHTML) |
+| `test_run_page_marks_jobs_and_steps_for_in_place_updates` | GET /runs/{run_id} | S | admin-api: test_run_data_has_ids_for_in_place_updates_and_hostile_text_only_as_data (JSON, nosniff, page holds none of it) + frontend/src/structure.test.ts |
 
 ## tests/test_runner_build.py
 
@@ -315,9 +315,9 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_api_and_mcp_return_step_durations_and_container_peaks` | GET /runs/{run_id}/live |  | TODO |
-| `test_live_script_updates_durations_and_container_table` | GET /runs/{run_id} |  | TODO |
-| `test_run_page_shows_step_durations_and_labelled_ram` | GET /runs/{run_id} |  | TODO |
+| `test_api_and_mcp_return_step_durations_and_container_peaks` | GET /runs/{run_id}/live |  | admin-api: same test (GET /admin/api/runs/{id}) |
+| `test_live_script_updates_durations_and_container_table` | GET /runs/{run_id} |  | admin-api: test_polled_run_details_update_durations_and_container_peaks (no frontend test of the RAM card) |
+| `test_run_page_shows_step_durations_and_labelled_ram` | GET /runs/{run_id} |  | admin-api: test_run_details_give_step_durations_and_both_ram_peaks |
 
 ## tests/test_ui_bench_harness.py
 
@@ -330,7 +330,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 | Test | What | S | Replacement |
 | --- | --- | --- | --- |
 | `tests/test_omakase_copy.py` template-file tests (`TEMPLATES.glob`) | reads templates/*.html | | TODO |
-| `tests/test_step_time_and_container_ram.py` `_format_duration` import | Jinja filter | | TODO |
+| `tests/test_step_time_and_container_ram.py` `_format_duration` import | Jinja filter | | deleted test_format_duration: covered by frontend/src/lib/runFormat.test.ts "step durations" |
 | `tests/test_run_jobs.py` `_filter_attention_runs` import | alias removed; use admin_views.filter_attention_runs | | TODO |
 | `tests/test_admin_access.py` `ui_router` import | still exists (login/logout/healthz/files) | S | TODO |
 | `tests/browser/*` `TEST_PAGES`, `REPLACED_POST_ROUTES`, `/spa-smoke` pages | test-only workaround before the switch | | TODO |
