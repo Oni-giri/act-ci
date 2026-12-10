@@ -110,7 +110,10 @@ class Watch:
         self.errors.append(f"{message.type}: {message.text}")
 
     def _page_error(self, error: Any) -> None:
-        cancelled = WEBKIT_CANCELLED_FETCH.fullmatch(error.message)
+        # Playwright splits WebKit's text at its first ":" (name "Fetch API cannot load http",
+        # message "//host/..."): the stack's first line has it whole.
+        first_line = (error.stack or "").split("\n", 1)[0]
+        cancelled = WEBKIT_CANCELLED_FETCH.fullmatch(first_line)
         if cancelled:
             self.cancelled_fetches.append(cancelled.group(1))
         else:
@@ -171,7 +174,11 @@ def open_page(browser: Any) -> Iterator[Any]:
 
 
 def _axe(page: Any) -> list[dict[str, Any]]:
-    """axe's serious and critical violations on the page as it is now."""
+    """axe's serious and critical violations on the page as it is now. Not in Firefox: Playwright's
+    Firefox build crashes (SIGSEGV in the content process) while axe names some React-rendered
+    cards, and the rules read the same DOM in every engine, so Chromium and WebKit cover them."""
+    if browser_name_of(page) == "firefox":
+        return []
     assert AXE_JS.is_file(), f"run `npm ci` in frontend/ for axe-core {AXE_VERSION}"
     if not page.evaluate("typeof window.axe !== 'undefined'"):
         page.evaluate(AXE_JS.read_text(encoding="utf-8"))

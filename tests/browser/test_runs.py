@@ -445,7 +445,8 @@ def test_clear_old_logs_with_hold_to_confirm(site: Seeded, open_page: Any) -> No
     days = dialog.get_by_label("Clear logs of runs that finished more than")
     days.wait_for()
     assert days.input_value() == "30"
-    options = days.locator("option").all_inner_texts()
+    # Text content, not inner text: Playwright's Firefox crashes laying out these options.
+    options = days.locator("option").all_text_contents()
     assert [o.split(" ")[0] for o in options] == ["7", "30", "90", "180", "365"]
     assert "1 run" in options[1]
     assert "Logs take" in dialog.inner_text()

@@ -191,6 +191,27 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+describe("Runs: row clicks", () => {
+  it("Ctrl/Cmd-click opens a new tab even when the click selected the cell; a plain click with text selected does nothing", async () => {
+    server(() => undefined, { runs: () => list([run()]) });
+    const { router } = await render("/runs");
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const cell = document.querySelector<HTMLTableRowElement>("tr.act-row-link")!.cells[3]!;
+    // Firefox's Ctrl-click selects the table cell before the click arrives.
+    const selection = vi.spyOn(window, "getSelection").mockReturnValue({ toString: () => "cell text" } as Selection);
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }]) {
+      await act(async () => cell.dispatchEvent(new MouseEvent("click", { bubbles: true, ...mod })));
+    }
+    expect(open.mock.calls).toEqual([["/runs/run_a", "_blank", "noopener"], ["/runs/run_a", "_blank", "noopener"]]);
+    await act(async () => cell.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await act(async () => cell.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(router.state.location.pathname).toBe("/runs");
+    selection.mockRestore();
+    open.mockRestore();
+  });
+});
+
 describe("Runs: Stop run", () => {
   it("keeps the focus while stopping, then the heading takes it when the run ends", async () => {
     const stop = later();

@@ -318,8 +318,11 @@ function useRowOpen(href: string) {
   const selecting = () => (window.getSelection?.()?.toString() ?? "") !== "";
   return {
     onClick(event: MouseEvent) {
-      if (event.defaultPrevented || inControl(event) || selecting()) return;
-      if (event.metaKey || event.ctrlKey || event.shiftKey) window.open(href, "_blank", "noopener");
+      if (event.defaultPrevented || inControl(event)) return;
+      // Ctrl/Cmd opens a new tab even with a selection: Firefox's Ctrl-click selects the cell.
+      if (event.metaKey || event.ctrlKey) window.open(href, "_blank", "noopener");
+      else if (selecting()) return;
+      else if (event.shiftKey) window.open(href, "_blank", "noopener");
       else go(href);
     },
     onAuxClick(event: MouseEvent) {
