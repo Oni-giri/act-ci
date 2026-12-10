@@ -1,7 +1,7 @@
 name: Tests
 
-# Fast Level 1 suite for pull requests and main. The Docker, Umbrel and publish jobs stay in
-# ci-publish.yml (release tags and manual runs only).
+# Fast Level 1 suite and the frontend checks for pull requests and main. The Docker, Umbrel and
+# publish jobs stay in ci-publish.yml (release tags and manual runs only).
 on:
   pull_request:
   push:
@@ -31,3 +31,7 @@ jobs:
           pip install -e ".[dev]"
       - name: Run Level 1 suite
         run: pytest -m "not docker" -v
+
+  frontend:
+    name: "Frontend"
+    uses: ./.github/workflows/frontend.yml

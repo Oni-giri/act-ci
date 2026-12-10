@@ -697,6 +697,18 @@ See [backups and restore](docs/vps.md#3-backups-database-and-master-key) for the
 pytest -m "not docker" -v
 ```
 
+The browser tests are skipped in this run. They need the built web app and Playwright:
+
+```bash
+(cd frontend && npm ci && npm run build)
+pip install -e ".[dev,browser]" && python -m playwright install chromium
+pytest -m browser -v
+```
+
+### Web app (frontend)
+
+The admin pages are moving to a React app in `frontend/` (built with Node 24). The Docker image builds it; Python tests and the API don't need Node. When running from source, build it and copy `frontend/dist` to `src/act_ci/static/app` before `pip install .`; without a build, the app's pages return a `503` with instructions. A damaged or incomplete build gets its own `503`, and Act-CI logs why when it starts; the Docker image refuses to build with one. See [frontend/DEVELOPMENT.md](frontend/DEVELOPMENT.md) for checks, size limits and the dev server.
+
 ### Level 2 (Real isolated Docker-in-Docker daemon + `act` v0.2.98)
 
 > **Warning:** These tests delete every container on this Docker daemon, plus unused networks and volumes. Use a temporary one that nothing else needs.

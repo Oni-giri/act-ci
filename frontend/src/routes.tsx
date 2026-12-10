@@ -1,0 +1,38 @@
+// Every app page, each loaded on demand (route.lazy), so the first load stays small.
+// A page module exports `Component` (and later `loader` or `ErrorBoundary` if needed).
+// `handle.prefetch` lists the queries to warm on hover; see lib/prefetch.ts.
+//
+// Paths and nesting live in routePaths.ts (plain data the build reads without running this file);
+// here each route id gets its component or lazy module.
+
+import type { RouteObject } from "react-router";
+import { AppShell } from "./components/AppShell";
+import { Loading } from "./components/Loading";
+import { RouteError } from "./components/RouteError";
+import type { AppRouteHandle } from "./lib/prefetch";
+import { routeTree, type RouteId, type RouteSpec } from "./routePaths";
+
+type RouteParts = Omit<RouteObject, "id" | "path" | "index" | "children" | "caseSensitive">;
+
+const parts: Record<RouteId, RouteParts> = {
+  root: { Component: AppShell, ErrorBoundary: RouteError, HydrateFallback: Loading },
+  home: { lazy: () => import("./pages/Home"), handle: {} satisfies AppRouteHandle },
+  "not-found": { lazy: () => import("./pages/NotFound") },
+};
+
+/** Builds React Router routes from the plain tree and the parts above. */
+export function buildRoutes(specs: readonly RouteSpec[], byId: Record<string, RouteParts> = parts): RouteObject[] {
+  return specs.map((spec): RouteObject => {
+    const extra = byId[spec.id];
+    if (!extra) throw new Error(`routes.tsx has nothing for route ${spec.id}`);
+    if (spec.index) return { ...extra, id: spec.id, index: true };
+    return {
+      ...extra,
+      id: spec.id,
+      ...(spec.path === undefined ? {} : { path: spec.path }),
+      ...(spec.children ? { children: buildRoutes(spec.children, byId) } : {}),
+    };
+  });
+}
+
+export const routes: RouteObject[] = buildRoutes(routeTree);

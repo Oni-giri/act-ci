@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, StrictMode, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
+import { createMemoryRouter, Outlet, RouterProvider, type RouteObject } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../lib/api";
+import { browser } from "../lib/browser";
+import { resetBuildState } from "../lib/build";
+import { createQueryClient } from "../lib/queryClient";
+import { RouteError } from "./RouteError";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const CHUNK_KEY = "act-ci:chunk-reload";
+const chunkError = () => new TypeError("Failed to fetch dynamically imported module: /ui-assets/app/assets/Runs-AbCd1234.js");
+
+/** A router that is already showing this error at the root, as after a failed lazy load. */
+function routerWithError(error: unknown) {
+  const routes: RouteObject[] = [{ id: "root", path: "/", Component: Outlet, ErrorBoundary: RouteError }];
+  return createMemoryRouter(routes, { hydrationData: { errors: { root: error } } });
+}
+
+let root: Root | null = null;
+let container: HTMLElement | null = null;
+
+async function render(ui: ReactNode): Promise<HTMLElement> {
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root!.render(ui));
+  return container;
+}
+
+let reload: ReturnType<typeof vi.fn<() => void>>;
+
+beforeEach(() => {
+  window.sessionStorage.clear();
+  resetBuildState("build-a");
+  reload = vi.fn<() => void>();
+  vi.spyOn(browser, "reload").mockImplementation(reload);
+});
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount());
+  container?.remove();
+  root = null;
+  container = null;
+  vi.restoreAllMocks();
+  resetBuildState(null);
+});
+
+describe("RouteError: a missing code file", () => {
+  it("changes nothing while rendering: no storage write and no reload", () => {
+    const html = renderToString(<RouterProvider router={routerWithError(chunkError())} />);
+    expect(html).toContain("Loading the latest version");
+    expect(window.sessionStorage.getItem(CHUNK_KEY)).toBeNull();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("reloads once after rendering, and remembers it for this build", async () => {
+    const view = await render(
+      <StrictMode>
+        <RouterProvider router={routerWithError(chunkError())} />
+      </StrictMode>,
+    );
+    expect(reload).toHaveBeenCalledTimes(1); // once, even though StrictMode runs effects twice
+    expect(window.sessionStorage.getItem(CHUNK_KEY)).toBe("build-a");
+    expect(view.textContent).toContain("Loading the latest version");
+  });
+
+  it("shows the error instead of reloading again for the same build", async () => {
+    window.sessionStorage.setItem(CHUNK_KEY, "build-a");
+    const view = await render(<RouterProvider router={routerWithError(chunkError())} />);
+    expect(reload).not.toHaveBeenCalled();
+    expect(view.querySelector("[role=alert]")?.textContent).toContain("Act-CI may have been updated");
+  });
+
+  it("reloads again after another upgrade", async () => {
+    window.sessionStorage.setItem(CHUNK_KEY, "build-old");
+    await render(<RouterProvider router={routerWithError(chunkError())} />);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("never reloads without sessionStorage", async () => {
+    vi.spyOn(browser, "sessionStorage").mockReturnValue(null);
+    const view = await render(<RouterProvider router={routerWithError(chunkError())} />);
+    expect(reload).not.toHaveBeenCalled();
+    expect(view.querySelector("[role=alert]")?.textContent).toContain("couldn't be loaded");
+  });
+
+  it("doesn't reload for other errors", async () => {
+    const view = await render(<RouterProvider router={routerWithError(new Error("boom"))} />);
+    expect(reload).not.toHaveBeenCalled();
+    expect(view.querySelector("h1")?.textContent).toBe("Something went wrong");
+  });
+});
+
+describe("RouteError: a login redirect", () => {
+  it("shows a full-page 'sign in again' error with a reload button", async () => {
+    const error = new ApiError(0, "Reload the page to sign in again.", "login_redirect");
+    const view = await render(<RouterProvider router={routerWithError(error)} />);
+    expect(view.querySelector("h1")?.textContent).toBe("Sign in again");
+    expect(view.textContent).toContain("Reload the page to sign in again.");
+    expect(reload).not.toHaveBeenCalled();
+    await act(async () => view.querySelector("button")!.click());
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaces the whole app when a page's query hits it", async () => {
+    function Page() {
+      const query = useQuery({
+        queryKey: ["shell"],
+        queryFn: async () => {
+          throw new ApiError(0, "Reload the page to sign in again.", "login_redirect");
+        },
+      });
+      return <h1>{query.isPending ? "Loading" : "Page"}</h1>;
+    }
+    function Shell() {
+      return (
+        <div>
+          <nav>Sidebar</nav>
+          <Outlet />
+        </div>
+      );
+    }
+    const router = createMemoryRouter([
+      { id: "root", path: "/", Component: Shell, ErrorBoundary: RouteError, children: [{ index: true, Component: Page }] },
+    ]);
+    const view = await render(
+      <QueryClientProvider client={createQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    await vi.waitFor(() => expect(view.querySelector("h1")?.textContent).toBe("Sign in again"));
+    expect(view.textContent).not.toContain("Sidebar");
+  });
+});

@@ -10,6 +10,8 @@ Starts Act-CI and the isolated Docker-in-Docker sidecar with plain Docker Compos
    cursors, and checks the text they add up to equals the full logs.
 5. Reads the final run status and structured logs over the HTTP MCP endpoint (/mcp).
 6. Verifies the Activity page (/activity) recorded every API and MCP call, and `docker ps -a` inside the DinD sidecar is empty.
+   Before all that, checks the image's web interface build inside the web container
+   (``check_packaged_build``) and that startup didn't log it as damaged.
 7. Checks the job firewall: the job can't reach this computer through its gateway or the cloud
    metadata address, but can reach the internet; once the repository allows the gateway, it can.
    It reaches the dependency cache through the slot's proxy, but no other port on that address.
@@ -184,6 +186,19 @@ def _wait_ready(timeout_s: float = 60.0) -> None:
             pass
         time.sleep(1.0)
     raise RuntimeError("Act-CI web container did not become healthy in time")
+
+
+# spa.py logs this at startup when the web interface build is complete.
+_BUILD_OK_LOG = re.compile(r"Web interface build [0-9a-f]{8,64} in /\S+")
+
+
+def startup_build_ok(logs: str) -> bool:
+    """Startup found a complete web interface build, and logged no problem reading it."""
+    return (
+        _BUILD_OK_LOG.search(logs) is not None
+        and "web interface build in" not in logs  # "Couldn't check ..." / "... is damaged ..."
+        and "No web interface build" not in logs
+    )
 
 
 def _exec(service: str, command: str, *, stdin: str | None = None) -> str:
@@ -485,6 +500,17 @@ def main() -> None:
     try:
         _wait_ready()
         print("==> Stack is healthy at", BASE_URL)
+
+        # The image's web interface build is complete and matches the server's page URLs.
+        print(_exec("web", 'python -c "from act_ci.spa import check_packaged_build; check_packaged_build()"'))
+        logs = subprocess.run(
+            ["docker", "compose", "-p", COMPOSE_PROJECT, "logs", "web"],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        ).stdout
+        assert startup_build_ok(logs), logs[-2000:]
 
         # Wait until DinD daemon is reachable from the web container via DOCKER_HOST
         for _ in range(30):

@@ -1,0 +1,86 @@
+// Guards the foundation's rules, so later pages can't quietly break them.
+import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { RouteObject } from "react-router";
+import { describe, expect, it } from "vitest";
+import { routeTree } from "./routePaths";
+import { buildRoutes, routes } from "./routes";
+
+const SRC = new URL(".", import.meta.url).pathname;
+
+function sourceFiles(dir: string): string[] {
+  return readdirSync(join(SRC, dir), { withFileTypes: true, recursive: true })
+    .filter((e) => e.isFile() && /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name))
+    .map((e) => join(e.parentPath, e.name));
+}
+
+function allRoutes(list: RouteObject[]): RouteObject[] {
+  return list.flatMap((r) => [r, ...allRoutes(r.children ?? [])]);
+}
+
+describe("routes", () => {
+  it("loads every page lazily, so pages stay out of the first load", () => {
+    const pages = allRoutes(routes).filter((r) => !r.children);
+    expect(pages.length).toBeGreaterThan(0);
+    for (const page of pages) {
+      expect(typeof page.lazy, `route ${page.id}`).toBe("function");
+      expect(page.Component, `route ${page.id}`).toBeUndefined();
+    }
+  });
+
+  it("ends with a not-found page", () => {
+    expect(allRoutes(routes).some((r) => r.path === "*")).toBe(true);
+  });
+});
+
+describe("pages and components (rule 6)", () => {
+  it("get data through hooks, never fetch or the API client", () => {
+    for (const file of [...sourceFiles("pages"), ...sourceFiles("components")]) {
+      const text = readFileSync(file, "utf8");
+      expect(text, file).not.toMatch(/\bfetch\s*\(/);
+      expect(text, file).not.toMatch(/from\s+["'][./]*lib\/api["']/);
+      expect(text, file).not.toMatch(/dangerouslySetInnerHTML/);
+    }
+  });
+
+  it("never import page modules statically", () => {
+    for (const file of sourceFiles(".").filter((f) => !f.includes("/pages/"))) {
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/^import[^;]*from\s+["']\.{1,2}\/(?:\.\.\/)*pages\//m);
+    }
+  });
+});
+
+describe("the build manifest's routes", () => {
+  it("come from routePaths.ts, the same tree the router is built from", async () => {
+    const { pagePaths } = await import("../scripts/buildinfo.mjs");
+    expect(pagePaths(routeTree)).toEqual(["/"]);
+    expect(pagePaths(routes)).toEqual(pagePaths(routeTree));
+    const ids = (list: readonly { id?: string; children?: readonly unknown[] }[]): string[] =>
+      list.flatMap((r) => [r.id ?? "?", ...ids((r.children ?? []) as typeof list)]);
+    expect(ids(routes)).toEqual(ids(routeTree));
+  });
+
+  it("routePaths.ts imports nothing, so the build never runs app code", () => {
+    const text = readFileSync(join(SRC, "routePaths.ts"), "utf8");
+    expect(text).not.toMatch(/^\s*import\b|\bimport\s*\(|^\s*export\s[^;]*\bfrom\s/m);
+    const postbuild = readFileSync(join(SRC, "..", "scripts", "postbuild.mjs"), "utf8");
+    expect(postbuild).not.toMatch(/runnerImport|["'][^"']*\/routes(?:\.tsx)?["']/);
+    expect(postbuild).toMatch(/new URL\("\.\.\/src\/routePaths\.ts"/);
+  });
+
+  it("Node reads routePaths.ts by itself, as postbuild does", () => {
+    const url = pathToFileURL(join(SRC, "routePaths.ts")).href;
+    const out = execFileSync(
+      process.execPath,
+      ["--input-type=module", "-e", `const m = await import(${JSON.stringify(url)}); console.log(JSON.stringify(m.routeTree));`],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+    expect(JSON.parse(out)).toEqual(JSON.parse(JSON.stringify(routeTree)));
+  });
+
+  it("buildRoutes refuses a route without parts", () => {
+    expect(() => buildRoutes([{ id: "missing", path: "x" }], {})).toThrow(/missing/);
+  });
+});
