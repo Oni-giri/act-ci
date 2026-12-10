@@ -190,3 +190,42 @@ describe("RouterLink, other URLs", () => {
     expect(prefetch).not.toHaveBeenCalled();
   });
 });
+
+describe("appPageTest", () => {
+  it("agrees with React Router's matching for the app's routes", async () => {
+    const { routes } = await import("../routes");
+    const { matchAppPage } = await import("./prefetch");
+    const { appPageTest } = await import("./routerLink");
+    const isAppPage = appPageTest(routes);
+    const hrefs = [
+      "/", "/runs", "/runs/", "/RUNS", "/runs?status=failed", "/runs#x", "/runs/abc", "/runs/abc/",
+      "/runs/a%2Fb", "/runs/%E0%A4%A", "/runs/abc/def", "/runs//", "/repos", "/repos/12/limits",
+      "/repos/12/schedules", "/repos/x/limits", "/repos/12", "/repos/12/limits/x", "/impact?days=7",
+      "/tokens", "/github", "/activity", "/backup", "/backup/", "/nope", "/admin/api/runs", "//x",
+      "https://example.com/runs", "runs", "", "/ui-assets/app/x.js", "/runs/a b", "/Repos/1/Limits",
+    ];
+    for (const href of hrefs) {
+      expect([href, isAppPage(href)]).toEqual([href, matchAppPage(routes, href) !== null]);
+    }
+  });
+
+  it("follows caseSensitive, optional parameters and absolute child paths", async () => {
+    const { matchAppPage } = await import("./prefetch");
+    const { appPageTest } = await import("./routerLink");
+    const routes: RouteObject[] = [
+      {
+        path: "/",
+        children: [
+          { path: "Exact", caseSensitive: true },
+          { path: "items/:id?" },
+          { path: "/abs/:x" },
+          { path: "*" },
+        ],
+      },
+    ];
+    const isAppPage = appPageTest(routes);
+    for (const href of ["/Exact", "/exact", "/items", "/items/3", "/items/3/4", "/abs/1", "/abs", "/zzz"]) {
+      expect([href, isAppPage(href)]).toEqual([href, matchAppPage(routes, href) !== null]);
+    }
+  });
+});
