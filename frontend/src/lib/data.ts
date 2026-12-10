@@ -11,8 +11,7 @@ import {
   hashKey,
   queryOptions,
   useQuery,
-  type Query,
-  type QueryFunction,
+  type QueryFunctionContext,
   type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -75,15 +74,16 @@ export function pollFailureCount(queryKey: QueryKey): number {
  * waits longer after errors (up to 30 s), and keeps showing the cached data when a refresh fails
  * (see refreshError).
  */
-export function polling<TData, TKey extends QueryKey>(
-  options: { queryKey: TKey; queryFn?: unknown },
-  every: number | ((data: TData | undefined) => number),
+export function polling<TOptions extends { queryKey: QueryKey; queryFn?: unknown }>(
+  options: TOptions,
+  every: number | ((data: PolledData<TOptions> | undefined) => number),
 ) {
-  const queryFn = options.queryFn as QueryFunction<TData, TKey>;
-  const counted: QueryFunction<TData, TKey> = async (context) => {
+  const queryFn = options.queryFn;
+  if (typeof queryFn !== "function") throw new Error("polling() needs a query with a queryFn");
+  const counted = async (context: QueryFunctionContext) => {
     const key = hashKey(context.queryKey);
     try {
-      const data = await queryFn(context);
+      const data = await (queryFn as (c: QueryFunctionContext) => unknown)(context);
       pollFailures.delete(key);
       return data;
     } catch (error) {
@@ -93,9 +93,10 @@ export function polling<TData, TKey extends QueryKey>(
   };
   return {
     ...options,
-    queryFn: counted,
-    refetchInterval: (query: Query<TData, Error, TData, TKey>) => {
-      const base = typeof every === "function" ? every(query.state.data) : every;
+    queryFn: counted as TOptions["queryFn"],
+    refetchInterval: (query: { queryHash: string; state: { data: unknown } }) => {
+      const data = query.state.data as PolledData<TOptions> | undefined;
+      const base = typeof every === "function" ? every(data) : every;
       return pollDelay(base, pollFailures.get(query.queryHash) ?? 0);
     },
     // TanStack skips interval fetches while the tab is hidden; this refreshes on return.
@@ -103,6 +104,13 @@ export function polling<TData, TKey extends QueryKey>(
     refetchOnWindowFocus: "always" as const,
   };
 }
+
+/** The data a query's queryFn resolves to. */
+type PolledData<TOptions> = TOptions extends { queryFn?: infer F }
+  ? F extends (...args: never[]) => infer R
+    ? Awaited<R>
+    : unknown
+  : unknown;
 
 /** The error of a failed refresh while cached data is still shown, for a "couldn't refresh" note. */
 export function refreshError(result: Pick<UseQueryResult<unknown>, "isRefetchError" | "error">): Error | null {
