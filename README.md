@@ -52,7 +52,7 @@ Anyone who can use the admin pages controls Act-CI, including every repository's
 
 The API and MCP always need a bearer token.
 
-The admin pages' own JSON endpoints, under `/admin/api`, follow the same rules as the pages and refuse bearer tokens. They're for the admin pages only: agents and scripts should use `/api/v1` or MCP. The admin pages can't be shown inside another website (frame protection), so their buttons can't be clicked through a hidden frame.
+The admin pages' own JSON endpoints, under `/admin/api`, follow the same rules as the pages and refuse bearer tokens. They're for the admin pages only: agents and scripts should use `/api/v1` or MCP. Requests there that change something also need the page's CSRF token and must come from the same site, like the pages' forms, and their bodies are limited to 1 MiB. These checks run before Act-CI reads the request body. The admin pages can't be shown inside another website (frame protection), so their buttons can't be clicked through a hidden frame.
 
 While a run is active, its page updates every 1.5 seconds and receives only new log output, not the whole log again. Each update still masks secrets across the step's whole log, and a secret added during the run is hidden in steps already shown too. If the run is deleted, access is refused, or you're signed out again within a minute, the page stops updating and says why.
 
@@ -707,7 +707,7 @@ pytest -m browser -v
 
 ### Web app (frontend)
 
-The admin pages are moving to a React app in `frontend/` (built with Node 24). The Docker image builds it; Python tests and the API don't need Node. When running from source, build it and copy `frontend/dist` to `src/act_ci/static/app` before `pip install .`; without a build, the app's pages return a `503` with instructions. A damaged or incomplete build gets its own `503`, and Act-CI logs why when it starts; the Docker image refuses to build with one. See [frontend/DEVELOPMENT.md](frontend/DEVELOPMENT.md) for checks, size limits and the dev server.
+The admin pages are moving to a React app in `frontend/` (built with Node 24). The Docker image builds it; Python tests and the API don't need Node. When running from source, build it and copy `frontend/dist` to `src/act_ci/static/app` before `pip install .`; without a build, the app's pages return a `503` with instructions. A damaged or incomplete build gets its own `503`, and Act-CI logs why when it starts; the Docker image refuses to build with one. The app's TypeScript types come from the `/admin/api` routes: after changing one, run `python scripts/admin_api_types.py` and commit `frontend/src/api/`; a Level 1 test fails until you do. See [frontend/DEVELOPMENT.md](frontend/DEVELOPMENT.md) for checks, size limits and the dev server.
 
 ### Level 2 (Real isolated Docker-in-Docker daemon + `act` v0.2.98)
 

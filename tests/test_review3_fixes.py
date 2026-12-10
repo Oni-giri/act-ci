@@ -574,7 +574,10 @@ def test_status_candidates_only_look_at_recent_or_active_runs(tmp_path: Path) ->
                 "WHERE s.post_statuses = 1", (now,)
             )
         )
-    assert "idx_runs_repo_id_created" in plan, plan
+    # Bounded by creation time, through either index on it (runs(created_at) gives the order too).
+    assert ("idx_runs_repo_id_created" in plan
+            or "idx_runs_created (created_at>?)" in plan), plan
+    assert "SCAN r" not in plan, plan
 
 
 # ---- 13. A default-branch-only secret is never saved unmarked (ACT-32) ----

@@ -24,6 +24,7 @@ src/routes.tsx      builds the router from it: each route's component or lazy pa
 src/pages/          one module per page, exporting `Component`
 src/components/     app parts (layout, error and loading states)
 src/lib/            API client, data hooks, links, prefetch, build ID
+src/api/            openapi.json and types.ts, generated from the server (don't edit)
 ```
 
 Rules the unit tests enforce (`src/structure.test.ts`):
@@ -46,8 +47,62 @@ npm run typecheck   # tsconfig.json (the app, browser types only) and tsconfig.n
 npm test            # Vitest
 npm run build       # dist/: Vite build, then scripts/postbuild.mjs
 npm run size        # fails above the size limits
+npm run api-types   # src/api/types.ts from src/api/openapi.json (add -- --check to only check)
 npm run dev         # dev server, see below
 ```
+
+## The admin API and its types
+
+The app gets all its data from `/admin/api` (`src/act_ci/admin_api.py`). Every route declares a
+`response_model` (`admin_api_models.py`); a Python test fails when one doesn't. After changing a
+route or a model, regenerate the types and commit both files:
+
+```bash
+python scripts/admin_api_types.py   # from the repo root: writes src/api/openapi.json, then runs
+                                    # `npm run api-types` here if node_modules exists
+```
+
+`src/api/types.ts` is made by `openapi-typescript` (pinned exactly), with the schema's SHA-256 on
+its first line. Level 1 (`tests/test_admin_api_types.py`) fails when `openapi.json` doesn't match
+the routes or `types.ts` wasn't made from it, without Node; Vitest and CI (`npm run api-types --
+--check`) compare the whole file. Use the types through `lib/api.ts` (`ApiSchema<"AdminShell">`,
+`ApiOk<"/admin/api/shell">`) and `getQuery("/admin/api/runs/{run_id}", { run_id })` in
+`lib/data.ts`.
+
+How the client talks to it (`lib/api.ts`, `lib/auth.ts`):
+
+- Errors are `{"detail", "code"}` (plus `fields` for `422`, never with the submitted values) and
+  become `ApiError` with `status` and `code`.
+- Actions (POST, PUT, DELETE) send `X-CSRF-Token`. The token comes from `GET /admin/api/session`
+  and stays in memory, never in the query cache. `/session` keeps a valid CSRF cookie, so tabs
+  never invalidate each other. On `403 csrf_invalid` (expired token or cookie) the client gets a
+  new token and sends the action once more: the server refused it before doing anything. Actions
+  failing together share one `/session` request. Nothing else is ever retried, and
+  `403 origin_rejected` (another site sent it) never is.
+- `401 login_required` never throws away what's on screen. Queries that show data pause (they
+  wait without sending anything) and keep it, and `AppShell` shows a banner whose "Sign in again"
+  link opens `/login?next=<this page>` in a new tab. An action fails with that error, and
+  `<ActionError>` shows the same link, so the form keeps what was typed. The tab asks
+  `/session` again when it's shown or focused, or the link is used (once, never on a timer);
+  when that works, every query refreshes. A query with nothing to show yet (a page's first
+  load) gets the full-page "Sign in again" instead, with a "Try again" button.
+- `403 access_refused` shows the refusal message instead of any page and clears the query
+  cache; it checks again the same way.
+- The query cache is cleared only on sign-out and refusal: Act-CI has one admin, so whoever
+  signs in again may see what the tab already showed.
+- Request validators on `/admin/api` must never put a submitted value in an error message: the
+  API replaces `ValueError` and `AssertionError` messages with a fixed one, unless the validator
+  raises `SafeValueError`. Request bodies are capped at 1 MiB (`413 too_large`).
+- Signing out stays a form POST to `/logout`; `useSignOut()` in `lib/signOut.ts` gives the form
+  its token and clears the cache and token as the form leaves.
+- Every response's `X-Act-CI-Build` (errors too) is noted for `lib/buildWatch.ts`.
+
+Data hooks (`lib/data.ts`): `useSession()` (password login on or off, version, build) and
+`useShell()` (the sidebar's repos and counts, the same numbers as the Jinja sidebar). Wrap a
+query in `polling(query, everyMs)` to refresh it: polling pauses in hidden tabs, refreshes when
+the tab is visible again, doubles its wait after each error up to 30 s, and keeps the cached data
+when a refresh fails (show `refreshError(result)` as a note). Preload a page's code and data on
+hover or focus with its route's `handle.prefetch` (`lib/prefetch.ts`; never logs).
 
 ## Build output
 
@@ -175,7 +230,7 @@ test ignores that one violation (`KNOWN_UNTIL_ACT_42`).
 
 ## CI
 
-`.github/workflows/frontend.yml` (`on: workflow_call`) runs `npm ci`, the type check, Vitest, the
-build and the size check, then the browser tests with the build. `tests.yml` calls it for pull
+`.github/workflows/frontend.yml` (`on: workflow_call`) runs `npm ci`, the type check, the API types
+check, Vitest, the build and the size check, then the browser tests with the build. `tests.yml` calls it for pull
 requests and `main`; `ci-publish.yml` calls it for tags, and publishing waits for it.
 Dependabot (`.github/dependabot.yml`) proposes pip, npm, Docker base image and GitHub Actions updates weekly.

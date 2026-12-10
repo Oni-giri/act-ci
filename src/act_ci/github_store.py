@@ -401,7 +401,7 @@ def list_status_candidates(db: Database, limit: int = 100) -> list[dict[str, Any
     test the commit as it is.
 
     This runs every few seconds, so it only looks at runs created in the last
-    ``STATUS_WINDOW_DAYS`` days (through the runs(repo_id, created_at) index) and at runs
+    ``STATUS_WINDOW_DAYS`` days (through an index on runs.created_at) and at runs
     still queued or running (through the runs(status, created_at) index), and returns at once
     when no repository posts statuses.
     """

@@ -1,13 +1,23 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Outlet, useLocation, useNavigation } from "react-router";
+import { useAuthState } from "../lib/auth";
 import { AppLink } from "../lib/links";
+import { useSessionRecovery } from "../lib/session";
+import { BlockedPage } from "./BlockedPage";
+import { SignedOutBanner } from "./SignInAgain";
 
-/** The layout around every page. The full sidebar and search come with the admin API (ACT-46). */
+/** The layout around every page. The full sidebar and search come in ACT-46's second phase. */
 export function AppShell() {
+  const auth = useAuthState();
+  useSessionRecovery();
+  // Refused, or signed out with nothing to show yet: one full-page message (lib/auth.ts).
+  if (auth.block) return <BlockedPage block={auth.block} />;
   return (
     <div className="om-shell">
       <Header />
       <Main>
+        {/* Signed out: the page stays as it was, with what was typed (lib/auth.ts). */}
+        {auth.signedOut ? <SignedOutBanner /> : null}
         <Outlet />
       </Main>
     </div>

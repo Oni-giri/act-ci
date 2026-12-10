@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   frontend:
-    name: "Frontend: type check, unit tests, build and size"
+    name: "Frontend: type check, API types, unit tests, build and size"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -27,6 +27,8 @@ jobs:
         run: npm ci
       - name: Type check
         run: npm run typecheck
+      - name: API types match the admin API's schema
+        run: npm run api-types -- --check
       - name: Unit tests
         run: npm test
       - name: Build

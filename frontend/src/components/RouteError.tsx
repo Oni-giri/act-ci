@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { isRouteErrorResponse, useRouteError } from "react-router";
+import { useAppBlock } from "../lib/auth";
 import { browser } from "../lib/browser";
 import { isChunkLoadError, reloadOnceForMissingChunk } from "../lib/build";
 import { isLoginRedirect } from "../lib/data";
 import { AppLink } from "../lib/links";
+import { SessionRecovery } from "../lib/session";
+import { BlockedPage } from "./BlockedPage";
 
 export function RouteError() {
   const error = useRouteError();
   const chunkError = isChunkLoadError(error);
   const [decision, setDecision] = useState<{ error: unknown; reloading: boolean } | null>(null);
   const tried = useRef<unknown>(undefined);
+  const block = useAppBlock();
 
   // A missing code file usually means Act-CI was upgraded while this tab was open: reload once
   // per build per tab, and never without sessionStorage. Writing storage and reloading are side
@@ -19,6 +23,17 @@ export function RouteError() {
     tried.current = error;
     setDecision({ error, reloading: reloadOnceForMissingChunk(browser.sessionStorage(), () => browser.reload()) });
   }, [error, chunkError]);
+
+  // Signed out or refused while loading a page: the same full-page message as AppShell's, which
+  // checks again on focus too (AppShell isn't there to do it).
+  if (block) {
+    return (
+      <>
+        <SessionRecovery />
+        <BlockedPage block={block} />
+      </>
+    );
+  }
 
   const gaveUp = decision !== null && decision.error === error && !decision.reloading;
   if (chunkError && !gaveUp) {

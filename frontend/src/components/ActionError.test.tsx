@@ -64,6 +64,17 @@ describe("ActionError", () => {
     expect(link.getAttribute("target")).toBeNull(); // same tab; middle-click still opens a new one
     expect(reload).not.toHaveBeenCalled();
   });
+
+  it("for Act-CI's own 401, links to its login page in a new tab, returning here", async () => {
+    const view = await render(<ActionError error={new ApiError(401, "Admin login required", "login_required")} />);
+    const alert = view.querySelector("[role=alert]")!;
+    expect(alert.textContent).toContain("Your login has ended, so this wasn't saved.");
+    const link = alert.querySelector("a")!;
+    expect(link.textContent).toBe("Sign in again");
+    expect(link.getAttribute("href")).toBe("/login?next=%2Frepos%3Fedit%3D3");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener");
+  });
 });
 
 describe("a form whose action hits a login redirect", () => {

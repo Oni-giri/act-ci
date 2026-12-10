@@ -1,0 +1,1635 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Act-CI admin API",
+    "version": "1"
+  },
+  "paths": {
+    "/admin/api/session": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Session",
+        "description": "A CSRF token for changes, and what the app needs to know about the server.\n\nKeeps a valid CSRF cookie's value (makes a new one only when it's missing or malformed), so\ntabs that ask at the same time all get tokens that work, and sets it again either way so its\nexpiry moves on: a tab that stays open keeps a working cookie.",
+        "operationId": "admin_session",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSession"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/shell": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Shell",
+        "description": "The sidebar's repos and counts, the same as the pages' sidebar (sync: a worker thread).",
+        "operationId": "admin_shell",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminShell"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Run Details",
+        "description": "Polled: the run, its jobs and steps, without reading any log (sync: a worker thread).",
+        "operationId": "admin_run_details",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRunDetails"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/runs/{run_id}/report": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Run Report",
+        "description": "The failures summary and kept artifacts, fetched once: it reads every log.",
+        "operationId": "admin_run_report",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRunReport"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/runs/{run_id}/logs": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Run Logs",
+        "description": "New log text for the listed steps: ``steps`` is a JSON list of\n``{\"job_id\", \"step_id\", \"cursor\"}``, with the cursor a previous response gave, or null.",
+        "operationId": "admin_run_logs",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "steps",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 23320,
+              "title": "Steps"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminStepLogs"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AdminError": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "description": "What went wrong, for the app to act on: login_required (401), access_refused, bearer_rejected, csrf_invalid, origin_rejected (403), not_found, method_not_allowed, invalid_request (422), internal_error (500), and others."
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AdminFieldError"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fields",
+            "description": "Only on invalid_request (422): the fields that failed."
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "code"
+        ],
+        "title": "AdminError",
+        "description": "Every ``/admin/api`` error."
+      },
+      "AdminFieldError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Loc"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Msg"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "AdminFieldError",
+        "description": "One field that failed validation. Never includes the submitted value."
+      },
+      "AdminRun": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "repo": {
+            "type": "string",
+            "title": "Repo"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha"
+          },
+          "workflow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow"
+          },
+          "event": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event"
+          },
+          "private": {
+            "type": "boolean",
+            "title": "Private"
+          },
+          "has_overlay": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Overlay"
+          },
+          "has_replacement_workflow": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Replacement Workflow"
+          },
+          "overlay_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlay Files"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "passed",
+              "failed",
+              "cancelled",
+              "timed_out"
+            ],
+            "title": "Status"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "wait_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wait Reason"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "queue_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Seconds"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Seconds"
+          },
+          "triggered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggered By"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
+          "replaced_by_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaced By Run Id"
+          },
+          "resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunResourceMetricsView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial",
+            "description": "True when only some jobs ran (a job was chosen), so a pass is not a full pass.",
+            "default": false
+          },
+          "reused": {
+            "type": "boolean",
+            "title": "Reused",
+            "description": "True when nothing ran: the result was copied from an identical recent pass.",
+            "default": false
+          },
+          "reused_from_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reused From Run Id"
+          },
+          "merged_into_existing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Into Existing",
+            "description": "Set on a trigger response when an identical queued run was returned instead of a new one."
+          },
+          "rerun_of_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerun Of Run Id",
+            "description": "Set when this partial run reruns a failed job of that run."
+          },
+          "partial_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partial Reason",
+            "description": "Why the run is partial, e.g. 'partial — reruns failed jobs of run run_…'."
+          },
+          "reruns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RerunLinkView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reruns",
+            "description": "Single-run reads only: the runs that rerun this run's failed jobs."
+          },
+          "schedule_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Id",
+            "description": "The schedule that started this run (ACT-39), or null."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "repo",
+          "ref",
+          "commit_sha",
+          "workflow",
+          "event",
+          "private",
+          "status",
+          "exit_code",
+          "created_at",
+          "started_at",
+          "finished_at",
+          "duration_seconds"
+        ],
+        "title": "AdminRun",
+        "description": "``/api/v1``'s run, with its statuses listed."
+      },
+      "AdminRunDetails": {
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/AdminRun"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/AdminRunJob"
+            },
+            "type": "array",
+            "title": "Jobs"
+          },
+          "replacement_workflow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacement Workflow",
+            "description": "Masked."
+          },
+          "masker_tag": {
+            "type": "string",
+            "title": "Masker Tag"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run",
+          "jobs",
+          "replacement_workflow",
+          "masker_tag"
+        ],
+        "title": "AdminRunDetails"
+      },
+      "AdminRunJob": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "job_name": {
+            "type": "string",
+            "title": "Job Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "failed",
+              "cancelled",
+              "skipped"
+            ],
+            "title": "Status"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/AdminRunStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "job_name",
+          "status",
+          "steps"
+        ],
+        "title": "AdminRunJob"
+      },
+      "AdminRunReport": {
+        "properties": {
+          "failures": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunFailuresResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failures_text": {
+            "type": "string",
+            "title": "Failures Text"
+          },
+          "artifacts": {
+            "$ref": "#/components/schemas/RunArtifactsView"
+          }
+        },
+        "type": "object",
+        "required": [
+          "failures",
+          "failures_text",
+          "artifacts"
+        ],
+        "title": "AdminRunReport"
+      },
+      "AdminRunStep": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "job_name": {
+            "type": "string",
+            "title": "Job Name"
+          },
+          "step_id": {
+            "type": "string",
+            "title": "Step Id"
+          },
+          "step_name": {
+            "type": "string",
+            "title": "Step Name"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "failed",
+              "cancelled",
+              "skipped"
+            ],
+            "title": "Status"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Seconds"
+          },
+          "log_chars": {
+            "type": "integer",
+            "title": "Log Chars"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "job_name",
+          "step_id",
+          "step_name",
+          "stage",
+          "status",
+          "exit_code",
+          "started_at",
+          "finished_at",
+          "duration_seconds",
+          "log_chars"
+        ],
+        "title": "AdminRunStep"
+      },
+      "AdminSession": {
+        "properties": {
+          "csrf_token": {
+            "type": "string",
+            "title": "Csrf Token",
+            "description": "Send it as X-CSRF-Token with every request that changes data."
+          },
+          "password_login": {
+            "type": "boolean",
+            "title": "Password Login",
+            "description": "True when ACT_CI_ADMIN_PASSWORD is set, so signing out makes sense."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "build_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Id",
+            "description": "The web interface build the server has, or null without one."
+          }
+        },
+        "type": "object",
+        "required": [
+          "csrf_token",
+          "password_login",
+          "version",
+          "build_id"
+        ],
+        "title": "AdminSession"
+      },
+      "AdminShell": {
+        "properties": {
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/ShellRepo"
+            },
+            "type": "array",
+            "title": "Repos"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ShellCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "repos",
+          "counts"
+        ],
+        "title": "AdminShell"
+      },
+      "AdminStepLog": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "step_id": {
+            "type": "string",
+            "title": "Step Id"
+          },
+          "found": {
+            "type": "boolean",
+            "title": "Found"
+          },
+          "deferred": {
+            "type": "boolean",
+            "title": "Deferred",
+            "description": "Not read this time: ask again with the same cursor."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "reset": {
+            "type": "boolean",
+            "title": "Reset",
+            "description": "Replace the step's text with this text instead of adding it."
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete"
+          },
+          "log_chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Log Chars"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "step_id",
+          "found",
+          "deferred",
+          "text",
+          "reset",
+          "cursor",
+          "complete",
+          "log_chars"
+        ],
+        "title": "AdminStepLog"
+      },
+      "AdminStepLogs": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "passed",
+              "failed",
+              "cancelled",
+              "timed_out"
+            ],
+            "title": "Status"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/AdminStepLog"
+            },
+            "type": "array",
+            "title": "Steps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "status",
+          "steps"
+        ],
+        "title": "AdminStepLogs"
+      },
+      "ContainerPeakView": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "image": {
+            "type": "string",
+            "title": "Image",
+            "default": ""
+          },
+          "peak_ram_bytes": {
+            "type": "integer",
+            "title": "Peak Ram Bytes",
+            "description": "Highest sampled RAM in use (Docker's figure, without inactive page cache).",
+            "default": 0
+          },
+          "peak_cpu_percent": {
+            "type": "number",
+            "title": "Peak Cpu Percent",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ContainerPeakView"
+      },
+      "FailedStepView": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "job": {
+            "type": "string",
+            "title": "Job"
+          },
+          "step_id": {
+            "type": "string",
+            "title": "Step Id"
+          },
+          "step": {
+            "type": "string",
+            "title": "Step"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "failed_tests": {
+            "type": "integer",
+            "title": "Failed Tests",
+            "default": 0
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "job",
+          "step_id",
+          "step",
+          "status"
+        ],
+        "title": "FailedStepView"
+      },
+      "FailedTestView": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "job": {
+            "type": "string",
+            "title": "Job"
+          },
+          "step": {
+            "type": "string",
+            "title": "Step"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error",
+            "default": ""
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": ""
+          },
+          "artifact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "job",
+          "step",
+          "name"
+        ],
+        "title": "FailedTestView"
+      },
+      "RerunLinkView": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "status"
+        ],
+        "title": "RerunLinkView",
+        "description": "A run that reruns a failed job of another run (ACT-37)."
+      },
+      "RunArtifactFileView": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "artifact": {
+            "type": "string",
+            "title": "Artifact",
+            "description": "The artifact's name, as the workflow gave it."
+          },
+          "path": {
+            "type": "string",
+            "title": "Path",
+            "description": "The file's path inside the artifact."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "download_url": {
+            "type": "string",
+            "title": "Download Url",
+            "description": "Path on this server that downloads the file. API and MCP clients send their bearer token with it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "artifact",
+          "path",
+          "size_bytes",
+          "download_url"
+        ],
+        "title": "RunArtifactFileView",
+        "description": "One file kept from a run's ``actions/upload-artifact`` uploads (ACT-36)."
+      },
+      "RunArtifactsView": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "keeping_enabled": {
+            "type": "boolean",
+            "title": "Keeping Enabled",
+            "description": "Whether this server keeps new runs' artifacts (ACT_CI_ARTIFACTS_MAX_MB)."
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/RunArtifactFileView"
+            },
+            "type": "array",
+            "title": "Files"
+          },
+          "total_bytes": {
+            "type": "integer",
+            "title": "Total Bytes",
+            "default": 0
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "description": "True if a size limit or a full disk stopped some files being kept.",
+            "default": false
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "download_allowed": {
+            "type": "boolean",
+            "title": "Download Allowed",
+            "description": "Whether this token may download the files. Viewer tokens can only list them unless the server sets ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD=1, because Act-CI can't hide secrets inside artifact files.",
+            "default": true
+          },
+          "kept_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At",
+            "description": "When they'll be deleted (UTC), or null if they don't expire."
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "keeping_enabled",
+          "files"
+        ],
+        "title": "RunArtifactsView"
+      },
+      "RunFailuresResponse": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "repo": {
+            "type": "string",
+            "title": "Repo"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "private": {
+            "type": "boolean",
+            "title": "Private"
+          },
+          "failed_tests": {
+            "items": {
+              "$ref": "#/components/schemas/FailedTestView"
+            },
+            "type": "array",
+            "title": "Failed Tests"
+          },
+          "failed_tests_total": {
+            "type": "integer",
+            "title": "Failed Tests Total"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "formats": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Formats"
+          },
+          "failed_steps": {
+            "items": {
+              "$ref": "#/components/schemas/FailedStepView"
+            },
+            "type": "array",
+            "title": "Failed Steps"
+          },
+          "incomplete": {
+            "type": "boolean",
+            "title": "Incomplete",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "repo",
+          "status",
+          "private",
+          "failed_tests",
+          "failed_tests_total",
+          "truncated",
+          "formats",
+          "failed_steps"
+        ],
+        "title": "RunFailuresResponse"
+      },
+      "RunResourceMetricsView": {
+        "properties": {
+          "slot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot Id"
+          },
+          "queue_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Seconds"
+          },
+          "run_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Seconds"
+          },
+          "peak_ram_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Ram Bytes"
+          },
+          "peak_cpu_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Cpu Percent"
+          },
+          "cpu_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Seconds"
+          },
+          "sample_count": {
+            "type": "integer",
+            "title": "Sample Count",
+            "default": 0
+          },
+          "measurement_source": {
+            "type": "string",
+            "title": "Measurement Source",
+            "default": "sampled_docker_stats"
+          },
+          "sampled": {
+            "type": "boolean",
+            "title": "Sampled",
+            "default": true
+          },
+          "oom_killed": {
+            "type": "boolean",
+            "title": "Oom Killed",
+            "default": false
+          },
+          "requested_ram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Ram Mb"
+          },
+          "requested_cpus": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Cpus"
+          },
+          "ram_limit_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ram Limit Source"
+          },
+          "cpu_limit_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Limit Source"
+          },
+          "sampled_peak_ram_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampled Peak Ram Bytes",
+            "description": "Highest sampled RAM in use across all containers, without inactive page cache. peak_ram_bytes is the cgroup peak when measurement_source is cgroup_v2, which also counts page cache."
+          },
+          "containers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ContainerPeakView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Containers",
+            "description": "Sampled peaks per container, highest RAM first (single-run details only)."
+          }
+        },
+        "type": "object",
+        "title": "RunResourceMetricsView"
+      },
+      "ShellCounts": {
+        "properties": {
+          "runs": {
+            "type": "integer",
+            "title": "Runs",
+            "description": "Runs counted: the newest 500 at most."
+          },
+          "needs_you": {
+            "type": "integer",
+            "title": "Needs You"
+          },
+          "needs_you_failed": {
+            "type": "boolean",
+            "title": "Needs You Failed",
+            "description": "True when Needs you has an unresolved failure: show its count, in red."
+          },
+          "repos": {
+            "type": "integer",
+            "title": "Repos"
+          },
+          "active_tokens": {
+            "type": "integer",
+            "title": "Active Tokens"
+          },
+          "blocked_requests": {
+            "type": "integer",
+            "title": "Blocked Requests",
+            "description": "Among the newest 200 activity entries."
+          }
+        },
+        "type": "object",
+        "required": [
+          "runs",
+          "needs_you",
+          "needs_you_failed",
+          "repos",
+          "active_tokens",
+          "blocked_requests"
+        ],
+        "title": "ShellCounts"
+      },
+      "ShellRepo": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "color": {
+            "type": "string",
+            "enum": [
+              "sky",
+              "pink",
+              "amber"
+            ],
+            "title": "Color"
+          },
+          "run_count": {
+            "type": "integer",
+            "title": "Run Count",
+            "description": "Its runs among the newest 500."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "color",
+          "run_count"
+        ],
+        "title": "ShellRepo"
+      }
+    }
+  }
+}
