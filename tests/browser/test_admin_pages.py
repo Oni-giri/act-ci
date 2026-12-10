@@ -483,3 +483,106 @@ def test_impact_period_settings_and_estimate(admin_app: LiveApp, open_page: Any)
     page.go_back()
     page.wait_for_url(re.compile(r"/impact$"))
     assert page.get_by_label("Last").input_value() == "30"
+
+
+# ---- Review fixes ----
+
+
+def test_the_new_token_is_gone_after_a_full_page_load_and_back(admin_app: LiveApp,
+                                                                open_page: Any) -> None:
+    page, _ = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
+    page.get_by_label("Token name").fill("bfcache-agent")
+    page.get_by_role("button", name="Create token").click()
+    value = page.locator("#new-token-value").inner_text().strip()
+    assert value.startswith("actci_")
+    # Runs is still a server page: a full page load, then Back (the back/forward cache).
+    page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^Runs")).click()
+    page.wait_for_url(f"{admin_app.url}/runs")
+    page.go_back()
+    page.get_by_role("heading", name="API tokens", exact=True).wait_for()
+    page.get_by_role("row", name=re.compile("bfcache-agent")).wait_for()
+    assert page.locator("#new-token-value").count() == 0
+    assert value not in page.content()
+
+
+def test_focus_stays_in_the_row_after_token_actions(admin_app: LiveApp, open_page: Any) -> None:
+    svc = admin_app.app.state.service
+    meta, _ = svc.create_token(name="focus-op", role="operator")
+    page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
+    row = page.get_by_role("row", name=re.compile("focus-op"))
+    row.get_by_label("Queue priority for focus-op").fill("5")
+    row.get_by_label("Queue priority for focus-op").press("Enter")
+    page.get_by_text("Queue settings saved for focus-op").wait_for()
+    assert page.evaluate("document.activeElement.getAttribute('aria-label') || document.activeElement.title") in (
+        "Queue priority", "Save queue limits for focus-op")
+    assert row.get_by_label("Queue priority for focus-op").input_value() == "5"
+    hold = row.get_by_role("button", name=re.compile("focus-op: Hold to revoke"))
+    assert "(press and hold Space or Enter)" in (hold.text_content() or "")
+    hold.focus()
+    page.keyboard.down("Enter")
+    page.wait_for_timeout(1600)
+    page.keyboard.up("Enter")
+    page.get_by_text("Token focus-op revoked").wait_for()
+    page.wait_for_function("document.activeElement && document.activeElement.textContent === 'Revoked'")
+    # Errors are shown in their own row.
+    other, _ = svc.create_token(name="err-op", role="operator")
+    page.reload()
+    err_row = page.get_by_role("row", name=re.compile("err-op"))
+    err_row.get_by_label("Max active runs for err-op").fill("1.5")
+    err_row.get_by_label("Max active runs for err-op").evaluate("el => el.form.noValidate = true")
+    err_row.get_by_role("button", name="Save queue limits for err-op").click()
+    alert = page.get_by_role("alert").filter(has_text="Max active runs must be a whole number")
+    alert.wait_for()
+    _expected_422(watch)
+    assert alert.count() == 1
+
+
+def test_activity_past_the_end_links_back(admin_app: LiveApp, open_page: Any) -> None:
+    page, _ = _open(open_page, f"{admin_app.url}/activity?offset=100000", "Activity log")
+    total = admin_app.app.state.db.count_audit_logs()
+    page.get_by_text(f"Nothing this far back: the log has {total} entries.").wait_for()
+    page.get_by_role("link", name="Newest entries").click()
+    page.wait_for_url(f"{admin_app.url}/activity")
+    page.locator("table tbody tr").first.wait_for()
+    # Paging to the last page by keyboard: focus never falls to the page's top.
+    page.goto(f"{admin_app.url}/activity?limit=10")
+    page.locator("table tbody tr").first.wait_for()
+    assert page.get_by_role("link", name="Newer").count() == 0
+    older = page.get_by_role("link", name="Older")
+    older.focus()
+    page.keyboard.press("Enter")
+    page.get_by_text(re.compile(r"Showing 11–20 of")).wait_for()
+    newer = page.get_by_role("link", name="Newer")
+    newer.focus()
+    page.keyboard.press("Enter")
+    page.get_by_text(re.compile(r"Showing 1–10 of")).wait_for()
+    page.wait_for_function("document.activeElement && document.activeElement !== document.body")
+
+
+def test_backup_form_gets_a_fresh_token_and_the_error_can_be_dismissed(admin_app: LiveApp,
+                                                                       open_page: Any) -> None:
+    page, _ = _open(open_page, f"{admin_app.url}/backup", "Backup")
+    # A token from a page left open too long: the form still works.
+    page.locator("form[action='/backup/download'] input[name=csrf_token]").evaluate(
+        "el => { el.value = 'expired-token'; }")
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download backup").click()
+    assert download.value.suggested_filename.endswith(".tar.gz")
+    page.get_by_role("status").filter(has_text="The backup is made").wait_for(timeout=10_000)
+    # The server's error comes back in the address: shown once, dismissable, then gone from it.
+    page.goto(f"{admin_app.url}/backup?flash=The+backup+failed%3A+disk+full")
+    alert = page.get_by_role("alert").filter(has_text="The backup failed: disk full")
+    alert.wait_for()
+    page.wait_for_url(f"{admin_app.url}/backup")
+    alert.get_by_role("button", name="Dismiss").click()
+    assert page.get_by_role("alert").filter(has_text="disk full").count() == 0
+
+
+def test_github_secret_fields_ask_password_managers_to_stay_away(admin_app: LiveApp,
+                                                                  open_page: Any) -> None:
+    page, _ = _open(open_page, f"{admin_app.url}/github", "GitHub")
+    for field in ("read_token", "status_token", "webhook_secret"):
+        el = page.locator(f"input[name={field}]")
+        assert el.get_attribute("type") == "password"
+        assert el.get_attribute("autocomplete") == "new-password"
+        assert el.get_attribute("data-lpignore") == "true"
