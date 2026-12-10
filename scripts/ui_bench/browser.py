@@ -271,7 +271,7 @@ class Bench:
                     )
                 page.wait_for_timeout(250)
             return [
-                {"server_ms": r.server_ms, "body_bytes": r.body_bytes, "status": r.status}
+                {"server_ms": r.server_ms, "body_bytes": r.body_bytes, "status": r.status, "path": r.path}
                 for r in found[warmup:wanted]
             ]
         finally:

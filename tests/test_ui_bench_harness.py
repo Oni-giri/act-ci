@@ -7,6 +7,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import platform
 import re
 import time
 from pathlib import Path
@@ -299,27 +300,41 @@ def test_idle_rss_asks_the_process_to_collect_then_reads_its_memory() -> None:
     assert len(result["rss_mib_samples"]) == 2 and result["rss_mib_median"] > 10
 
 
-def test_server_process_serves_seeds_grows_and_reports_its_own_memory() -> None:
+GLIBC = platform.libc_ver()[0] == "glibc"
+
+
+def test_server_process_serves_seeds_grows_and_reports_its_own_memory(tmp_path: Path) -> None:
     """Act-CI in its own process: the harness drives it over the control pipe and reads its RSS."""
     from scripts.ui_bench.process import ServerProcess
 
-    server = ServerProcess(app_factory="act_ci.app:create_app", runs=20, grow_chars=512,
-                           grow_interval=0.2, keep=[r"^/runs/[^/]+/live$"])
+    # A factory that prints to stdout must not break the control pipe.
+    factory = tmp_path / "noisy.py"
+    factory.write_text(
+        "from act_ci.app import create_app\n"
+        "def make(settings):\n    print('hello from the factory')\n    return create_app(settings)\n",
+        encoding="utf-8",
+    )
+    server = ServerProcess(app_factory=f"{factory}:make", runs=20, grow_chars=512,
+                           grow_interval=0.2, keep=[r"^/admin/api/runs/[^/]+$"])
     try:
         assert server.pid != os.getpid() and server.counts["runs"] == 20
         assert server.ids["live_run"] and len(server.live_steps) == 2
         since = server.timing.now()
-        for path in ("/healthz", f"/runs/{server.ids['live_run']}/live"):
+        for path in ("/healthz", f"/admin/api/runs/{server.ids['live_run']}"):
             conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
             conn.request("GET", path)
             resp = conn.getresponse()
             body = resp.read()
             conn.close()
-        [record] = server.timing.matching([r"/live$", r"^/healthz$"], since)
-        assert record.path.endswith("/live") and record.body_bytes == len(body) and record.server_ms > 0
+            assert resp.status == 200, path
+        [record] = server.timing.matching([r"^/admin/api/runs/", r"^/healthz$"], since)
+        assert record.path.startswith("/admin/api/runs/") and record.body_bytes == len(body)
+        assert record.server_ms > 0
 
+        with pytest.raises(RuntimeError, match="unknown command"):
+            server.call("nonsense")
         step = server.live_steps[1]
-        before = server.step_chars(step)
+        before = server.step_chars(step)  # still usable after an error
         server.top_up(step, before + 10_000)
         assert server.step_chars(step) >= before + 10_000
         server.grower_start()
@@ -328,7 +343,31 @@ def test_server_process_serves_seeds_grows_and_reports_its_own_memory() -> None:
         assert server.appended_chars > 0
 
         rss = idle_rss(server.pid, server.collect, settle_seconds=0, samples=1)
-        assert rss["malloc_trim"] is True and rss["rss_mib_median"] > 10
+        assert rss["malloc_trim"] is GLIBC and rss["rss_mib_median"] > 10
+        data_dir = Path(server._tmp.name)
+        assert data_dir.is_dir()
     finally:
         server.stop()
     assert server._proc.returncode == 0
+    assert not data_dir.exists()
+
+
+def test_server_process_exits_when_the_harness_goes_away() -> None:
+    from scripts.ui_bench.process import ServerProcess
+
+    server = ServerProcess(app_factory="act_ci.app:create_app", runs=20, grow_chars=512,
+                           grow_interval=1, keep=[])
+    try:
+        server._proc.stdin.close()
+        assert server._proc.wait(timeout=30) == 0
+    finally:
+        server.kill()
+
+
+def test_server_process_reports_a_factory_that_fails(tmp_path: Path) -> None:
+    from scripts.ui_bench.process import ServerProcess
+
+    factory = tmp_path / "broken.py"
+    factory.write_text("def make(settings):\n    raise RuntimeError('no app today')\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="no app today"):
+        ServerProcess(app_factory=f"{factory}:make", runs=20, grow_chars=512, grow_interval=1, keep=[])

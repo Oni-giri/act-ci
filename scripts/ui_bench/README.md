@@ -24,8 +24,9 @@ A full run takes about 5 minutes. It writes `results.json` (every sample) and `s
 (tables) to `--out`. Don't commit results.
 
 The harness starts Act-CI in a separate Python process (`child.py`, a fresh interpreter), with
-temporary data, on a free `127.0.0.1` port. That process also seeds the data and runs the log
-growth; the harness drives it with one-line JSON commands on its stdin and stdout. Playwright
+temporary data, on a free `127.0.0.1` port. Another short-lived process seeds the data first, so
+seeding leaves nothing in the server's memory. The server process runs the log growth; the
+harness drives it with one-line JSON commands on its stdin and stdout. Playwright
 runs in the harness's own process, so it doesn't share memory or the Python lock with Act-CI. The runner, scheduler and image cleanup are off, and the Docker address
 points to a socket that doesn't exist, so it never touches Docker. The browser can only reach
 `127.0.0.1`: other hosts fail at once, so results don't depend on the network. The pages
@@ -43,7 +44,7 @@ Options:
 | `--grow-chars`, `--grow-interval` | 1024, 1.5 | New log output per tick, and seconds between ticks |
 | `--ui` / `--pages-file` | `jinja` | Page definitions: `pages/<ui>.json`, or any file |
 | `--runs` | 200 | Runs in the test data |
-| `--app-factory` | `act_ci.app:create_app` | `module:callable` or `path/to/file.py:callable` that takes `Settings` and returns the app. Called in the server process, for example to register pages first |
+| `--app-factory` | `act_ci.app:create_app` | `module:callable` or `path/to/file.py:callable` that takes `Settings` and returns the app. Called in the seeding and server processes, for example to register pages first. A file path is relative to the current folder |
 
 Check the machine is quiet first (`uptime`). The load average is saved with the results; if it
 was high, run again. Compare runs only with the same data, browser and machine.
@@ -86,7 +87,10 @@ The measures:
 - `live`: opens a page with a `poll` list and lets it run. For each live-update request (path
   matches a `poll` pattern): the response body size in bytes as the server sent it (the app
   doesn't compress), and the server time from receiving the request to sending the last byte.
-  The server process keeps these figures only for paths that match a `poll` pattern.
+  The server process keeps these figures only for paths that match a `poll` pattern. Both UIs
+  poll `/admin/api/runs/<id>` and then `/admin/api/runs/<id>/logs`, so each update counts as
+  two requests; each sample has its `path`. Results from before ACT-43 counted the Jinja page's
+  one `/runs/<id>/live` request and aren't comparable.
   Also records the growing step's size before and after.
 - `rss`: the Act-CI server process's resident memory while idle, in MiB. The process collects
   garbage and hands freed memory back to the system when the harness asks; after 3 s the harness
