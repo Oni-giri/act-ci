@@ -972,8 +972,10 @@ FIRST_LOADS = [
 
 
 def test_first_loads_use_every_preload_and_read_each_thing_once(site: Seeded, browser: Any) -> None:
-    """ACT-51: index.html asks the browser to preload the page's first reads; the app's own
-    requests must reuse them (one request each, none unused), on every page and kind of run."""
+    """ACT-51: index.html asks Chromium to preload the page's first reads; the app's own requests
+    must reuse them (one request each, none unused), on every page and kind of run. Firefox and
+    WebKit wouldn't reuse them, so they get no data hints: still one request per read."""
+    chromium = browser.browser_type.name == "chromium"
     opened = []
     for kind, value in FIRST_LOADS:
         url = f"{site.url}/runs/{site.ids[value]}" if kind == "run" else f"{site.url}{value}"
@@ -993,9 +995,17 @@ def test_first_loads_use_every_preload_and_read_each_thing_once(site: Seeded, br
         hinted = page.evaluate(
             "() => [...document.querySelectorAll('link[rel=preload][as=fetch]')].map((l) => l.href)"
         )
-        assert hinted, url
         counts = {read: reads.count(read) for read in reads}
         assert {read: n for read, n in counts.items() if n > 1} == {}, url
+        assert any(read.endswith("/admin/api/session") for read in reads), url
+        # The code and CSS hints go to every engine.
+        assert page.evaluate("() => document.querySelectorAll('link[rel=modulepreload]').length"), url
+        if not chromium:
+            assert hinted == [], url
+            watch.check()
+            context.close()
+            continue
+        assert hinted, url
         assert set(hinted) <= set(reads), url
         if "/runs/run_" in url and any(url.endswith(site.ids[k]) for k in ("failed", "logs", "passed")):
             # An ended run: its report, actions and open steps' logs came with the page.

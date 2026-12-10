@@ -235,9 +235,15 @@ asked for earlier:
   `<head>`: `modulepreload` and stylesheet links for the page's chunks, and
   `<link rel="preload" as="fetch" crossorigin>` for its reads (the page's own only for an address
   without a query string, whose reads depend on it). Hints only: no data goes into `index.html`.
-  The app's `fetch` reuses them because it asks for the same URL with the same mode and
+  Chromium's `fetch` reuses them because the app asks for the same URL with the same mode and
   credentials. An unused preload is a console warning (and fails the browser tests), so list only
   reads the page always makes.
+- The data hints go to Chromium-based browsers only (`spa.reuses_fetch_preloads`, from the
+  `User-Agent`). Firefox reuses a fetch preload only for the default cache mode and
+  `redirect: "follow"` (the app needs `no-store` and `manual`), and WebKit never reuses one, so
+  there every read would reach the server twice. Those engines get the code and CSS hints only,
+  and the app's own early requests (`lib/boot.ts`). `index.html` varies on `User-Agent`, and its
+  ETag says which variant it is.
 - Reads that depend on the data come from a server-side provider
   (`app.state.spa.add_preload_provider(route, provider)`). Run details has one
   (`admin_api.run_page_preloads`): for a run that has ended, its report, its actions and its open

@@ -18,6 +18,9 @@ which the Content Security Policy allows by hash.
   ``preload`` map: the page's code and CSS, and the ``/admin/api`` reads the app makes as soon as
   it starts (the session, the sidebar, and the page's own data when the address has no query
   string). Hints only: no data goes into index.html. The app's first requests reuse them.
+  The data hints go to Chromium-based browsers only (``reuses_fetch_preloads``): Firefox and
+  WebKit never reuse a fetch preload for the app's requests, so they'd read everything twice.
+  The response varies on ``User-Agent``, and so does its ETag.
 """
 
 from __future__ import annotations
@@ -144,6 +147,18 @@ MISSING_BUILD_HEADERS = {
 }
 
 
+def reuses_fetch_preloads(user_agent: str | None) -> bool:
+    """Whether this browser's fetch() reuses ``<link rel="preload" as="fetch" crossorigin>``.
+
+    Only Chromium does (Chrome, Edge, Opera, Brave, ...: their User-Agent has "Chrome/"). Firefox
+    reuses it only for a fetch with the default cache mode and ``redirect: "follow"``, and the app
+    needs ``redirect: "manual"`` and ``no-store`` (frontend/src/lib/api.ts); WebKit never reuses a
+    CORS-mode fetch preload. There, each hinted read would reach the server twice. Chrome, Edge
+    and Firefox on iOS are WebKit and say "CriOS/", "EdgiOS/" or "FxiOS/" instead.
+    """
+    return "Chrome/" in (user_agent or "")
+
+
 def check_admin_access(request: Request) -> None:
     """The admin access check for the app's pages and files.
 
@@ -229,10 +244,6 @@ class SpaBuild:
     # browser asks for code first (it runs first) and data last (it's needed only after that).
     hints_at: int = 0
 
-    @property
-    def etag(self) -> str:
-        return f'"{self.build_id}"'
-
     def match_page(self, path: str) -> tuple[PagePreload, dict[str, str]] | None:
         """The app page at this URL (decoded path) and its parameters, or None."""
         for page in self.preloads:
@@ -241,26 +252,33 @@ class SpaBuild:
                 return page, match.groupdict()
         return None
 
-    def index_for(self, path: str, query: bool, extra: Sequence[str] = ()) -> bytes:
+    def index_for(
+        self, path: str, query: bool, extra: Sequence[str] = (), data: bool = True
+    ) -> bytes:
         """index.html for this page URL (decoded path), with its preload hints.
 
         ``query``: the address has a query string, so the page's own reads depend on it and
         aren't preloaded. ``extra``: more /admin/api reads (paths after /admin/api) from the
-        page's preload provider (SpaServer.add_preload_provider). Without ``extra`` the body
-        depends only on the build, the path and ``query``, so the build's ETag holds for each URL.
+        page's preload provider (SpaServer.add_preload_provider). ``data``: add the /admin/api
+        reads at all (``reuses_fetch_preloads``); without, only the code and CSS hints. The body
+        depends on the build, the path, ``query``, ``data`` and ``extra``: see ``page_etag``.
         """
-        hints = self.preload_hints(path, query, extra)
+        hints = self.preload_hints(path, query, extra, data)
         if not hints:
             return self.index_html
         return self.index_html[: self.hints_at] + hints.encode("utf-8") + self.index_html[self.hints_at :]
 
-    def preload_hints(self, path: str, query: bool, extra: Sequence[str] = ()) -> str:
+    def preload_hints(
+        self, path: str, query: bool, extra: Sequence[str] = (), data: bool = True
+    ) -> str:
         found = self.match_page(path)
         if found is None:
             return ""
         page, params = found
         links = [f'<link rel="modulepreload" crossorigin href="{_attr(APP_URL + f)}">' for f in page.js]
         links.extend(f'<link rel="stylesheet" crossorigin href="{_attr(APP_URL + f)}">' for f in page.css)
+        if not data:
+            return "".join(links)
         urls = [self._fill(item, params) for item in (*page.layout_data, *(() if query else page.data))]
         urls.extend(extra)
         for url in urls:
@@ -291,9 +309,15 @@ def _has_dot_segment(url: str) -> bool:
     return any(part.lower().replace("%2e", ".") in ("", ".", "..") for part in parts)
 
 
-def _extra_etag(build_id: str, extra: Sequence[str]) -> str:
+def page_etag(build_id: str, data: bool, extra: Sequence[str] = ()) -> str:
+    """index.html's ETag: the build's own without data hints; with them, a variant of it, which
+    also follows the provider's reads (they depend on the data, not only on the build)."""
+    if not data:
+        return f'"{build_id}"'
+    if not extra:
+        return f'"{build_id}-fetch"'
     digest = hashlib.sha256("\n".join(extra).encode("utf-8")).hexdigest()[:16]
-    return f'"{build_id}-{digest}"'
+    return f'"{build_id}-fetch-{digest}"'
 
 
 def _attr(value: str) -> str:
@@ -778,20 +802,26 @@ class SpaServer:
             )
         path = request.scope["path"]
         query = bool(request.scope.get("query_string"))
-        # The provider reads the database: in a worker thread, like the API's sync routes.
-        extra = () if query else await run_in_threadpool(self._extra_preloads, request, build, path)
-        # Hints from the provider depend on the data, not only on the build.
-        etag = build.etag if not extra else _extra_etag(build.build_id, extra)
+        data = reuses_fetch_preloads(request.headers.get("user-agent"))
+        # The provider reads the database: in a worker thread, like the API's sync routes. Only
+        # when its reads would be hinted.
+        extra = (
+            await run_in_threadpool(self._extra_preloads, request, build, path)
+            if data and not query
+            else ()
+        )
+        etag = page_etag(build.build_id, data, extra)
         headers = {
             "Cache-Control": INDEX_CACHE_CONTROL,
             "ETag": etag,
+            "Vary": "User-Agent",
             "Content-Security-Policy": build.csp,
             BUILD_HEADER: build.build_id,
             **SECURITY_HEADERS,
         }
         if _etag_matches(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers=headers)
-        body = build.index_for(path, query, extra)
+        body = build.index_for(path, query, extra, data)
         return Response(body, media_type="text/html", headers=headers)
 
     def _extra_preloads(self, request: Request, build: SpaBuild, path: str) -> tuple[str, ...]:

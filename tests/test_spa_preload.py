@@ -33,6 +33,12 @@ PRELOAD = {
     },
 }
 PARAM_PATTERNS = {"item": "[a-z0-9 _-]{1,20}"}
+# Data hints go to Chromium-based browsers only (spa.reuses_fetch_preloads).
+CHROME_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+FETCH_ETAG = f'"{BUILD_ID}-fetch"'
 
 
 def write_preload_build(dist: Path, preload: dict | None = None, patterns: dict | None = None) -> Path:
@@ -48,7 +54,7 @@ def write_preload_build(dist: Path, preload: dict | None = None, patterns: dict 
 @pytest.fixture
 def client(test_settings, tmp_path: Path):
     app = make_app(test_settings, write_preload_build(tmp_path / "dist"))
-    with TestClient(app) as c:
+    with TestClient(app, headers={"User-Agent": CHROME_UA}) as c:
         yield c
 
 
@@ -74,7 +80,8 @@ def test_static_page_hints(client: TestClient) -> None:
     # crossorigin (credentials "same-origin"), as the app's fetch() does, or they aren't reused.
     assert head_end(resp).endswith("</head><body><div id=\"root\"></div></body></html>")
     assert head_end(resp).count('rel="preload" as="fetch" crossorigin href=') == 3
-    assert resp.headers["etag"] == f'"{BUILD_ID}"'
+    assert resp.headers["etag"] == FETCH_ETAG
+    assert resp.headers["vary"] == "User-Agent"
 
 
 def test_a_query_string_drops_the_pages_own_reads_only(client: TestClient) -> None:
@@ -104,7 +111,7 @@ def test_values_the_app_may_not_load_get_no_data_preload(client: TestClient, val
 def test_pages_without_a_preload_entry_get_plain_index(test_settings, tmp_path: Path) -> None:
     preload = {k: v for k, v in PRELOAD.items() if k == "/spa-test"}
     app = make_app(test_settings, write_preload_build(tmp_path / "dist", preload))
-    with TestClient(app) as c:
+    with TestClient(app, headers={"User-Agent": CHROME_UA}) as c:
         resp = c.get("/spa-test/abc")
         assert hints(resp) == []
         assert head_end(resp) == "</head><body><div id=\"root\"></div></body></html>"
@@ -175,16 +182,16 @@ def test_a_provider_adds_reads_and_its_own_etag(test_settings, tmp_path: Path) -
         seen.append(dict(params))
         return [f"/things/{params['item']}/report"] if params["item"] != "none" else []
 
-    with TestClient(provider_app(test_settings, tmp_path, provider)) as c:
+    with TestClient(provider_app(test_settings, tmp_path, provider), headers={"User-Agent": CHROME_UA}) as c:
         resp = c.get("/spa-test/abc")
         assert hints(resp)[-1] == ("preload", "/admin/api/things/abc/report")
         etag = resp.headers["etag"]
-        assert re.fullmatch(rf'"{BUILD_ID}-[0-9a-f]{{16}}"', etag)
-        # The ETag follows the hints: the build's own one no longer matches, this one does.
-        assert c.get("/spa-test/abc", headers={"If-None-Match": f'"{BUILD_ID}"'}).status_code == 200
+        assert re.fullmatch(rf'"{BUILD_ID}-fetch-[0-9a-f]{{16}}"', etag)
+        # The ETag follows the hints: the page's usual one no longer matches, this one does.
+        assert c.get("/spa-test/abc", headers={"If-None-Match": FETCH_ETAG}).status_code == 200
         assert c.get("/spa-test/abc", headers={"If-None-Match": etag}).status_code == 304
-        # No extra reads: the build's ETag, as for every other page.
-        assert c.get("/spa-test/none").headers["etag"] == f'"{BUILD_ID}"'
+        # No extra reads: the same ETag as every other page.
+        assert c.get("/spa-test/none").headers["etag"] == FETCH_ETAG
         # Not for other pages, and not with a query string (the provider isn't even asked).
         seen.clear()
         c.get("/spa-test")
@@ -196,7 +203,8 @@ def test_a_failing_provider_only_loses_its_hints(test_settings, tmp_path: Path, 
     def provider(request, params):
         raise RuntimeError("database is locked")
 
-    with TestClient(provider_app(test_settings, tmp_path, provider)) as c, caplog.at_level(logging.ERROR):
+    app = provider_app(test_settings, tmp_path, provider)
+    with TestClient(app, headers={"User-Agent": CHROME_UA}) as c, caplog.at_level(logging.ERROR):
         resp = c.get("/spa-test/abc")
         assert resp.status_code == 200
         assert hints(resp) == [
@@ -204,7 +212,7 @@ def test_a_failing_provider_only_loses_its_hints(test_settings, tmp_path: Path, 
             ("preload", "/admin/api/things/abc"),
             ("preload", "/admin/api/things/abc/more"),
         ]
-        assert resp.headers["etag"] == f'"{BUILD_ID}"'
+        assert resp.headers["etag"] == FETCH_ETAG
     assert "Preload hints for /spa-test/:item failed" in caplog.text
 
 
@@ -212,11 +220,95 @@ def test_a_failing_provider_only_loses_its_hints(test_settings, tmp_path: Path, 
     "bad", ['/x"><script>alert(1)</script>', "//evil.example/x", "x", "/a b", "/a\nb", "/../x", "/a/%2E%2e/x"]
 )
 def test_a_provider_returning_something_odd_is_ignored(test_settings, tmp_path: Path, caplog, bad: str) -> None:
-    with TestClient(provider_app(test_settings, tmp_path, lambda r, p: ["/ok", bad])) as c:
+    app = provider_app(test_settings, tmp_path, lambda r, p: ["/ok", bad])
+    with TestClient(app, headers={"User-Agent": CHROME_UA}) as c:
         resp = c.get("/spa-test/abc")
         assert ("preload", "/admin/api/ok") not in hints(resp)
         assert "<script>alert" not in resp.text
     assert "aren't /admin/api paths" in caplog.text
+
+
+# ---- Data hints for Chromium only: Firefox and WebKit would read everything twice ----
+
+FIREFOX_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+SAFARI_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "Version/18.1 Safari/605.1.15"
+)
+IOS_CHROME_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1"
+)
+IOS_FIREFOX_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "FxiOS/133.0 Mobile/15E148 Safari/605.1.15"
+)
+EDGE_UA = CHROME_UA + " Edg/131.0.0.0"
+HEADLESS_CHROME_UA = CHROME_UA.replace("Chrome/", "HeadlessChrome/")
+
+
+@pytest.mark.parametrize(
+    "ua,reuses",
+    [
+        (CHROME_UA, True),
+        (EDGE_UA, True),
+        (HEADLESS_CHROME_UA, True),
+        (FIREFOX_UA, False),
+        (SAFARI_UA, False),
+        (IOS_CHROME_UA, False),
+        (IOS_FIREFOX_UA, False),
+        ("", False),
+        (None, False),
+        ("curl/8.5.0", False),
+    ],
+)
+def test_only_chromium_reuses_fetch_preloads(ua, reuses: bool) -> None:
+    assert spa.reuses_fetch_preloads(ua) is reuses
+
+
+@pytest.mark.parametrize("ua", [FIREFOX_UA, SAFARI_UA, IOS_CHROME_UA, None])
+def test_other_browsers_get_the_code_and_css_hints_only(test_settings, tmp_path: Path, ua) -> None:
+    calls = []
+
+    def provider(request, params):
+        calls.append(params)
+        return ["/things/abc/report"]
+
+    headers = {} if ua is None else {"User-Agent": ua}
+    with TestClient(provider_app(test_settings, tmp_path, provider), headers=headers) as c:
+        resp = c.get("/spa-test")
+        assert hints(resp) == [
+            ("modulepreload", "/ui-assets/app/assets/unhashed.js"),
+            ("stylesheet", "/ui-assets/app/assets/index-Zz_9-xYw.css"),
+        ]
+        assert 'as="fetch"' not in resp.text
+        assert resp.headers["etag"] == f'"{BUILD_ID}"'
+        assert resp.headers["vary"] == "User-Agent"
+        # The provider's database read is skipped: none of its reads would go out.
+        resp = c.get("/spa-test/abc")
+        assert hints(resp) == [] and resp.headers["etag"] == f'"{BUILD_ID}"'
+        assert calls == []
+
+
+def test_each_variant_has_its_own_etag(test_settings, tmp_path: Path) -> None:
+    """A cached copy of one variant never revalidates as the other (a browser whose User-Agent
+    changed, or a shared cache): Chromium's hints must not reach Firefox, nor the reverse."""
+    with TestClient(provider_app(test_settings, tmp_path, lambda r, p: ["/things/abc/report"])) as c:
+        chrome = c.get("/spa-test/abc", headers={"User-Agent": CHROME_UA})
+        firefox = c.get("/spa-test/abc", headers={"User-Agent": FIREFOX_UA})
+        assert chrome.text != firefox.text
+        assert chrome.headers["etag"] != firefox.headers["etag"]
+        for ua, own, other in (
+            (CHROME_UA, chrome.headers["etag"], firefox.headers["etag"]),
+            (FIREFOX_UA, firefox.headers["etag"], chrome.headers["etag"]),
+        ):
+            revalidated = c.get("/spa-test/abc", headers={"User-Agent": ua, "If-None-Match": own})
+            assert revalidated.status_code == 304
+            assert revalidated.headers["vary"] == "User-Agent"
+            assert c.get("/spa-test/abc", headers={"User-Agent": ua, "If-None-Match": other}).status_code == 200
+        # The same for a page without provider reads.
+        chrome, firefox = (c.get("/spa-test", headers={"User-Agent": ua}) for ua in (CHROME_UA, FIREFOX_UA))
+        assert chrome.headers["etag"] == FETCH_ETAG and firefox.headers["etag"] == f'"{BUILD_ID}"'
 
 
 # ---- Built files kept in memory ----
@@ -282,7 +374,7 @@ def test_the_provider_runs_off_the_event_loop(test_settings, tmp_path: Path) -> 
         threads.append(threading.get_ident())
         return []
 
-    with TestClient(provider_app(test_settings, tmp_path, provider)) as c:
+    with TestClient(provider_app(test_settings, tmp_path, provider), headers={"User-Agent": CHROME_UA}) as c:
         loop_thread = c.portal.call(threading.get_ident)
         assert c.get("/spa-test/abc").status_code == 200
     assert threads and threads[0] != loop_thread
