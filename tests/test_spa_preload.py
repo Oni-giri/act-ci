@@ -33,6 +33,8 @@ PRELOAD = {
     },
 }
 PARAM_PATTERNS = {"item": "[a-z0-9 _-]{1,20}"}
+# The fake build lists the app's real routes too (tests/spa_build.py), so the server serves both.
+ALL_PAGES = [*spa.SPA_PAGE_PATTERNS, *PAGES]
 # Data hints go to Chromium-based browsers only (spa.reuses_fetch_preloads).
 CHROME_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -142,7 +144,7 @@ def test_a_bad_preload_map_makes_the_build_damaged(
 ) -> None:
     dist = write_preload_build(tmp_path / "dist", preload, patterns)
     with pytest.raises(spa.BuildError, match=message):
-        spa.load_build(dist, PAGES)
+        spa.load_build(dist, ALL_PAGES)
 
 
 @pytest.mark.parametrize("key", ["preload", "param_patterns"])
@@ -153,7 +155,7 @@ def test_a_manifest_without_the_preload_fields_is_damaged(tmp_path: Path, key: s
     del manifest[key]
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(spa.BuildError):
-        spa.load_build(dist, PAGES)
+        spa.load_build(dist, ALL_PAGES)
 
 
 def test_the_entry_must_load_in_head(tmp_path: Path) -> None:
@@ -163,7 +165,7 @@ def test_the_entry_must_load_in_head(tmp_path: Path) -> None:
     script = '<script type="module" crossorigin src="/ui-assets/app/assets/index-AbCd1234.js"></script>'
     index.write_text(html.replace(script, "").replace("</body>", script + "</body>"), encoding="utf-8")
     with pytest.raises(spa.BuildError, match="<head>"):
-        spa.load_build(dist, PAGES)
+        spa.load_build(dist, ALL_PAGES)
 
 
 # ---- Preload providers: reads that depend on the data ----

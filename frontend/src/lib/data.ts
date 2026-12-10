@@ -225,7 +225,7 @@ export function useSession() {
 export const SHELL_POLL_MS = 30_000;
 export const shellQuery = queryOptions(polling(getQuery("/admin/api/shell"), SHELL_POLL_MS));
 
-/** The sidebar's repos and counts, the same numbers as the server's pages. */
+/** The sidebar's repos and counts. */
 export function useShell() {
   return useQuery(shellQuery);
 }

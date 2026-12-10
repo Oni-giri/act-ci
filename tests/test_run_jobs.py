@@ -6,7 +6,6 @@ import asyncio
 import dataclasses
 import json
 import os
-import re
 import sqlite3
 import stat
 from pathlib import Path
@@ -14,13 +13,15 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.app import create_app
 from act_ci.config import Settings, load_settings
 from act_ci.db import Database
 from act_ci.models import TriggerRunRequest, ValidationApiError
 from act_ci.runner import RunnerWorker
 from act_ci.service import validate_job_id
-from act_ci.ui_routes import ADMIN_PRINCIPAL, _filter_attention_runs
+from act_ci.admin_views import filter_attention_runs
+from act_ci.ui_routes import ADMIN_PRINCIPAL
 from tests.conftest import init_local_git_fixture
 
 
@@ -50,10 +51,13 @@ def _app_with_repo(tmp_path: Path, **overrides):
     return app, op_token, viewer_token
 
 
-def _csrf(html: str) -> str:
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m is not None
-    return m.group(1)
+_SAME_SITE = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+
+
+def _admin(client: TestClient) -> dict[str, str]:
+    """Headers of a change sent by the admin app: same site, with the session's CSRF token."""
+    token = client.get("/admin/api/session").json()["csrf_token"]
+    return {**_SAME_SITE, CSRF_HEADER: token}
 
 
 @pytest.mark.parametrize("job", ["test", "_build", "unit-tests_2", "A" * 100])
@@ -187,28 +191,40 @@ def test_mcp_trigger_run_accepts_job(tmp_path: Path) -> None:
     assert len(app.state.service.db.list_runs()) == 1
 
 
-def test_ui_trigger_with_job_and_partial_labels(tmp_path: Path) -> None:
-    app, _, _ = _app_with_repo(tmp_path)
+def test_admin_trigger_with_job_and_partial_fields(tmp_path: Path) -> None:
+    app, op_token, _ = _app_with_repo(tmp_path)
+    svc = app.state.service
     with TestClient(app) as client:
-        page = client.get("/runs")
-        assert 'name="job"' in page.text
+        body = {"repo": "repo-a", "ref": "main", "job": "e2e"}
+        # CSRF is required, and a bearer token can't use the admin route.
+        resp = client.post("/admin/api/runs", json=body, headers=_SAME_SITE)
+        assert (resp.status_code, resp.json()["code"]) == (403, "csrf_invalid")
         resp = client.post(
-            "/runs/trigger",
-            data={"csrf_token": _csrf(page.text), "repo": "repo-a", "ref": "main", "job": "e2e"},
-            follow_redirects=False,
+            "/admin/api/runs",
+            json=body,
+            headers={**_admin(client), "Authorization": f"Bearer {op_token}"},
         )
-        assert resp.status_code == 303
-        run_id = resp.headers["location"].rsplit("/", 1)[1]
-        assert app.state.service.db.get_run(run_id)["job_filter"] == "e2e"
+        assert resp.status_code == 403
+        # Unsafe job names are refused and never echoed.
+        for bad in ("--privileged", "-W/etc/passwd", "a b"):
+            resp = client.post(
+                "/admin/api/runs", json={**body, "job": bad}, headers=_admin(client)
+            )
+            assert resp.status_code == 422, bad
+            assert bad not in resp.text
+        assert svc.db.list_runs() == []
 
-        detail = client.get(f"/runs/{run_id}").text
-        assert "Partial run" in detail
-        assert "only some jobs ran" in detail
-        # Re-running keeps the same job.
-        assert '<input type="hidden" name="job" value="e2e">' in detail
+        resp = client.post("/admin/api/runs", json=body, headers=_admin(client))
+        assert resp.status_code == 200
+        run_id = resp.json()["run"]["id"]
+        assert resp.json()["run"]["job"] == "e2e" and resp.json()["run"]["partial"] is True
+        assert svc.db.get_run(run_id)["job_filter"] == "e2e"
 
-        listing = client.get("/runs").text
-        assert "Partial" in listing and ">e2e<" in listing
+        # Run details shows the run as partial, and Re-run commit sends the same job back.
+        detail = client.get(f"/admin/api/runs/{run_id}").json()["run"]
+        assert detail["partial"] is True and detail["job"] == "e2e"
+        listed = {r["id"]: r for r in client.get("/admin/api/runs").json()["runs"]}
+        assert listed[run_id]["partial"] is True and listed[run_id]["job"] == "e2e"
 
 
 def test_private_partial_run_hides_job_name_but_not_partial_from_viewers(tmp_path: Path) -> None:
@@ -237,13 +253,13 @@ def test_partial_pass_does_not_clear_needs_you(tmp_path: Path) -> None:
     svc.db.finish_run(partial.id, status="passed", exit_code=0)
 
     rows = svc.db.list_runs()
-    assert [r["id"] for r in _filter_attention_runs(rows)] == [failed.id]
+    assert [r["id"] for r in filter_attention_runs(rows)] == [failed.id]
     views = svc.list_runs(ADMIN_PRINCIPAL)
-    assert [r.id for r in _filter_attention_runs(views)] == [failed.id]
+    assert [r.id for r in filter_attention_runs(views)] == [failed.id]
 
     full = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="repo-a", ref="main"))
     svc.db.finish_run(full.id, status="passed", exit_code=0)
-    assert _filter_attention_runs(svc.db.list_runs()) == []
+    assert filter_attention_runs(svc.db.list_runs()) == []
 
 
 def test_callback_says_the_run_was_partial(tmp_path: Path) -> None:

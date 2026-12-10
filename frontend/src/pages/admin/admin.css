@@ -1,5 +1,5 @@
-/* The admin pages (API tokens, Activity log, Backup, GitHub, Impact). Bundled with their code;
-   the server's pages keep the same rules inline in templates/base.html. Phone layout below 860px. */
+/* The admin pages (API tokens, Activity log, Backup, GitHub, Impact). Bundled with their code.
+   Phone layout below 860px. */
 
 .act-adm {
   width: 100%;

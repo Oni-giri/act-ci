@@ -7,7 +7,7 @@ import { isDark, setTheme, themeChoice, THEME_KEY } from "./theme";
 import { holdToast, MAX_TOASTS, resetToasts, toast, TOAST_MS, toastItems } from "./toasts";
 
 describe("nav", () => {
-  it("lists the server pages' items in their order", () => {
+  it("lists the sidebar's items in their order", () => {
     expect(NAV.map((n) => n.label)).toEqual([
       "Runs",
       "Needs you",
@@ -20,7 +20,7 @@ describe("nav", () => {
     ]);
   });
 
-  it("finds the active item and repo from the address, as base.html does", () => {
+  it("finds the active item and repo from the address", () => {
     expect(activeNav("/runs", "")).toBe("runs");
     expect(activeNav("/runs", "?status=attention")).toBe("attention");
     expect(activeNav("/runs", "?status=failed&repo=api")).toBe("runs");

@@ -23,7 +23,7 @@ from act_ci.models import TriggerRunRequest
 from act_ci.ui_routes import ADMIN_PRINCIPAL
 from scripts.ui_bench.seed import FAILURE_TEXT
 from tests.browser.conftest import LiveApp, start_live_app
-from tests.browser.test_shell import DESKTOP, PHONE, Watch, _axe, _no_sideways_scroll, _shot
+from tests.browser.test_shell import DESKTOP, PHONE, Watch, _axe, _no_sideways_scroll, _shot, grant_clipboard
 
 
 def expect(*args: Any, **kwargs: Any) -> Any:
@@ -142,7 +142,7 @@ def _seed(s: Seeded) -> None:
 
 
 @pytest.fixture(scope="module")
-def site() -> Iterator[Seeded]:
+def site(browser_name: str) -> Iterator[Seeded]:
     with start_live_app(artifacts_max_mb=50) as live:
         s = Seeded(live)
         _seed(s)
@@ -445,7 +445,8 @@ def test_clear_old_logs_with_hold_to_confirm(site: Seeded, open_page: Any) -> No
     days = dialog.get_by_label("Clear logs of runs that finished more than")
     days.wait_for()
     assert days.input_value() == "30"
-    options = days.locator("option").all_inner_texts()
+    # Text content, not inner text: Playwright's Firefox crashes laying out these options.
+    options = days.locator("option").all_text_contents()
     assert [o.split(" ")[0] for o in options] == ["7", "30", "90", "180", "365"]
     assert "1 run" in options[1]
     assert "Logs take" in dialog.inner_text()
@@ -887,8 +888,10 @@ def test_opening_a_2mib_step_is_smooth_and_renders_only_visible_lines(site: Seed
     assert size > 2_090_000
     init = """
       window.__long = [];
-      new PerformanceObserver((list) => { for (const e of list.getEntries()) window.__long.push(e.duration); })
-        .observe({ type: 'longtask', buffered: true });
+      // Only Chromium reports long tasks; other engines check the rest.
+      if (PerformanceObserver.supportedEntryTypes.includes('longtask'))
+        new PerformanceObserver((list) => { for (const e of list.getEntries()) window.__long.push(e.duration); })
+          .observe({ type: 'longtask', buffered: true });
     """
     page, _ = open_page(f"{site.url}/runs/{run_id}", init=init)
     _toggle(page, "1").wait_for()
@@ -908,7 +911,7 @@ def test_opening_a_2mib_step_is_smooth_and_renders_only_visible_lines(site: Seed
     middle = box.locator(".act-log-line").first.inner_text()
     assert re.match(r"\d{7} x+", middle) and not middle.startswith("0000000")
     assert box.locator(".act-log-line").count() < 200
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    grant_clipboard(page.context)
     _step(page, "1").get_by_role("button", name="Copy log").click()
     page.wait_for_timeout(300)
     copied = page.evaluate("navigator.clipboard.readText()")
@@ -950,6 +953,9 @@ def test_run_details_accessibility_and_phone_layout(site: Seeded, open_page: Any
         page, _ = open_page(f"{site.url}/runs/{site.ids[key]}", scheme=scheme, wait=re.compile("^alpha"))
         page.locator(".act-step").first.wait_for()
         page.locator("pre").first.wait_for()
+        # Step rows are laid out in a row with gaps, not run together.
+        assert page.locator(".act-step-btn").first.evaluate(
+            "el => [getComputedStyle(el).display, getComputedStyle(el).columnGap]") == ["flex", "10px"]
         _no_sideways_scroll(page)
         assert _axe(page) == []
         _shot(page, f"run-{key}-desktop-{scheme}")

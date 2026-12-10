@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from act_ci.spa import HASHED_CACHE_CONTROL
+from tests.browser.test_shell import Watch
 
 pytestmark = pytest.mark.browser
 
@@ -39,22 +40,22 @@ def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
     context = browser.new_context()
     context.add_init_script(INIT_SCRIPT)
     page = context.new_page()
-    errors: list[str] = []
-    page.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
-    page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+    watch = Watch(page)  # the not-found page's own 404 status isn't counted as an error
     responses: dict[str, Any] = {}
     page.on("response", lambda r: responses.setdefault(r.url, r))
     requested: list[str] = []
     page.on("request", lambda r: requested.append(r.url))
 
-    # A deep link loads index.html, then the not-found page lazily.
-    first = page.goto(f"{live_app.url}/spa-smoke/deep")
-    assert first is not None and first.status == 200
+    # An unknown deep link loads index.html with status 404, then the not-found page lazily,
+    # inside the shell.
+    first = page.goto(f"{live_app.url}/no-such-page/deep")
+    assert first is not None and first.status == 404
     headers = first.all_headers()
     assert "sha256-" in headers["content-security-policy"]
-    assert headers["cache-control"] == "no-cache"
+    assert headers["cache-control"] == "no-store"  # a real page's is no-cache (test_page_urls)
     page.get_by_role("heading", name="Page not found").wait_for()
     assert page.title() == "Page not found · Act-CI"
+    assert page.get_by_role("navigation", name="Main").is_visible()
 
     # The theme script ran (so its CSP hash is right) before the body existed.
     assert page.evaluate("window.__themeAtBody") == "dark"
@@ -75,7 +76,7 @@ def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
     # Back returns to the deep link without a reload, and refresh loads it again.
     page.go_back()
     page.get_by_role("heading", name="Page not found").wait_for()
-    assert page.url == f"{live_app.url}/spa-smoke/deep"
+    assert page.url == f"{live_app.url}/no-such-page/deep"
     assert page.evaluate("window.__sameDocument") is True
     page.reload()
     page.get_by_role("heading", name="Page not found").wait_for()
@@ -101,18 +102,18 @@ def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
 
     # Nothing was blocked (no outside requests), and the console is clean.
     assert page.evaluate("window.__csp") == []
-    assert errors == []
+    watch.check()
     context.close()
 
 
 def test_theme_follows_the_saved_setting_and_defaults_to_auto(live_app: Any, browser: Any) -> None:
     context = browser.new_context(color_scheme="dark")
     page = context.new_page()
-    page.goto(f"{live_app.url}/spa-theme")
-    page.get_by_role("heading", name="Page not found").wait_for()
+    page.goto(f"{live_app.url}/backup")
+    page.get_by_role("heading", name="Backup", exact=True).wait_for()
     assert page.evaluate("document.documentElement.dataset.theme") == "auto"
     page.evaluate("localStorage.setItem('om-theme', 'light')")
     page.reload()
-    page.get_by_role("heading", name="Page not found").wait_for()
+    page.get_by_role("heading", name="Backup", exact=True).wait_for()
     assert page.evaluate("document.documentElement.dataset.theme") == "light"
     context.close()

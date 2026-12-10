@@ -256,9 +256,9 @@ export function useSaveImpactSettings(days: number) {
   );
 }
 
-// ---- Formatting (as the server's pages show them) ----
+// ---- Formatting ----
 
-/** Round half away from zero, like Jinja's round(0, 'common'). */
+/** Round half away from zero. */
 function roundCommon(value: number): number {
   return Math.sign(value) * Math.round(Math.abs(value));
 }

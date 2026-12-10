@@ -31,63 +31,26 @@ from act_ci.spa import (
     validate_page_pattern,
 )
 
-THEME_SCRIPT = '\n  (function () { document.documentElement.setAttribute("data-theme", "dark"); })();\n'
-BUILD_ID = "0123456789abcdef0123"
-JS = b"console.log('app');\n" * 200
-CSS = b"body { color: red; }\n" * 100
-PAGES = ["/spa-test", "/spa-test/{item}"]
-# The same pages as the app's routes (React Router syntax), as the build manifest lists them.
-ROUTES = ["/spa-test", "/spa-test/:item"]
-ENTRY = "assets/index-AbCd1234.js"
-EARLY = "assets/early-Ee12Rr34.js"
+from tests.spa_build import (  # noqa: E402 - the fake build is shared with conftest.py
+    BUILD_ID,
+    CSS,
+    EARLY,
+    ENTRY,
+    JS,
+    PAGES,
+    ROUTES,
+    THEME_SCRIPT,
+)
+from tests import spa_build  # noqa: E402
 
 
-def write_build(
-    dist: Path,
-    *,
-    build: str = BUILD_ID,
-    theme: str = THEME_SCRIPT,
-    routes: list[str] | None = None,
-) -> Path:
-    assets = dist / "assets"
-    assets.mkdir(parents=True, exist_ok=True)
-    (dist / "index.html").write_text(
-        "<!doctype html><html><head><meta charset=\"utf-8\">"
-        f"<meta name=\"act-ci-build\" content=\"{build}\">"
-        f"<script>{theme}</script>"
-        '<script type="module" crossorigin src="/ui-assets/app/assets/index-AbCd1234.js"></script>'
-        '</head><body><div id="root"></div></body></html>',
-        encoding="utf-8",
-    )
-    (assets / "index-AbCd1234.js").write_bytes(JS)
-    (assets / "index-AbCd1234.js.gz").write_bytes(gzip.compress(JS))
-    (assets / "index-Zz_9-xYw.css").write_bytes(CSS)
-    (assets / "index-Zz_9-xYw.css.gz").write_bytes(gzip.compress(CSS))
-    (assets / "logo-Qq12Ww34.svg").write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
-    (assets / "unhashed.js").write_bytes(b"1;")
-    (assets / "early-Ee12Rr34.js").write_bytes(b"(()=>{})();")
-    (dist / "build-manifest.json").write_text(
-        json.dumps(manifest_for(build=build, theme=theme, routes=routes)),
-        encoding="utf-8",
-    )
-    return dist
+def write_build(dist: Path, *, routes: list[str] | None = None, **kwargs) -> Path:
+    """The shared fake build, listing this file's extra test pages (PAGES) too by default."""
+    return spa_build.write_build(dist, routes=ROUTES if routes is None else routes, **kwargs)
 
 
-def manifest_for(
-    *, build: str = BUILD_ID, theme: str = THEME_SCRIPT, routes: list[str] | None = None
-) -> dict:
-    return {
-        "build_id": build,
-        "theme_script_sha256": script_hash(theme),
-        "entry": ENTRY,
-        "first_load_js": [ENTRY, EARLY],
-        "early": EARLY,
-        "lazy_js": ["assets/unhashed.js"],
-        "css": ["assets/index-Zz_9-xYw.css"],
-        "routes": list(ROUTES if routes is None else routes),
-        "preload": {},
-        "param_patterns": {},
-    }
+def manifest_for(*, routes: list[str] | None = None, **kwargs) -> dict:
+    return spa_build.manifest_for(routes=ROUTES if routes is None else routes, **kwargs)
 
 
 @pytest.fixture
@@ -120,12 +83,88 @@ def is_index(resp) -> bool:
 # ---- index.html ----
 
 
-def test_no_page_urls_by_default_so_jinja_keeps_every_page(client: TestClient) -> None:
-    assert SPA_PAGE_PATTERNS == ()
-    assert client.app.state.spa.page_patterns == []
-    resp = client.get("/runs")
-    assert resp.status_code == 200
-    assert "om-sidebar" in resp.text and not is_index(resp)
+def test_the_app_serves_every_admin_page(client: TestClient) -> None:
+    """ACT-50: every admin page is the app, at the URL the Jinja page had, query strings included."""
+    assert SPA_PAGE_PATTERNS == (
+        "/",
+        "/runs",
+        "/runs/{run_id}",
+        "/repos",
+        "/repos/{repo_id}/limits",
+        "/repos/{repo_id}/schedules",
+        "/impact",
+        "/tokens",
+        "/github",
+        "/activity",
+        "/backup",
+    )
+    assert client.app.state.spa.page_patterns == list(SPA_PAGE_PATTERNS)
+    for url in (
+        "/",
+        "/runs?repo=web&status=failed",
+        "/runs/0123abcd",
+        "/repos?edit=3",
+        "/repos/3/limits",
+        "/repos/3/schedules",
+        "/impact?days=30",
+        "/tokens",
+        "/github",
+        "/activity?limit=50&offset=100",
+        "/backup?flash=Saved",
+    ):
+        resp = client.get(url)
+        assert resp.status_code == 200 and is_index(resp), url
+        assert resp.headers["cache-control"] == "no-cache", url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/runs/trigger",
+        "/runs/clear-logs",
+        "/queue/drain",
+        "/runs/abc/cancel",
+        "/runs/abc/run-again",
+        "/runs/abc/rerun-failed",
+        "/repos",
+        "/repos/1/edit",
+        "/repos/1/delete",
+        "/repos/git-credential",
+        "/repos/clear-cache",
+        "/repos/1/limits",
+        "/repos/1/limits/accept",
+        "/repos/1/schedules",
+        "/repos/1/schedules/2/edit",
+        "/repos/1/schedules/2/delete",
+        "/impact/settings",
+        "/tokens",
+        "/tokens/1/revoke",
+        "/tokens/1/queue",
+        "/github/settings",
+        "/github/webhook-settings",
+        "/github/repos/1",
+        "/github/commits/1/approve",
+    ],
+)
+def test_the_old_form_posts_are_gone(client: TestClient, url: str) -> None:
+    """Every Jinja form POST was replaced by /admin/api and removed: nothing changes, even with a
+    valid CSRF token, and no page is served."""
+    session = client.get("/admin/api/session").json()
+    resp = client.post(
+        url,
+        data={"csrf_token": session["csrf_token"], "name": "x", "days": "30", "draining": "1"},
+        headers={"Origin": "http://testserver"},
+    )
+    assert resp.status_code in (404, 405), (url, resp.status_code)
+    assert not is_index(resp), url
+
+
+def test_the_old_live_endpoint_is_gone(client: TestClient) -> None:
+    resp = client.get("/runs/abc/live")
+    assert resp.status_code == 404 and resp.json() == {"detail": "Not Found"}
+    # A browser asking for it gets the app's not-found page, as for any unknown URL.
+    page = client.get("/runs/abc/live", headers={"Accept": "text/html"})
+    assert page.status_code == 404 and is_index(page)
 
 
 def test_index_is_served_for_page_urls_with_csp_and_no_cache(spa_client: TestClient) -> None:
@@ -204,8 +243,9 @@ def test_missing_build_returns_503_and_the_api_keeps_working(
     svc = app.state.service
     _, token = svc.create_token(name="agent", role="viewer")
     with TestClient(app) as c:
-        resp = c.get("/spa-test")
-        assert resp.status_code == 503
+        for url in ("/spa-test", *(u.replace("{run_id}", "x").replace("{repo_id}", "1") for u in SPA_PAGE_PATTERNS)):
+            resp = c.get(url)
+            assert resp.status_code == 503, url
         assert "web interface isn't built" in resp.text
         assert "<script" not in resp.text
         assert resp.headers["cache-control"] == "no-store"
@@ -221,8 +261,12 @@ def test_missing_build_returns_503_and_the_api_keeps_working(
         )
         assert mcp.status_code == 200 and "result" in mcp.json()
         assert c.get("/ui-assets/app/assets/index-AbCd1234.js").status_code == 404
-        # The Jinja pages don't need the build.
-        assert c.get("/runs").status_code == 200
+        # The server routes that stay don't need the build.
+        assert c.get("/login", follow_redirects=False).status_code == 303
+        assert c.get("/admin/api/session").status_code == 200
+        # Unknown URLs are a plain 404 without a build.
+        unknown = c.get("/totally-unknown", headers={"Accept": "text/html"})
+        assert unknown.status_code == 404 and unknown.json() == {"detail": "Not Found"}
 
 
 DAMAGED_MANIFESTS = {
@@ -437,15 +481,71 @@ def test_existing_ui_assets_still_work(spa_client: TestClient) -> None:
         ("GET", "/ui-assets/nope.js"),
         ("GET", "/ui-assets/app/spa-test"),
         ("GET", "/ui-assets/spa-test"),
-        ("GET", "/spa-test/a/b"),
-        ("GET", "/totally-unknown"),
+        ("GET", "/ui-assets/omakase/nope.css"),
+        ("GET", "/healthz/x"),
+        ("GET", "/login/x"),
+        ("GET", "/logout"),
+        ("GET", "/backup/download"),
+        ("GET", "/backup/download/x"),
         ("POST", "/spa-test"),
+        ("POST", "/totally-unknown"),
+        ("PUT", "/runs"),
     ],
 )
 def test_unknown_urls_never_get_index(spa_client: TestClient, method: str, url: str) -> None:
     resp = spa_client.request(method, url, headers={"Accept": "text/html"})
     assert resp.status_code in (401, 404, 405), (url, resp.status_code)
     assert not is_index(resp), url
+
+
+@pytest.mark.parametrize(
+    "url", ["/totally-unknown", "/spa-test/a/b", "/runs/abc/def", "/repos/1/nope", "/a/b/c?x=1"]
+)
+def test_unknown_page_urls_get_the_apps_not_found_page(spa_client: TestClient, url: str) -> None:
+    """A browser asking for an unknown URL gets index.html with a 404, so the app shows its
+    "Page not found" page inside the shell, with the same headers as a page."""
+    resp = spa_client.get(url, headers={"Accept": "text/html,application/xhtml+xml;q=0.9"})
+    assert resp.status_code == 404, (url, resp.status_code)
+    assert is_index(resp)
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["content-security-policy"] == content_security_policy(script_hash(THEME_SCRIPT))
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["x-act-ci-build"] == BUILD_ID
+    head = spa_client.head(url, headers={"Accept": "text/html"})
+    assert head.status_code == 404 and head.content == b""
+
+
+def test_unknown_urls_stay_json_for_other_clients(spa_client: TestClient) -> None:
+    for accept in (None, "application/json", "*/*"):
+        headers = {"Accept": accept} if accept else {}
+        resp = spa_client.get("/totally-unknown", headers=headers)
+        assert resp.status_code == 404 and resp.json() == {"detail": "Not Found"}, accept
+
+
+def test_unknown_page_urls_check_access_first(test_settings: Settings, dist: Path) -> None:
+    # Signed out (password login on): the login page, returning to the URL afterwards.
+    app = make_app(dataclasses.replace(test_settings, admin_password_env="pw-" + "x" * 30), dist)
+    with TestClient(app) as c:
+        resp = c.get("/totally-unknown?x=1", headers={"Accept": "text/html"}, follow_redirects=False)
+        assert resp.status_code == 303
+        assert resp.headers["location"] == "/login?next=%2Ftotally-unknown%3Fx%3D1"
+    # Refused without a password, and bearer tokens: the plain 404, never the app.
+    app = make_app(test_settings, dist)
+    with TestClient(app, client=("192.168.1.20", 5000)) as c:
+        resp = c.get("/totally-unknown", headers={"Accept": "text/html"})
+        assert resp.status_code == 404 and not is_index(resp)
+    with TestClient(app) as c:
+        resp = c.get(
+            "/totally-unknown", headers={"Accept": "text/html", "Authorization": "Bearer act_x"}
+        )
+        assert resp.status_code == 404 and not is_index(resp)
+
+
+def test_unknown_page_urls_with_a_damaged_build_are_a_plain_404(spa_client: TestClient) -> None:
+    spa_client.app.state.spa.add_pages(["/not-in-the-app"])  # now the build doesn't match
+    resp = spa_client.get("/totally-unknown", headers={"Accept": "text/html"})
+    assert resp.status_code == 404 and not is_index(resp)
 
 
 @pytest.mark.parametrize(
@@ -481,16 +581,14 @@ def test_real_page_patterns_are_allowed(pattern: str) -> None:
     assert validate_page_pattern(pattern) == pattern
 
 
-def test_page_url_does_not_swallow_downloads(test_settings: Settings, tmp_path: Path) -> None:
-    app = create_app(test_settings)
-    app.state.spa.dist_dir = write_build(tmp_path / "dist", routes=["/runs/:runId"])
-    app.state.spa.add_pages(["/runs/{run_id}"])
-    with TestClient(app) as c:
-        assert is_index(c.get("/runs/abc"))
-        download = c.get("/runs/abc/artifacts/1")
+def test_page_url_does_not_swallow_downloads(client: TestClient) -> None:
+    assert is_index(client.get("/runs/abc"))
+    for accept in ("text/html", "*/*"):
+        download = client.get("/runs/abc/artifacts/1", headers={"Accept": accept})
         assert download.status_code == 404 and not is_index(download)
-        live = c.get("/runs/abc/live")
-        assert not is_index(live)
+        assert download.json()["detail"]
+    backup = client.get("/backup/download", headers={"Accept": "text/html"})
+    assert backup.status_code == 405 and not is_index(backup)
 
 
 def test_install_spa_with_injected_patterns(test_settings: Settings, tmp_path: Path) -> None:
@@ -729,7 +827,12 @@ def test_a_good_build_is_logged_at_startup(
 def test_a_missing_build_is_a_warning_only_when_pages_need_it(
     test_settings: Settings, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    quiet = create_app(test_settings)
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(spa, "SPA_PAGE_PATTERNS", ())
+    try:
+        quiet = create_app(test_settings)
+    finally:
+        monkeypatch.undo()
     quiet.state.spa.dist_dir = tmp_path / "none"
     with caplog.at_level(logging.INFO, logger="act_ci.spa"):
         with TestClient(quiet):
@@ -738,8 +841,11 @@ def test_a_missing_build_is_a_warning_only_when_pages_need_it(
         logging.INFO
     ]
     caplog.clear()
+    # The real app always has pages, so a missing build is a warning.
+    noisy = create_app(test_settings)
+    noisy.state.spa.dist_dir = tmp_path / "none"
     with caplog.at_level(logging.INFO, logger="act_ci.spa"):
-        with TestClient(make_app(test_settings, tmp_path / "none")):
+        with TestClient(noisy):
             pass
     assert [r.levelno for r in caplog.records if "No web interface build" in r.getMessage()] == [
         logging.WARNING
@@ -762,7 +868,7 @@ def test_startup_survives_an_unexpected_error_reading_the_build(
 
 
 def test_check_packaged_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    dist = write_build(tmp_path / "dist", routes=["/"])
+    dist = spa_build.write_build(tmp_path / "dist")
     assert spa.check_packaged_build(dist) == BUILD_ID
     # Without an argument it checks the package's own folder, as the Docker image does.
     monkeypatch.setattr(spa, "APP_DIR", dist)
@@ -794,20 +900,8 @@ def test_the_image_checks_its_build_when_built_and_in_the_level_3_smoke_test() -
 @pytest.mark.parametrize(
     "pattern",
     [
-        "/runs/{run_id}/live",
         "/runs/{run_id}/artifacts/{file_id}",
-        "/runs/{run_id}/{tab}",
         "/runs/{run_id}/{tab}/{file_id}",
-        "/runs/{run_id}/cancel",
-        "/queue/drain",
-        "/repos/{repo_id}/edit",
-        "/repos/{repo_id}/limits/accept",
-        "/repos/{repo_id}/{section}/accept",
-        "/repos/{repo_id}/schedules/{schedule_id}/edit",
-        "/tokens/{token_id}/revoke",
-        "/impact/settings",
-        "/github/settings",
-        "/github/repos/{repo_id}",
     ],
 )
 def test_page_patterns_that_would_shadow_other_routes_are_refused(
@@ -822,32 +916,27 @@ def test_page_patterns_that_would_shadow_other_routes_are_refused(
 
 def test_the_refusal_names_the_route(client: TestClient) -> None:
     with pytest.raises(ValueError) as info:
-        client.app.state.spa.add_pages(["/runs/{run_id}/{tab}"])
-    assert "/runs/{run_id}/live (GET)" in str(info.value)
-    assert "/runs/{run_id}/cancel (POST)" in str(info.value)
+        client.app.state.spa.add_pages(["/runs/{run_id}/{tab}/{file_id}"])
+    assert "/runs/{run_id}/artifacts/{file_id} (GET)" in str(info.value)
 
 
-def test_every_server_page_can_become_an_app_page(client: TestClient) -> None:
-    """ACT-50 replaces each Jinja page with the same URL, so none of them may be refused."""
+def test_no_server_rendered_page_is_left_but_login(client: TestClient) -> None:
+    """ACT-50: every GET route answering HTML is an app page, except the login page."""
     pages = sorted(
-        {
-            r.path
-            for r in spa._flat_routes(client.app.router.routes)
-            if spa._is_page(r.original) and not r.path.startswith(("/login", "/ui-assets"))
-        }
+        r.path
+        for r in spa._flat_routes(client.app.router.routes)
+        if spa._is_page(r.original)
     )
-    assert {"/", "/runs", "/runs/{run_id}", "/repos/{repo_id}/limits", "/github", "/backup"} <= set(
-        pages
-    )
-    client.app.state.spa.add_pages([*pages, "/brand-new-page", "/brand-new-page/{item}"])
+    assert pages == ["/login"]
+    client.app.state.spa.add_pages(["/brand-new-page", "/brand-new-page/{item}"])
     client.app.state.spa.check_pages()
 
 
 def test_routes_added_after_the_app_pages_are_checked_too(
     test_settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # /runs/{run_id}/live comes from ui_router, which is included after install_spa.
-    monkeypatch.setattr(spa, "SPA_PAGE_PATTERNS", ("/runs/{run_id}/live",))
+    # The artifact download comes from ui_router, which is included after install_spa.
+    monkeypatch.setattr(spa, "SPA_PAGE_PATTERNS", ("/runs/{run_id}/artifacts/{file_id}",))
     with pytest.raises(ValueError, match="would take GET requests from"):
         create_app(test_settings)
     monkeypatch.setattr(spa, "SPA_PAGE_PATTERNS", ("/runs/{run_id}",))
@@ -884,7 +973,8 @@ def test_the_real_page_list_is_checked_against_the_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dist = write_build(tmp_path / "dist", routes=["/", "/runs/:runId"])
-    assert spa.load_build(dist) is not None  # SPA_PAGE_PATTERNS is empty until ACT-50
+    with pytest.raises(spa.BuildError, match="served but not in the app"):
+        spa.load_build(dist)  # the real list has every page
     monkeypatch.setattr(spa, "SPA_PAGE_PATTERNS", ("/", "/runs/{run_id}"))
     assert spa.load_build(dist) is not None
     monkeypatch.setattr(spa, "SPA_PAGE_PATTERNS", ("/", "/runs/{run_id}", "/repos"))
@@ -1046,3 +1136,15 @@ def test_every_base_image_is_pinned_by_digest() -> None:
     assert len(froms) == 2
     for line in froms:
         assert re.search(r"@sha256:[0-9a-f]{64}\b", line), line
+
+
+def test_a_page_pattern_may_not_shadow_a_server_rendered_page_either(client: TestClient) -> None:
+    """Before the switch a pattern could replace a Jinja page at the same URL. Now that only the
+    login page is server-rendered, a pattern taking any route's GET is refused."""
+    from fastapi.responses import HTMLResponse
+
+    client.app.router.add_api_route(
+        "/legacy-page", lambda: HTMLResponse("<p>old</p>"), methods=["GET"], response_class=HTMLResponse
+    )
+    with pytest.raises(ValueError, match=r"/legacy-page \(GET"):
+        client.app.state.spa.add_pages(["/legacy-page"])

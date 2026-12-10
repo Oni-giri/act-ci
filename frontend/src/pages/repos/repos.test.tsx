@@ -266,7 +266,7 @@ afterEach(async () => {
 // ---- Pure helpers ----
 
 describe("helpers", () => {
-  it("formats sizes, times and CPUs like the server's pages", () => {
+  it("formats sizes, times and CPUs", () => {
     expect([formatBytes(512), formatBytes(4096), formatBytes(10 * 1024 * 1024), formatBytes(3 * 1024 ** 4)]).toEqual([
       "512 B", "4.0 KB", "10.0 MB", "3072.0 GB",
     ]);
@@ -403,6 +403,24 @@ describe("Repositories", () => {
     server((url, init) => (url.endsWith("/admin/api/repos") && (init.method ?? "GET") === "GET" ? json(repos({ defaults: { ...repos().defaults, allow_dind_jobs: true } })) : undefined));
     const { view } = await render("/repos");
     expect(view.textContent).toContain("Allow Docker inside workflow jobs");
+    // The risk is spelled out next to the switch.
+    const risk = view.querySelector(".act-rp-risk")!.textContent!;
+    expect(risk).toContain("can probably take over the server");
+    expect(risk).toContain("master key");
+    expect(risk).toContain("every repository's secrets");
+  });
+
+  it("shows a slot's reason as text, never as HTML", async () => {
+    const detail = '<img src=x onerror="alert(1)"> & <b>down</b>';
+    server((url, init) =>
+      url.endsWith("/admin/api/repos") && (init.method ?? "GET") === "GET"
+        ? json(repos({ slots: [{ slot_id: "slot-0", state: "unavailable", detail, run_id: null }] }))
+        : undefined,
+    );
+    const { view } = await render("/repos");
+    const slot = view.querySelector('ul[aria-label="Runner slots"] li')!;
+    expect(slot.textContent).toContain(detail);
+    expect(slot.querySelector("img, b")).toBeNull();
   });
 
   it("hides the cache when it's off, and says so when the list is empty", async () => {

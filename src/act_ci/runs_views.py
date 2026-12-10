@@ -1,5 +1,5 @@
-"""The Runs page's data, shared by the Jinja page and ``/admin/api/runs`` (ACT-47), so both UIs
-show the same runs, tabs and counts. Free of HTML and request handling, like ``admin_views``."""
+"""The Runs page's data for ``/admin/api/runs`` (ACT-47): runs, tabs and counts. Free of HTML and
+request handling, like ``admin_views``."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ class RunsList:
     runs: list[RunPublicView]
     repos: list[str]
     # The filters as applied: an unknown repo stays (it matches nothing), an unknown status
-    # is dropped ("" for none), as the Jinja page does.
+    # is dropped ("" for none), as the old Jinja page did.
     selected_repo: str
     selected_status: str
     tab_counts: dict[str, int]

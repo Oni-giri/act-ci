@@ -13,12 +13,23 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.app import create_app
 from act_ci.config import Settings
 from act_ci.models import TriggerRunRequest
 from act_ci.runner import RunnerWorker, map_act_json_event, parse_act_json_line
 from act_ci.ui_routes import ADMIN_PRINCIPAL
 from tests.conftest import init_local_git_fixture
+from tests.spa_build import INDEX_MARKER, serve_fake_build
+
+
+ORIGIN = "http://testserver"
+
+
+def _admin_api_headers(client: TestClient) -> dict[str, str]:
+    """The admin app's CSRF token (from /admin/api/session) and origin, for a change."""
+    token = client.get("/admin/api/session").json()["csrf_token"]
+    return {CSRF_HEADER: token, "Origin": ORIGIN}
 
 
 def _extract_csrf(html: str) -> str:
@@ -258,90 +269,69 @@ async def test_runner_lifecycle_with_stub_act_clone_overlay_timeout_queue_and_cl
         await worker.stop()
 
 
-def test_web_ui_pages_filters_forms_and_csrf(client: TestClient) -> None:
-    # 1. Runs list loads empty state with Omakase canvas, CSS, and sentence-case heading
+def test_web_ui_pages_admin_api_filters_and_csrf(client: TestClient) -> None:
+    # 1. Every page URL serves the React app; the Omakase stylesheet is still served
     r_home = client.get("/")
     assert r_home.status_code == 200
-    assert "Workflow runs" in r_home.text
-    assert 'data-theme="auto"' in r_home.text
-    assert "data-om-theme-toggle" in r_home.text
-    assert 'class="om-app om-canvas"' in r_home.text
-    assert 'class="om-page-col ' in r_home.text
-    assert "max-width: 1120px" in r_home.text
-    assert 'class="om-ic"' in r_home.text
-    assert "/ui-assets/omakase/icons/" not in r_home.text
-    assert "/ui-assets/omakase/css/omakase.css" in r_home.text
-
-    # Verify Omakase stylesheet and icons are served and protected from bearer tokens
+    assert INDEX_MARKER in r_home.text
     css_resp = client.get("/ui-assets/omakase/css/omakase.css")
     assert css_resp.status_code == 200
     assert "--canvas:" in css_resp.text
     assert '[data-theme="dark"]' in css_resp.text
     assert client.get("/ui-assets/../ui_routes.py").status_code == 404
 
-    # 2. Repos page: create and edit repo, verify CSRF enforcement
-    r_repos = client.get("/repos")
-    assert r_repos.status_code == 200
-    assert 'om-page-col-settings' in r_repos.text
-    assert '\\nTEST_API_KEY' not in r_repos.text
-    csrf = _extract_csrf(r_repos.text)
+    # 2. Repositories: create through the admin API, with CSRF and origin checks
+    assert client.get("/repos").status_code == 200
+    headers = _admin_api_headers(client)
+    body = {
+        "name": "ui-app",
+        "git_url": "https://github.com/example/ui-app.git",
+        "credential_type": "none",
+        "default_image": "catthehacker/ubuntu:act-22.04",
+        "timeout_seconds": 600,
+        "secrets_text": "API_KEY=secret_ui_val_12345\n",
+    }
+    # Missing or wrong CSRF token, or another site's origin: refused, nothing saved
+    for bad_headers, code in (
+        ({"Origin": ORIGIN}, "csrf_invalid"),
+        ({**headers, CSRF_HEADER: headers[CSRF_HEADER][:-4] + "AAAA"}, "csrf_invalid"),
+        ({**headers, "Origin": "https://evil.example"}, "origin_rejected"),
+    ):
+        bad = client.post("/admin/api/repos", json=body, headers=bad_headers)
+        assert bad.status_code == 403 and bad.json()["code"] == code, bad_headers
+    assert client.app.state.db.get_repo_by_name("ui-app") is None
 
-    # Missing CSRF rejected
-    bad_csrf = client.post(
-        "/repos",
-        data={"name": "no-csrf", "git_url": "https://github.com/example/repo.git"},
-    )
-    assert bad_csrf.status_code == 403
+    create_repo = client.post("/admin/api/repos", json=body, headers=headers)
+    assert create_repo.status_code == 200, create_repo.text
+    assert create_repo.json()["secret_keys"] == ["API_KEY"]
+    listed = client.get("/admin/api/repos")
+    for resp in (create_repo, listed):
+        assert "secret_ui_val_12345" not in resp.text
+    assert "ui-app" in [r["name"] for r in listed.json()["repos"]]
 
-    # Valid repo creation
-    create_repo = client.post(
-        "/repos",
-        data={
-            "csrf_token": csrf,
-            "name": "ui-app",
-            "git_url": "https://github.com/example/ui-app.git",
-            "credential_type": "none",
-            "default_image": "catthehacker/ubuntu:act-22.04",
-            "timeout_seconds": "600",
-            "secrets_text": "API_KEY=secret_ui_val_12345\n",
-        },
-        follow_redirects=True,
-    )
-    assert create_repo.status_code == 200
-    assert "ui-app" in create_repo.text
-    assert "secret_ui_val_12345" not in create_repo.text
-    assert "1 key(s)" in create_repo.text
+    # 3. Trigger a run (the app's "Run" button)
+    trig = client.post("/admin/api/runs", json={"repo": "ui-app", "ref": "main"}, headers=headers)
+    assert trig.status_code == 200, trig.text
+    run_id = trig.json()["run"]["id"]
+    assert run_id.startswith("run_")
 
-    # 3. Trigger a run via UI "Run" button
-    trig = client.post(
-        "/runs/trigger",
-        data={"csrf_token": csrf, "repo": "ui-app", "ref": "main"},
-        follow_redirects=False,
-    )
-    assert trig.status_code == 303
-    run_path = trig.headers["location"]
-    assert run_path.startswith("/runs/run_")
-
-    # 4. Run detail page + live polling JSON endpoint
-    detail = client.get(run_path)
-    assert detail.status_code == 200
-    assert "ui-app" in detail.text
-    live = client.get(f"{run_path}/live")
-    assert live.status_code == 200
-    assert live.json()["run"]["status"] == "queued"
+    # 4. Run details: the page and its JSON
+    assert client.get(f"/runs/{run_id}").status_code == 200
+    detail = client.get(f"/admin/api/runs/{run_id}").json()
+    assert detail["run"]["repo"] == "ui-app" and detail["run"]["status"] == "queued"
 
     # 5. Filter runs list by repo and status
-    assert "ui-app" in client.get("/runs?repo=ui-app&status=queued").text
-    assert run_path.split("/")[-1] not in client.get("/runs?repo=ui-app&status=passed").text
+    def listed_ids(status: str) -> list[str]:
+        resp = client.get("/admin/api/runs", params={"repo": "ui-app", "status": status})
+        return [r["id"] for r in resp.json()["runs"]]
 
-    # 6. Cancel queued run from UI
-    cancel = client.post(
-        f"{run_path}/cancel",
-        data={"csrf_token": csrf},
-        follow_redirects=True,
-    )
+    assert listed_ids("queued") == [run_id]
+    assert listed_ids("passed") == []
+
+    # 6. Cancel the queued run
+    cancel = client.post(f"/admin/api/runs/{run_id}/cancel", headers=headers)
     assert cancel.status_code == 200
-    assert "Cancelled" in cancel.text
+    assert cancel.json()["status"] == "cancelled"
 
 
 def test_map_act_json_event_preserves_snake_case_raw_output() -> None:
@@ -374,20 +364,19 @@ def test_optional_dind_jobs_disabled_by_default_and_enabled_when_configured(
     # 1. Default (Umbrel mode): allow_dind_jobs is False
     umbrel_app = create_app(test_settings)
     u_client = TestClient(umbrel_app)
-    repos_html = u_client.get("/repos").text
-    assert "allow-dind-input" not in repos_html
-    csrf = _extract_csrf(repos_html)
+    # The app hides the switch when the server doesn't allow it.
+    assert u_client.get("/admin/api/repos").json()["defaults"]["allow_dind_jobs"] is False
     u_client.post(
-        "/repos",
-        data={
-            "csrf_token": csrf,
+        "/admin/api/repos",
+        json={
             "name": "umbrel-repo",
             "git_url": "https://github.com/example/umbrel-repo.git",
             "credential_type": "none",
             "default_image": "catthehacker/ubuntu:act-22.04",
-            "timeout_seconds": "600",
-            "allow_dind": "1",
+            "timeout_seconds": 600,
+            "allow_dind": True,
         },
+        headers=_admin_api_headers(u_client),
     )
     stored = umbrel_app.state.db.get_repo_by_name("umbrel-repo")
     assert stored is not None
@@ -401,21 +390,20 @@ def test_optional_dind_jobs_disabled_by_default_and_enabled_when_configured(
     )
     docker_app = create_app(docker_cfg)
     d_client = TestClient(docker_app)
-    d_html = d_client.get("/repos").text
-    assert "allow-dind-input" in d_html
-    d_csrf = _extract_csrf(d_html)
-    d_client.post(
-        "/repos",
-        data={
-            "csrf_token": d_csrf,
+    assert d_client.get("/admin/api/repos").json()["defaults"]["allow_dind_jobs"] is True
+    created = d_client.post(
+        "/admin/api/repos",
+        json={
             "name": "docker-repo",
             "git_url": "https://github.com/example/docker-repo.git",
             "credential_type": "none",
             "default_image": "ghcr.io/catthehacker/ubuntu:runner-24.04",
-            "timeout_seconds": "1800",
-            "allow_dind": "1",
+            "timeout_seconds": 1800,
+            "allow_dind": True,
         },
+        headers=_admin_api_headers(d_client),
     )
+    assert created.status_code == 200 and created.json()["allow_dind"] is True
     d_stored = docker_app.state.db.get_repo_by_name("docker-repo")
     assert d_stored is not None
     assert d_stored["allow_dind"] == 1
@@ -457,6 +445,7 @@ def test_optional_admin_password_login_logout_and_lockout(
         admin_password_env="correct-horse-battery-staple",
     )
     app = create_app(cfg)
+    serve_fake_build(app, cfg.data_dir.parent / "spa-build")
     client = TestClient(app)
 
     # /healthz stays open for local Docker/systemd probes, while rejecting bearer tokens
@@ -471,8 +460,10 @@ def test_optional_admin_password_login_logout_and_lockout(
     assert r.status_code == 303
     assert r.headers["location"] == "/login?next=%2Frepos"
 
-    # Unauthenticated POST or /live JSON returns 401
-    assert client.get("/runs/run_missing/live").status_code == 401
+    # Unauthenticated admin API requests (GET or change) return 401
+    for method in ("GET", "POST"):
+        resp = client.request(method, "/admin/api/runs")
+        assert resp.status_code == 401 and resp.json()["code"] == "login_required", method
 
     # Open-redirect attempt falls back to /runs
     login_page = client.get("/login?next=//evil.example/phish")
@@ -502,10 +493,12 @@ def test_optional_admin_password_login_logout_and_lockout(
     assert good.status_code == 303
     assert good.headers["location"] == "/runs"
 
-    # Authenticated browser can now view /repos and sees Sign out button
+    # Authenticated browser can now view /repos and the admin API; the app shows Sign out
     authed_repos = client.get("/repos")
-    assert authed_repos.status_code == 200
-    assert "Sign out" in authed_repos.text
+    assert authed_repos.status_code == 200 and INDEX_MARKER in authed_repos.text
+    session = client.get("/admin/api/session").json()
+    assert session["password_login"] is True
+    assert client.get("/admin/api/repos").status_code == 200
 
     # Rotating ACT_CI_ADMIN_PASSWORD immediately invalidates previously issued cookies
     rotated_app = create_app(
@@ -514,12 +507,20 @@ def test_optional_admin_password_login_logout_and_lockout(
     rotated_client = TestClient(rotated_app, cookies=dict(client.cookies))
     assert rotated_client.get("/repos", follow_redirects=False).status_code == 303
 
-    # Sign out clears cookie
-    logout_csrf = _extract_csrf(authed_repos.text)
-    out = client.post("/logout", data={"csrf_token": logout_csrf}, follow_redirects=False)
+    # Sign out needs the CSRF token (the app sends the one /admin/api/session gave), then
+    # clears the cookie
+    no_csrf = client.post("/logout", follow_redirects=False)
+    assert no_csrf.status_code == 403
+    bad_csrf = client.post("/logout", data={"csrf_token": "forged"}, follow_redirects=False)
+    assert bad_csrf.status_code == 403
+    assert client.get("/admin/api/repos").status_code == 200  # still signed in
+    out = client.post(
+        "/logout", data={"csrf_token": session["csrf_token"]}, follow_redirects=False
+    )
     assert out.status_code == 303
     assert out.headers["location"] == "/login"
     assert client.get("/repos", follow_redirects=False).status_code == 303
+    assert client.get("/admin/api/repos").status_code == 401
 
     # Brute-force lockout after 8 failed attempts
     fresh = TestClient(app)
@@ -541,10 +542,11 @@ def test_optional_admin_password_login_logout_and_lockout(
     assert locked.status_code == 429
 
 
-def test_needs_attention_tab_clears_superseded_failures(
+def test_needs_attention_clears_superseded_failures(
     test_settings: Settings,
 ) -> None:
-    """Needs attention lives in a stable tab/nav without top-of-page cards, and clears once a newer run passes."""
+    """The "Needs you" list and counts clear once a newer run passes; Failed keeps the history.
+    (How the tab looks: tests/browser/test_runs.py::test_tabs_icons_counts_columns_and_marks.)"""
     from dataclasses import replace
 
     cfg = replace(test_settings, data_dir=test_settings.data_dir / "attention_ui")
@@ -583,20 +585,20 @@ def test_needs_attention_tab_clears_superseded_failures(
         error_message="act exited with code 1",
     )
 
-    def needs_you_tab(html: str) -> str:
-        tabs = re.findall(r'<a href="[^"]*" class="om-stab.*?</a>', html, re.DOTALL)
-        return next(t for t in tabs if "Needs you" in t)
+    def runs(status: str) -> dict[str, Any]:
+        resp = client.get("/admin/api/runs", params={"status": status})
+        assert resp.status_code == 200
+        return resp.json()
 
-    # Unresolved failure shows in /runs?status=attention with urgent mark + sidebar danger count
-    att_before = client.get("/runs?status=attention")
-    assert att_before.status_code == 200
-    assert old_fail["id"] in att_before.text
-    assert 'class="om-count om-count-danger"' in att_before.text
-    assert 'class="om-pri om-pri-urgent"' in att_before.text
-    assert 'class="om-pri om-pri-urgent"' in needs_you_tab(att_before.text)
-    # No top card grid pushing the table around on /runs
-    all_page = client.get("/runs")
-    assert 'id="needs-you"' not in all_page.text
+    def shell_counts() -> dict[str, Any]:
+        return client.get("/admin/api/shell").json()["counts"]
+
+    # Unresolved failure shows in Needs you, marked as failed (red), and in the sidebar count
+    att_before = runs("attention")
+    assert [r["id"] for r in att_before["runs"]] == [old_fail["id"]]
+    assert att_before["attention_count"] == 1 and att_before["attention_has_failed"] is True
+    assert runs("")["attention_count"] == 1
+    assert (shell_counts()["needs_you"], shell_counts()["needs_you_failed"]) == (1, True)
 
     # A newer passing run on demo-app resolves the attention queue while keeping Failed history
     new_pass = svc.db.create_run(
@@ -619,19 +621,10 @@ def test_needs_attention_tab_clears_superseded_failures(
         error_message=None,
     )
 
-    att_after = client.get("/runs?status=attention")
-    assert att_after.status_code == 200
-    assert old_fail["id"] not in att_after.text
-    assert "Nothing waiting on you." in att_after.text
-    assert 'class="om-count om-count-danger"' not in att_after.text
-    assert 'class="om-pri om-pri-urgent"' not in att_after.text
-    # The tab keeps a glyph when nothing is failing, whichever tab is selected
-    for path in ("/runs", "/runs?status=attention"):
-        tab = needs_you_tab(client.get(path).text)
-        assert 'class="om-ic"' in tab
-        assert "om-pri-urgent" not in tab
+    att_after = runs("attention")
+    assert att_after["runs"] == []
+    assert att_after["attention_count"] == 0 and att_after["attention_has_failed"] is False
+    assert (shell_counts()["needs_you"], shell_counts()["needs_you_failed"]) == (0, False)
 
     # Historical Failed tab still preserves old_fail
-    failed_tab = client.get("/runs?status=failed")
-    assert failed_tab.status_code == 200
-    assert old_fail["id"] in failed_tab.text
+    assert old_fail["id"] in [r["id"] for r in runs("failed")["runs"]]

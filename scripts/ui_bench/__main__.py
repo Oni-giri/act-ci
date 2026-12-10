@@ -1,4 +1,5 @@
-"""Measure the admin UI's speed in a real browser. See scripts/ui_bench/README.md.
+"""Measure the React admin UI's speed in a real browser, against the Jinja baseline.
+See scripts/ui_bench/README.md.
 
     PYTHONPATH=src python -m scripts.ui_bench --out /tmp/ui-bench
 """
@@ -18,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .baseline import BASELINE_FILE, comparison_markdown, compare, load_baseline
 from .child import DEFAULT_APP_FACTORY
 from .pages import PAGES_DIR, load_pages
 from .stats import markdown_report, summarize_samples
@@ -32,7 +34,7 @@ def _csv(value: str) -> list[str]:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="python -m scripts.ui_bench", description=__doc__.splitlines()[0])
-    p.add_argument("--ui", default="jinja", help="page definition file in pages/ (default: jinja)")
+    p.add_argument("--ui", default="react", help="page definition file in pages/ (default: react)")
     p.add_argument("--pages-file", type=Path, help="page definition file (overrides --ui)")
     p.add_argument("--pages", default="all", help="comma-separated page names, or 'all'")
     p.add_argument("--measures", default="all",
@@ -49,7 +51,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--app-factory", default=DEFAULT_APP_FACTORY,
                    help="module:callable (or path/to/file.py:callable) that takes Settings and returns "
                         f"the app, called in the server process (default: {DEFAULT_APP_FACTORY})")
+    p.add_argument("--build", type=Path,
+                   help="React build folder (default: the package's static/app, else frontend/dist)")
+    p.add_argument("--baseline", default=str(BASELINE_FILE),
+                   help="Jinja baseline to compare with, or 'none' (default: baseline/jinja.json)")
     args = p.parse_args(argv)
+    pages_file = args.pages_file or PAGES_DIR / f"{args.ui}.json"
+    if not pages_file.is_file():
+        p.error(f"no page definition file {pages_file}")
+    args.baseline = None if args.baseline == "none" else Path(args.baseline)
     args.measures = list(ALL_MEASURES) if args.measures == "all" else _csv(args.measures)
     unknown = set(args.measures) - set(ALL_MEASURES)
     if unknown:
@@ -105,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     from .process import ServerProcess
     from .seed import LIVE_STEP_MAX_CHARS
-    from .server import idle_rss
+    from .server import check_build, find_build, idle_rss
 
     out = args.out or Path(tempfile.gettempdir()) / "act-ci-ui-bench" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
@@ -134,9 +144,13 @@ def main(argv: list[str] | None = None) -> int:
         },
     }
 
+    # Checked here, so a missing or damaged build stops the harness with a clear message.
+    build = find_build(args.build)
+    env["build_id"] = check_build(build)
     # The live-update polls are the only requests whose server timings the measures read.
-    server = ServerProcess(app_factory=args.app_factory, runs=args.runs, grow_chars=args.grow_chars,
-                           grow_interval=args.grow_interval, keep=poll_patterns(pages_file))
+    server = ServerProcess(app_factory=args.app_factory, build=build, runs=args.runs,
+                           grow_chars=args.grow_chars, grow_interval=args.grow_interval,
+                           keep=poll_patterns(pages_file))
     bench = None
     try:
         result["seed"] = {"counts": server.counts, "seconds": server.seed_seconds}
@@ -220,8 +234,16 @@ def main(argv: list[str] | None = None) -> int:
     env["load_after"] = _load()
     env["uptime_after"] = _uptime()
     result["duration_s"] = round(time.monotonic() - started, 1)
+    report = markdown_report(result)
+    if args.baseline is not None:
+        baseline = load_baseline(args.baseline)
+        run_name, checks = compare(result, baseline)
+        result["baseline"] = {"file": str(args.baseline), "run": run_name,
+                              "failed": [f"{c.measure} {c.page}" for c in checks if c.ok is False]}
+        report += "\n" + comparison_markdown(result, baseline)
+        print(f"Against the Jinja baseline ({run_name}): {len(result['baseline']['failed'])} gate(s) failed")
     (out / "results.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    (out / "summary.md").write_text(markdown_report(result), encoding="utf-8")
+    (out / "summary.md").write_text(report, encoding="utf-8")
     print(f"Wrote {out / 'results.json'} and {out / 'summary.md'} in {result['duration_s']:.0f} s")
     return 0
 

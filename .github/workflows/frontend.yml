@@ -44,10 +44,14 @@ jobs:
           retention-days: 3
 
   browser:
-    name: "Frontend: browser tests (shell, smoke, axe)"
+    name: "Frontend: browser tests (${{ matrix.browser }})"
     needs: frontend
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -69,11 +73,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev,browser]"
-          python -m playwright install --with-deps chromium
+          python -m playwright install --with-deps ${{ matrix.browser }}
       - name: Check the build against the server (files, build ID, routes vs SPA_PAGE_PATTERNS)
-        # On the real build: the browser tests serve a copy whose manifest lists test routes.
         run: python -c "from pathlib import Path; from act_ci.spa import check_packaged_build; check_packaged_build(Path('frontend/dist'))"
       - name: Run browser tests
         env:
           ACT_CI_REQUIRE_BROWSER_TESTS: "1"
-        run: pytest -m browser -v
+        run: pytest -m browser -v --browser-name ${{ matrix.browser }}

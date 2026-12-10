@@ -1,5 +1,5 @@
 """Act-CI's copy of Omakase (scripts/update_omakase.py): one version in both copies, fonts served
-with the CSS so no page contacts a font service, and the Jinja pages using 0.3.0's select markup."""
+with the CSS so no page contacts a font service, and every select drawn by Omakase's own markup."""
 
 from __future__ import annotations
 
@@ -128,11 +128,11 @@ def test_fonts_in_the_css_exist_with_their_licences_and_hashes() -> None:
 
 
 def test_pages_link_the_css_with_the_copied_version() -> None:
-    """One copy for every page: the Jinja pages, the login page and the React app."""
+    """One copy for every page: the login page (the only server template left) and the React app."""
     links = []
     for page in [*TEMPLATES.glob("*.html"), REPO_ROOT / "frontend" / "index.html"]:
         links += re.findall(r'href="(/ui-assets/omakase/css/omakase\.css[^"]*)"', page.read_text(encoding="utf-8"))
-    assert len(links) == 3  # base.html, login.html and the app's index.html
+    assert len(links) == 2  # login.html and the app's index.html
     assert set(links) == {f"/ui-assets/omakase/css/omakase.css?v={_version()}"}
     assert omakase_version() == _version()
 
@@ -210,35 +210,18 @@ def test_fonts_at_the_css_version_are_cached_for_a_year(client: TestClient) -> N
 
 
 def test_every_select_uses_omakases_wrapper() -> None:
-    """0.3.0 draws the select arrow in an om-select span; sizing goes on the span, not the select."""
-    selects = 0
-    for tpl in TEMPLATES.glob("*.html"):
-        html = tpl.read_text(encoding="utf-8")
-        assert ".om-select" not in html, f"{tpl.name}: Omakase styles .om-select now"
-        for m in re.finditer(r"<select\b([^>]*)>.*?</select>", html, re.S):
-            selects += 1
-            attrs = m.group(1)
-            if re.search(r"\bmultiple\b", attrs):
-                continue
-            before = html[: m.start()].rstrip()
-            after = html[m.end() :].lstrip()
-            assert re.search(r'<span class="om-select"(?: style="[^"]*")?>$', before), f"{tpl.name}: {attrs}"
-            assert re.match(r"\{\{ icon_chevron_down\(\d+\) \}\}\s*</span>", after), f"{tpl.name}: {attrs}"
-            style = re.search(r'style="([^"]*)"', attrs)
-            if style:
-                assert not re.search(r"(?:^|;)\s*(?:min-|max-)?width\s*:|flex\s*:|grid-column", style.group(1)), (
-                    f"{tpl.name}: size the om-select wrapper, not the select: {attrs}"
-                )
-    assert selects >= 7
-
-
-def test_status_strip_is_links_without_tab_roles(client: TestClient) -> None:
-    html = client.get("/runs?status=failed").text
-    strip = re.search(r'<nav class="om-tabs" aria-label="Filter runs by status">(.*?)</nav>', html, re.S)
-    assert strip, "status strip missing"
-    assert 'role="tab' not in html and "aria-selected" not in strip.group(1)
-    current = re.findall(r'<a [^>]*aria-current="page"[^>]*>', strip.group(1))
-    assert len(current) == 1 and "status=failed" in current[0] and "om-stab-on" in current[0]
+    """0.3.0 draws the select arrow in an om-select span: the app uses Omakase's Select component
+    (which adds it) and never a bare <select>, and the login page has none."""
+    src = REPO_ROOT / "frontend" / "src"
+    users = 0
+    for path in [*src.rglob("*.tsx"), *TEMPLATES.glob("*.html")]:
+        if REACT in path.parents:
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert "<select" not in text, f"{path}: use Omakase's Select, not a bare <select>"
+        assert ".om-select" not in text, f"{path}: Omakase styles .om-select"
+        users += bool(re.search(r"<Select\b", text))
+    assert users >= 5
 
 
 def test_css_and_fonts_are_served(client: TestClient) -> None:
@@ -343,13 +326,3 @@ def test_copy_script_fails_when_omakase_moves_a_file(tmp_path: Path, missing: st
     assert update_omakase.main([str(src), "--ref", "HEAD", "--root", str(root)]) == 1
     assert not root.exists() or not list(root.rglob("*"))
 
-
-def test_each_sidebar_page_has_its_own_icon(client: TestClient) -> None:
-    html = client.get("/runs").text
-    icons = {}
-    for m in re.finditer(r'<a class="om-nav[^"]*" href="(/[a-z]+(?:\?status=attention)?)"[^>]*>\s*(<svg.*?</svg>)', html, re.S):
-        icons[m.group(1)] = m.group(2)
-    assert set(icons) == {"/runs", "/runs?status=attention", "/repos", "/impact", "/tokens", "/github", "/activity", "/backup"}
-    assert len(set(icons.values())) == len(icons)
-    for svg in icons.values():
-        assert 'stroke="currentColor"' in svg

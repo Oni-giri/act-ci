@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import re
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -20,6 +19,7 @@ from act_ci.db import Database
 from act_ci.models import TriggerRunRequest
 from act_ci.runner import RunnerWorker
 from act_ci.ui_routes import ADMIN_PRINCIPAL
+from tests.admin_api_client import AdminApi
 from tests.conftest import init_local_git_fixture
 
 MAIN = "a" * 40
@@ -182,81 +182,61 @@ async def test_old_default_branch_commit_loses_the_secret_when_the_branch_moves(
     assert received == {"TEST_KEY": "test-value"}
 
 
-# ---- Repos page ----
-
-
-def _csrf(html: str) -> str:
-    match = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert match
-    return match.group(1)
+# ---- Repositories page (its admin API) ----
 
 
 def test_admin_marks_secrets_on_the_repos_page(test_settings: Settings) -> None:
+    """The marks the Repositories page saves through /admin/api. The page's own text
+    ("1 default branch only") is checked in frontend/src/pages/repos/repos.test.tsx and
+    tests/browser/test_repos.py."""
     app = create_app(test_settings)
     client = TestClient(app)
+    api = AdminApi(client)
     db = app.state.db
-    csrf = _csrf(client.get("/repos").text)
-    base = {
-        "csrf_token": csrf,
-        "name": "ui-app",
-        "git_url": "https://github.com/example/ui-app.git",
-        "credential_type": "none",
-        "default_image": "catthehacker/ubuntu:act-22.04",
-        "timeout_seconds": "600",
-    }
-    client.post(
+    resp = api.send(
+        "POST",
         "/repos",
-        data={
-            **base,
+        {
+            "name": "ui-app",
+            "git_url": "https://github.com/example/ui-app.git",
+            "credential_type": "none",
             "secrets_text": "A=1\n",
             "default_branch_secrets_text": "DEPLOY=deploy-secret-value\n",
         },
     )
+    assert resp.status_code == 200, resp.text
+    assert "deploy-secret-value" not in resp.text
     repo = db.get_repo_by_name("ui-app")
     assert repo["default_branch_secret_keys_json"] == '["DEPLOY"]'
     secrets = app.state.service.secret_box.decrypt_dict(repo["encrypted_secrets"])
     assert secrets == {"A": "1", "DEPLOY": "deploy-secret-value"}
 
-    page = client.get(f"/repos?edit={repo['id']}").text
-    assert 'value="DEPLOY" checked' in page
-    assert "1 default branch only" in page
-    assert "deploy-secret-value" not in page
+    listed = api.get("/repos")
+    assert "deploy-secret-value" not in listed.text
+    [shown] = listed.json()["repos"]
+    assert shown["secret_keys"] == ["A", "DEPLOY"]
+    assert shown["default_branch_secret_keys"] == ["DEPLOY"]
 
-    # Saving without the tick boxes, such as from an older page, keeps the marks.
-    client.post(f"/repos/{repo['id']}/edit", data={**base, "secrets_text": "B=3\n"})
-    assert db.get_repo_by_id(repo["id"])["default_branch_secret_keys_json"] == '["DEPLOY"]'
+    def edit(body: dict[str, Any]) -> str:
+        resp = api.send("PUT", f"/repos/{repo['id']}", body)
+        assert resp.status_code == 200, resp.text
+        assert "deploy-secret-value" not in resp.text
+        return db.get_repo_by_id(repo["id"])["default_branch_secret_keys_json"]
+
+    # Saving without the marks, such as from an older page, keeps them.
+    assert edit({"secrets_text": "B=3\n"}) == '["DEPLOY"]'
 
     # Ticking A and unticking DEPLOY swaps them.
-    client.post(
-        f"/repos/{repo['id']}/edit",
-        data={**base, "default_branch_marks_shown": "1", "default_branch_secrets": ["A"]},
-    )
-    assert db.get_repo_by_id(repo["id"])["default_branch_secret_keys_json"] == '["A"]'
+    assert edit({"default_branch_secret_keys": ["A"]}) == '["A"]'
 
     # A new value for a marked secret keeps its mark.
-    client.post(
-        f"/repos/{repo['id']}/edit",
-        data={
-            **base,
-            "secrets_text": "A=new\n",
-            "default_branch_marks_shown": "1",
-            "default_branch_secrets": ["A"],
-        },
-    )
-    assert db.get_repo_by_id(repo["id"])["default_branch_secret_keys_json"] == '["A"]'
+    assert edit({"secrets_text": "A=new\n", "default_branch_secret_keys": ["A"]}) == '["A"]'
 
     # Marks only stay on secrets that exist.
-    client.post(
-        f"/repos/{repo['id']}/edit",
-        data={
-            **base,
-            "clear_secrets": "1",
-            "secrets_text": "C=4\n",
-            "default_branch_marks_shown": "1",
-            "default_branch_secrets": ["A"],
-        },
-    )
-    assert db.get_repo_by_id(repo["id"])["default_branch_secret_keys_json"] == "[]"
+    assert edit(
+        {"replace_secrets": True, "secrets_text": "C=4\n", "default_branch_secret_keys": ["A"]}
+    ) == "[]"
+    assert api.repo("ui-app")["default_branch_secret_keys"] == []
 
 
 def test_migration_adds_the_columns_to_an_existing_database(tmp_path: Path) -> None:

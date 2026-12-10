@@ -145,7 +145,8 @@ def test_masking_covers_text_split_across_chunks(
     monkeypatch.setattr(db_module, "LOG_CHUNK_CHARS", 3)
     app = client.app
     secret = "supersecretvalue"
-    run_id = _add_run(app, log="a=supe", secrets_dict={"ONE": secret})
+    # Failed, so the run page's report reads and masks it too.
+    run_id = _add_run(app, log="a=supe", step_status="failed", secrets_dict={"ONE": secret})
     for piece in ("rsecr", "etvalue\n", f"b={secret}\n"):
         _append(app.state.service.db, run_id, "s1", piece)
     assert len(_stored(app.state.service.db)[1]) > 5

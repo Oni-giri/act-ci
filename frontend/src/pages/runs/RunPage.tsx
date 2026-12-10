@@ -1,5 +1,4 @@
-// Run details (ACT-47): the same header, cards, steps, Plain output and properties as
-// templates/run_detail.html, with live updates (rule 1): run details every 1.5 s while the run
+// Run details (ACT-47): header, cards, steps, Plain output and properties, with live updates (rule 1): run details every 1.5 s while the run
 // is active, then only the logs of the steps shown that may have changed.
 
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
@@ -206,7 +205,6 @@ function HeaderActions({ details, actions }: { details: RunDetails; actions: Run
       ) : null}
       {rerunJobs.length > 0 ? (
         <HeaderButton
-          plain
           off={busy}
           title={`Starts one partial run per failed job (${rerunJobs.join(", ")}) at commit ${run.commit_sha ?? ""}. Jobs a failed job needs run again too.`}
           onClick={() =>

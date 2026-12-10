@@ -35,7 +35,8 @@ class ServerProcess:
     """
 
     def __init__(self, *, app_factory: str, runs: int, grow_chars: int, grow_interval: float,
-                 keep: list[str], start_timeout: float = 600, call_timeout: float = 300) -> None:
+                 keep: list[str], build: Path | None = None, start_timeout: float = 600,
+                 call_timeout: float = 300) -> None:
         self.call_timeout = call_timeout
         self.appended_chars = 0
         self._proc: subprocess.Popen[str] | None = None
@@ -62,9 +63,10 @@ class ServerProcess:
             self.seed_seconds: float = seeded["seed_seconds"]
             self.live_steps = [LiveStep(**s) for s in seeded["live_steps"]]
 
+            served = ["--build", str(Path(build).resolve())] if build is not None else []
             self._proc = subprocess.Popen(
                 [*base, "--seed-result", str(seed_file), "--grow-chars", str(grow_chars),
-                 "--grow-interval", str(grow_interval), "--keep", json.dumps(keep)],
+                 "--grow-interval", str(grow_interval), "--keep", json.dumps(keep), *served],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=REPO, env=env, text=True,
                 encoding="utf-8", bufsize=1,
                 # Ctrl-C stops the harness, which then stops the server in order.

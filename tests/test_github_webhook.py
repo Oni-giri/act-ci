@@ -12,6 +12,7 @@ from act_ci import github, github_store as store
 from act_ci.github import verify_webhook_signature
 from act_ci.models import ValidationApiError
 from tests.github_fakes import FakeGitHub, add_github_repo, make_app, pr_runs, pull, sha, sign
+from tests.spa_build import serve_fake_build
 
 SECRET = "webhook-secret-0123456789abcdef"
 URL = "/api/v1/github/webhook"
@@ -210,6 +211,7 @@ def test_large_or_malformed_bodies_are_refused(tmp_path: Path) -> None:
 
 def test_turning_the_webhook_on_opens_nothing_else(tmp_path: Path) -> None:
     app = _enabled_app(tmp_path)
+    serve_fake_build(app, tmp_path / "spa")
     run_id = None
     with TestClient(app) as client:
         _post(client, _event("opened", sha("a")))
@@ -223,6 +225,10 @@ def test_turning_the_webhook_on_opens_nothing_else(tmp_path: Path) -> None:
         assert outside.get("/api/v1/repos", headers=signed).status_code == 401
         for path in ("/", "/runs", f"/runs/{run_id}", "/github", "/repos", "/tokens"):
             assert outside.get(path).status_code == 403, path
+        for path in ("/session", "/shell", "/runs", f"/runs/{run_id}", "/github", "/repos",
+                     "/tokens"):
+            assert outside.get("/admin/api" + path).status_code == 403, path
+        assert outside.post("/admin/api/runs", json={"repo": "app"}).status_code == 403
         assert outside.get(URL).status_code == 405
         assert outside.post(URL + "/extra", content=b"{}").status_code == 404
         # Its answer never includes run details.

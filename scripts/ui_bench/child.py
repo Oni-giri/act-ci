@@ -56,6 +56,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--grow-chars", type=int, default=1024)
     p.add_argument("--grow-interval", type=float, default=1.5)
     p.add_argument("--keep", default="[]", help="JSON list of path regexes whose timings are kept")
+    p.add_argument("--build", type=Path, help="the React build folder to serve (server)")
     return p.parse_args(argv)
 
 
@@ -90,11 +91,13 @@ def seed_only(args: argparse.Namespace, ctl: Control) -> None:
 
 def serve(args: argparse.Namespace, ctl_in: TextIO, ctl: Control) -> None:
     from .seed import LiveStep, LogGrower, step_chars
-    from .server import BenchServer, bench_settings, collect_garbage
+    from .server import BenchServer, bench_settings, collect_garbage, serve_build
 
     seeded = json.loads(args.seed_result.read_text(encoding="utf-8"))
     steps = [LiveStep(**s) for s in seeded["live_steps"]]
     app = load_factory(args.app_factory)(bench_settings(args.data_dir))
+    if args.build is not None:
+        serve_build(app, args.build)
     server = BenchServer(app, keep=json.loads(args.keep))
     grower = LogGrower(app.state.db, steps, chunk_chars=args.grow_chars, interval=args.grow_interval)
     try:

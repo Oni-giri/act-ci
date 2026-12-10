@@ -1,6 +1,6 @@
 """Serves Omakase's stylesheet and fonts (``/ui-assets/omakase/``) so browsers keep them.
 
-There is one copy, ``static/omakase/``, used by the Jinja pages, the login page and the React app
+There is one copy, ``static/omakase/``, used by the login page and the React app
 (``frontend/index.html``), all at ``/ui-assets/omakase/css/omakase.css?v=<version>``, the version
 in ``static/omakase/VERSION``.
 

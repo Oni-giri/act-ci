@@ -1,7 +1,7 @@
-"""Page data shared by the Jinja pages and ``/admin/api`` during the move to React.
+"""Page data for ``/admin/api``, kept apart from request handling.
 
-Both UIs call these functions, so they can't show different numbers. Keep them free of HTML and
-of request handling.
+The admin API's routes call these functions, so pages that show the same numbers agree. Keep them
+free of HTML and of request handling.
 """
 
 from __future__ import annotations

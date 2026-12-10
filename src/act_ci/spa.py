@@ -14,6 +14,9 @@ which the Content Security Policy allows by hash.
   A damaged build (unreadable, inconsistent, missing files, or routes that don't match the
   server's page URLs) gets its own ``503`` and is logged at startup.
 - Page patterns may never shadow another route: each is checked against the app's real routes.
+- A browser asking for an unknown URL outside the reserved prefixes gets ``index.html`` with a
+  ``404`` status, after the same access check, so the app shows its "Page not found" page in the
+  shell (``not_found_page``). Other clients, and reserved URLs, get the usual JSON ``404``.
 - First load (ACT-51): for the page asked for, index.html gets preload hints from the manifest's
   ``preload`` map: the page's code and CSS, and the ``/admin/api`` reads the app makes as soon as
   it starts (the session, the sidebar, and the page's own data when the address has no query
@@ -44,11 +47,14 @@ from urllib.parse import quote
 
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
+from starlette._utils import get_route_path
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from starlette.routing import BaseRoute, Mount, Route, WebSocketRoute, compile_path
 
+from act_ci.admin_auth import AdminLoginRedirect
+from act_ci.models import ApiError
 from act_ci.ui_routes import _require_admin_ui
 
 logger = logging.getLogger(__name__)
@@ -58,11 +64,23 @@ MANIFEST_NAME = "build-manifest.json"
 ASSETS_ROUTE = "/ui-assets/app/{asset_path:path}"
 BUILD_HEADER = "X-Act-CI-Build"
 
-# Page URLs served by the React app, as Starlette path patterns such as "/runs/{run_id}". Empty
-# until the switch (ACT-50): until then the Jinja pages own every URL. Once it isn't empty, it
-# must cover exactly the app's routes (``routes`` in the build manifest, from routes.tsx), or the
-# build counts as damaged; see ``check_routes``.
-SPA_PAGE_PATTERNS: tuple[str, ...] = ()
+# Page URLs served by the React app, as Starlette path patterns: every admin page except login
+# (ACT-50). They must cover exactly the app's routes (``routes`` in the build manifest, from
+# frontend/src/routePaths.ts), or the build counts as damaged; see ``check_routes``. Query strings
+# (?repo=, ?status=, ?edit=, limit and offset) are the app's: any query is served the same page.
+SPA_PAGE_PATTERNS: tuple[str, ...] = (
+    "/",
+    "/runs",
+    "/runs/{run_id}",
+    "/repos",
+    "/repos/{repo_id}/limits",
+    "/repos/{repo_id}/schedules",
+    "/impact",
+    "/tokens",
+    "/github",
+    "/activity",
+    "/backup",
+)
 
 # URLs that must never get index.html: an unknown URL here is a 404, not a page.
 RESERVED_PREFIXES = (
@@ -165,8 +183,8 @@ def reuses_fetch_preloads(user_agent: str | None) -> bool:
 def check_admin_access(request: Request) -> None:
     """The admin access check for the app's pages and files.
 
-    The same check as the Jinja pages. ACT-43 moves it to ``admin_auth.py``; only this function
-    needs to change then.
+    The same check as the login page, downloads and ``/healthz`` (``admin_auth.require_admin_ui``):
+    a signed-out ``GET`` redirects to the login page, bearer tokens are refused and recorded.
     """
     _require_admin_ui(request)
 
@@ -541,9 +559,9 @@ def client_route_key(route: str) -> str:
 def check_routes(page_patterns: Sequence[str], routes: Sequence[str]) -> None:
     """Refuse a build whose routes differ from the server's page URLs.
 
-    Before the switch (no page patterns) the Jinja pages own every URL, so any routes are fine.
-    After it, the two lists must match exactly: a server page the app doesn't know would show
-    its "not found" page, and an app page the server doesn't serve would break on refresh.
+    The two lists must match exactly: a server page the app doesn't know would show its "not
+    found" page, and an app page the server doesn't serve would break on refresh. (An empty
+    ``page_patterns``, as in tests of other parts, accepts any routes.)
     """
     client = {client_route_key(route): route for route in routes}
     if not page_patterns:
@@ -592,6 +610,17 @@ def validate_page_pattern(pattern: str) -> str:
     return pattern
 
 
+def is_reserved_path(path: str) -> bool:
+    """Whether a URL belongs to the API, MCP, assets, login or downloads: never a page."""
+    return any(path.startswith(reserved) for reserved in RESERVED_PREFIXES)
+
+
+def wants_html(request: Request) -> bool:
+    """Whether the client is a browser asking for a page (``Accept`` names HTML)."""
+    accept = request.headers.get("accept", "").lower()
+    return "text/html" in accept or "application/xhtml+xml" in accept
+
+
 # ---- Page patterns against the app's other routes ----
 
 
@@ -633,7 +662,7 @@ def _flat_routes(routes: Sequence[BaseRoute]) -> Iterator[_FlatRoute]:
 
 
 def _is_page(route: BaseRoute) -> bool:
-    """A server-rendered page (GET, HTML): the kind of route the app's pages replace."""
+    """A server-rendered page (GET, HTML). Only the login page is left (ACT-50)."""
     if not isinstance(route, APIRoute) or "GET" not in (route.methods or set()):
         return False
     response_class = getattr(route.response_class, "value", route.response_class)
@@ -688,8 +717,8 @@ def page_pattern_conflicts(pattern: str, routes: Sequence[BaseRoute]) -> list[st
     """The app's routes a page pattern would take GET requests from (empty when it's safe).
 
     A page pattern is served ahead of the other routes, so it must never match a URL whose GET
-    another route answers today: a download, ``/live``, an action that only accepts POST (whose
-    GET is a 405 today), and so on. Server-rendered pages don't count; the app replaces them.
+    another route answers: a download, the login page, an action that only accepts POST (whose
+    GET is a 405), and so on.
     """
     others = [r for r in _flat_routes(routes) if not isinstance(r.original, _SpaPageRoute)]
     page_regex = compile_path(pattern)[0]
@@ -699,7 +728,7 @@ def page_pattern_conflicts(pattern: str, routes: Sequence[BaseRoute]) -> list[st
         if page_regex.match(url) is None:
             continue
         handler = _get_handler(others, url)
-        if handler is not None and not _is_page(handler.original):
+        if handler is not None:
             methods = ",".join(sorted(handler.methods)) if handler.methods else "any method"
             conflicts.add(f"{handler.path} ({methods})")
     return sorted(conflicts)
@@ -871,6 +900,37 @@ class SpaServer:
             logger.error("Preload hints for %s aren't /admin/api paths: %r", found[0].route, bad)
             return ()
         return extra
+
+    async def not_found_page(self, request: Request) -> Response | None:
+        """The app's "Page not found" page (``index.html``, status ``404``) for a browser asking
+        for an unknown URL, or ``None`` for the usual ``404``.
+
+        Only for ``GET``/``HEAD`` from a browser (``Accept: text/html``), never for a reserved
+        URL (``/api``, ``/mcp``, ``/admin/api``, ``/ui-assets``, downloads), only with a good
+        build, and only after the access check: signed out goes to the login page; refused
+        clients and bearer tokens get the plain ``404``, so it reveals nothing to them.
+        """
+        if request.method not in ("GET", "HEAD") or not wants_html(request):
+            return None
+        if is_reserved_path(get_route_path(request.scope)):
+            return None
+        try:
+            check_admin_access(request)
+        except AdminLoginRedirect as redirect:
+            return RedirectResponse(redirect.location, status_code=303)
+        except ApiError:
+            return None
+        build = self._state()
+        if not isinstance(build, SpaBuild):
+            return None
+        headers = {
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": build.csp,
+            BUILD_HEADER: build.build_id,
+            **SECURITY_HEADERS,
+        }
+        body = b"" if request.method == "HEAD" else build.index_html
+        return Response(body, status_code=404, media_type="text/html", headers=headers)
 
     async def asset(self, request: Request) -> Response:
         # Assets need no login, like the rest of /ui-assets, but bearer tokens are still refused.

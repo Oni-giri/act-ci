@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import re
 from pathlib import Path
 
 import pytest
@@ -12,6 +11,7 @@ from fastapi.testclient import TestClient
 from act_ci.app import create_app
 from act_ci.config import load_settings
 from act_ci.queue_policy import outdated_branch_name
+from tests.admin_api_client import AdminApi
 
 
 def _app(tmp_path: Path, *, enabled: bool = True, default_branch: str = ""):
@@ -214,31 +214,20 @@ def test_mcp_trigger_and_settings_in_ui_api_and_mcp(tmp_path: Path) -> None:
     db = app.state.db
     repo_id = db.get_repo_by_name("app")["id"]
     with TestClient(app) as client:
-        page = client.get(f"/repos?edit={repo_id}")
-        assert 'name="cancel_outdated_branches"' in page.text
-        assert 'name="default_branch"' in page.text
-        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
-        form = {
-            "csrf_token": csrf,
-            "name": "app",
-            "git_url": "https://github.com/example/app.git",
-            "credential_type": "none",
-            "default_image": "node:20",
-            "timeout_seconds": "600",
-            "cancel_outdated_branches": "1",
-            "default_branch": "refs/heads/trunk",
-        }
-        resp = client.post(f"/repos/{repo_id}/edit", data=form, follow_redirects=False)
-        assert resp.status_code == 303 and "error" not in resp.headers["location"]
+        api = AdminApi(client)
+        assert api.repo("app")["cancel_outdated_branches"] is False
+        edit = f"/repos/{repo_id}"
+        resp = api.send(
+            "PUT", edit, {"cancel_outdated_branches": True, "default_branch": "refs/heads/trunk"}
+        )
+        assert resp.status_code == 200, resp.text
         row = db.get_repo_by_id(repo_id)
         assert row["cancel_outdated_branches"] == 1 and row["default_branch"] == "trunk"
-        assert "cancels outdated" in client.get("/repos").text
+        shown = api.repo("app")
+        assert shown["cancel_outdated_branches"] is True and shown["default_branch"] == "trunk"
 
-        bad = client.post(
-            f"/repos/{repo_id}/edit", data={**form, "default_branch": "bad name"},
-            follow_redirects=False,
-        )
-        assert "error=" in bad.headers["location"]
+        bad = api.send("PUT", edit, {"default_branch": "bad name"})
+        assert bad.status_code == 422
         assert db.get_repo_by_id(repo_id)["default_branch"] == "trunk"
 
         api_repo = next(
@@ -271,29 +260,21 @@ def test_mcp_trigger_and_settings_in_ui_api_and_mcp(tmp_path: Path) -> None:
         assert _status(app, first["id"]) == "cancelled"
         assert db.get_run(first["id"])["replaced_by_run_id"] == third["id"]
 
-        # Turning the setting off from the UI stops it.
-        resp = client.post(
-            f"/repos/{repo_id}/edit",
-            data={k: v for k, v in form.items() if k != "cancel_outdated_branches"},
-            follow_redirects=False,
-        )
+        # Turning the setting off from the admin UI stops it.
+        resp = api.send("PUT", edit, {"cancel_outdated_branches": False})
+        assert resp.status_code == 200, resp.text
         assert db.get_repo_by_id(repo_id)["cancel_outdated_branches"] == 0
 
 
 def test_admin_ui_trigger_without_group_uses_the_branch_group(tmp_path: Path) -> None:
     app, _ = _app(tmp_path)
     with TestClient(app) as client:
-        csrf = re.search(
-            r'name="csrf_token" value="([^"]+)"', client.get("/repos").text
-        ).group(1)
+        api = AdminApi(client)
         for _ in range(2):
-            resp = client.post(
-                "/runs/trigger",
-                data={"csrf_token": csrf, "repo": "app", "ref": "feature-ui", "group": "",
-                      "event": "push"},
-                follow_redirects=False,
+            resp = api.send(
+                "POST", "/runs", {"repo": "app", "ref": "feature-ui", "group": "", "event": "push"}
             )
-            assert resp.status_code == 303
+            assert resp.status_code == 200, resp.text
         runs = app.state.db.list_runs(repo_name="app")
         # Identical requests from the UI merge into one queued run in the branch group.
         assert len(runs) == 1 and runs[0]["run_group"] == "feature-ui"

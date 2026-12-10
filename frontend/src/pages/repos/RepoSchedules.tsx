@@ -1,5 +1,5 @@
 // A repository's schedules (ACT-48): how schedules work, the list (edit in place, remove), the
-// next run in UTC and the last run, and Add schedule. The same as templates/repo_schedules.html.
+// next run in UTC and the last run, and Add schedule.
 
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useParams } from "react-router";

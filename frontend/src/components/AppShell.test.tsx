@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, Outlet, RouterProvider, type RouteObject } from "react-router";
@@ -156,7 +155,7 @@ afterEach(async () => {
 });
 
 describe("the sidebar", () => {
-  it("has the server pages' sections in their order, with real links and counts", async () => {
+  it("has the sidebar's sections in their order, with real links and counts", async () => {
     const { view } = await render();
     const nav = sidebar(view);
     expect(linkTexts(nav)).toEqual([
@@ -190,7 +189,7 @@ describe("the sidebar", () => {
     expect(nav.querySelector("a.om-brand")?.getAttribute("href")).toBe("/runs");
   });
 
-  it("gives each page its own icon, the same as the server's pages, all in the nav's ink", async () => {
+  it("gives each page its own icon, all in the nav's ink", async () => {
     const { view } = await render();
     const icons = [...sidebar(view).querySelectorAll<HTMLAnchorElement>("a.om-nav")]
       .map((a) => a.querySelector("svg"))
@@ -200,25 +199,6 @@ describe("the sidebar", () => {
     expect(new Set(shapes).size).toBe(8);
     for (const svg of icons) {
       expect(svg.getAttribute("stroke") === "currentColor" || svg.classList.contains("act-ic-ink"), svg.outerHTML).toBe(true);
-    }
-    // The same drawings as templates/base.html (through _macros.html), link by link.
-    // Tests run from frontend/.
-    const read = (name: string) => readFileSync(`${process.cwd()}/../src/act_ci/templates/${name}`, "utf8");
-    const macros = read("_macros.html");
-    const base = read("base.html");
-    const drawing = (macro: string) => {
-      const body = new RegExp(`macro ${macro}\\([^)]*\\) -%\\}([\\s\\S]*?)\\{%- endmacro`).exec(macros)![1]!;
-      return [...body.matchAll(/<(path|circle|rect)\b[^>]*>/g)].map((m) => m[0].replace(/\s*\/?>$/, "").replace(/\s+/g, " "));
-    };
-    const links = [...sidebar(view).querySelectorAll<HTMLAnchorElement>("a.om-nav")].filter((a) => a.querySelector("svg"));
-    for (const a of links) {
-      const label = a.firstChild!.nextSibling!.textContent!.trim();
-      const macro = new RegExp(`\\{\\{ (icon_[a-z_]+)\\(\\) \\}\\}${label}\\b`).exec(base)?.[1];
-      expect(macro, label).toBeDefined();
-      const shapes = [...a.querySelector("svg")!.children].map((el) =>
-        `<${el.tagName.toLowerCase()} ${[...el.attributes].map((at) => `${at.name}="${at.value}"`).join(" ")}`,
-      );
-      expect(shapes, label).toEqual(drawing(macro!));
     }
   });
 

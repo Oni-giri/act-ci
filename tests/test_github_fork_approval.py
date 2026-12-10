@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from act_ci import github_store as store
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.models import ValidationApiError
 from act_ci.runner import _CloneFailed
 from act_ci.untrusted import (
@@ -23,13 +24,12 @@ from act_ci.untrusted import (
     prepare_untrusted_workspace,
 )
 from tests.conftest import init_local_git_fixture
+from tests.spa_build import INDEX_MARKER, serve_fake_build
 from tests.github_fakes import FakeGitHub, add_github_repo, make_app, pr_runs, pull, sha
 
 
-def _csrf(html: str) -> str:
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m
-    return m.group(1)
+def _csrf(client: TestClient) -> str:
+    return client.get("/admin/api/session").json()["csrf_token"]
 
 
 async def _fork_commit_waiting(app, fake: FakeGitHub, head: str, number: int = 9) -> dict:
@@ -114,53 +114,60 @@ async def test_closed_fork_prs_can_no_longer_be_approved(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-async def test_approval_page_records_who_approved_which_commit(tmp_path: Path) -> None:
+async def test_approval_records_who_approved_which_commit(tmp_path: Path) -> None:
     fake = FakeGitHub()
     app = make_app(tmp_path, fake)
+    serve_fake_build(app, tmp_path / "spa")
     add_github_repo(app)
     await app.state.github.poll_once()
     commit = await _fork_commit_waiting(app, fake, sha("ui"))
-    # The branch name comes from a stranger: it must render as text.
+    # The branch name comes from a stranger: the API returns it as plain data, unchanged
+    # (React renders it as text).
     with app.state.db.connection(write=True) as conn:
         conn.execute(
             "UPDATE github_pr_commits SET head_ref = '<script>alert(1)</script>' WHERE id = ?",
             (commit["id"],),
         )
+    approve = f"/admin/api/github/commits/{commit['id']}/approve"
 
     with TestClient(app) as client:
         page = client.get("/github")
-        assert page.status_code == 200
-        assert sha("ui") in page.text
-        assert "<script>alert(1)</script>" not in page.text
-        csrf = _csrf(page.text)
+        assert page.status_code == 200 and INDEX_MARKER in page.text
+        assert sha("ui") not in page.text  # the page is the app's shell, no data
+        waiting = client.get("/admin/api/github").json()["waiting"]
+        assert [(c["id"], c["head_sha"], c["head_ref"]) for c in waiting] == [
+            (commit["id"], sha("ui"), "<script>alert(1)</script>")
+        ]
+        csrf = _csrf(client)
 
-        no_csrf = client.post(f"/github/commits/{commit['id']}/approve", data={"approved_by": "x"})
-        assert no_csrf.status_code == 403
+        no_csrf = client.post(approve, json={"approved_by": "x"})
+        assert no_csrf.status_code == 403 and no_csrf.json()["code"] == "csrf_invalid"
 
-        resp = client.post(
-            f"/github/commits/{commit['id']}/approve",
-            data={"csrf_token": csrf, "approved_by": "Carol"},
-            follow_redirects=False,
-        )
-        assert resp.status_code == 303
-        assert resp.headers["location"].startswith("/runs/run_")
-        page = client.get("/github")
-        assert "Carol" in page.text
+        resp = client.post(approve, json={"approved_by": "Carol"}, headers={CSRF_HEADER: csrf})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["run_id"].startswith("run_")
+        recent = client.get("/admin/api/github").json()
+        assert recent["waiting"] == []
+        row = next(c for c in recent["recent"] if c["id"] == commit["id"])
+        assert row["approved_by"] == "Carol" and row["run_id"] == resp.json()["run_id"]
 
         # Bearer tokens can't approve anything.
         _, op_token = app.state.service.create_token(name="op", role="operator")
         denied = client.post(
-            f"/github/commits/{commit['id']}/approve",
-            data={"csrf_token": csrf, "approved_by": "Agent"},
-            headers={"Authorization": f"Bearer {op_token}"},
+            approve,
+            json={"approved_by": "Agent"},
+            headers={CSRF_HEADER: csrf, "Authorization": f"Bearer {op_token}"},
         )
         assert denied.status_code == 403
+    assert store.get_pr_commit(app.state.db, commit["id"])["approved_by"] == "Carol"
 
 
 def test_github_page_is_refused_to_other_computers(tmp_path: Path) -> None:
     app = make_app(tmp_path, FakeGitHub())
+    serve_fake_build(app, tmp_path / "spa")
     with TestClient(app, client=("10.1.2.3", 5000)) as client:
         assert client.get("/github").status_code == 403
+        assert client.get("/admin/api/github").status_code == 403
 
 
 # ---- Checks on the fork's code ----

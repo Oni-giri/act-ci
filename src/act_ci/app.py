@@ -20,6 +20,7 @@ from act_ci import __version__
 from act_ci import admin_api
 from act_ci.admin_access import AdminAccess
 from act_ci.admin_api_routers import ADMIN_API_ROUTERS
+from act_ci.admin_auth import AdminLoginRedirect
 from act_ci.api_routes import api_router
 from act_ci.backup import BackupGate, hold_data_dir_lock
 from act_ci.backup_routes import backup_router
@@ -31,7 +32,7 @@ from act_ci.config import (
 )
 from act_ci.db import Database
 from act_ci.github_integration import GitHubIntegration
-from act_ci.github_routes import github_admin_router, github_webhook_router
+from act_ci.github_routes import github_webhook_router
 from act_ci.log_cursors import LogCursorSigner
 from act_ci.log_reads import LogReadPool
 from act_ci.malloc_tuning import tune_malloc
@@ -44,7 +45,7 @@ from act_ci.schedules import ScheduleRunner
 from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
 from act_ci.spa import install_spa
-from act_ci.ui_routes import AdminLoginRedirect, ui_router
+from act_ci.ui_routes import ui_router
 
 
 logger = logging.getLogger(__name__)
@@ -239,6 +240,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def handle_http_error(request: Request, exc: StarletteHTTPException) -> Response:
         if admin_api.is_admin_api_path(get_route_path(request.scope)):
             return admin_api.http_error_response(request, exc)
+        if exc.status_code == 404:
+            page = await app.state.spa.not_found_page(request)
+            if page is not None:
+                return page
         return await http_exception_handler(request, exc)
 
     app.add_middleware(admin_api.SecurityHeadersMiddleware)
@@ -251,7 +256,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Run details: its report, actions and open steps' logs load with the page (ACT-51).
     app.state.spa.add_preload_provider("/runs/:runId", admin_api.run_page_preloads)
     app.include_router(ui_router)
-    app.include_router(github_admin_router)
     app.include_router(backup_router)
     for router in ADMIN_API_ROUTERS:
         app.include_router(router)

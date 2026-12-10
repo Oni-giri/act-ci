@@ -19,7 +19,7 @@ import pytest
 
 from act_ci import github_store as store
 from tests.browser.conftest import LiveApp
-from tests.browser.test_shell import DESKTOP, PHONE, _axe, _no_sideways_scroll, _shot, open_page  # noqa: F401
+from tests.browser.test_shell import DESKTOP, PHONE, _axe, grant_clipboard, _no_sideways_scroll, _shot, open_page, wait_js  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -141,8 +141,6 @@ def test_page_is_accessible_and_fits(admin_app: LiveApp, open_page: Any, name: s
         assert _axe(page) == []
     page.evaluate("window.scrollTo(0, 0)")
     _shot(page, f"{name}-{width}-{scheme}")
-    if width == "desktop" and scheme == "light":
-        page.screenshot(full_page=True)
 
 
 def test_sidebar_links_open_the_pages_in_the_app_with_prefetch(admin_app: LiveApp,
@@ -153,7 +151,7 @@ def test_sidebar_links_open_the_pages_in_the_app_with_prefetch(admin_app: LiveAp
     nav = page.get_by_role("navigation", name="Main")
     link = nav.get_by_role("link", name=re.compile("^API tokens"))
     link.hover()
-    page.wait_for_function("() => true")
+    wait_js(page, "() => true")
     deadline = time.monotonic() + 5
     while not any(u.endswith("/admin/api/tokens") for u in requests) and time.monotonic() < deadline:
         page.wait_for_timeout(50)
@@ -175,7 +173,7 @@ def test_sidebar_links_open_the_pages_in_the_app_with_prefetch(admin_app: LiveAp
 def test_a_new_token_is_shown_once_copied_and_gone_after_leaving(admin_app: LiveApp, browser: Any,
                                                                  open_page: Any) -> None:
     page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=admin_app.url)
+    grant_clipboard(page.context, origin=admin_app.url)
     page.get_by_role("row", name=re.compile(LONG_NAME)).wait_for()
     bodies = _api_bodies(page)
     page.get_by_label("Token name").fill("browser-agent")
@@ -224,6 +222,7 @@ def test_a_new_token_is_shown_once_copied_and_gone_after_leaving(admin_app: Live
 
 def test_token_columns_queue_limits_and_hold_to_revoke(admin_app: LiveApp, open_page: Any) -> None:
     page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
+    page.locator("table thead th").first.wait_for()  # the heading shows before the tokens load
     headers = page.locator("table thead th").all_inner_texts()
     assert [h.strip() for h in headers] == ["Token", "Role", "Prefix", "Status", "Queue limits",
                                             "Last used", "Created", "Action"]
@@ -324,8 +323,8 @@ def test_backup_page_and_download_form(admin_app: LiveApp, open_page: Any) -> No
     assert str(settings.data_dir) in page.content()
     form = page.locator("form[action='/backup/download']")
     assert form.get_attribute("method") == "post"
-    page.wait_for_function(
-        "document.querySelector(\"form[action='/backup/download'] input[name=csrf_token]\").value.length > 0")
+    wait_js(page,
+        "document.querySelector(\"form[action='/backup/download'] input[name=csrf_token]\")?.value.length > 0")
     button = page.get_by_role("button", name="Download backup")
     with page.expect_download() as download:
         button.click()
@@ -348,8 +347,8 @@ def test_backup_page_and_download_form(admin_app: LiveApp, open_page: Any) -> No
 def test_backup_busy_message_comes_back_from_the_server(admin_app: LiveApp, open_page: Any) -> None:
     gate = admin_app.app.state.backup_gate
     page, watch = _open(open_page, f"{admin_app.url}/backup", "Backup")
-    page.wait_for_function(
-        "document.querySelector(\"form[action='/backup/download'] input[name=csrf_token]\").value.length > 0")
+    wait_js(page,
+        "document.querySelector(\"form[action='/backup/download'] input[name=csrf_token]\")?.value.length > 0")
     lease = gate.try_start()
     try:
         page.get_by_role("button", name="Download backup").click()
@@ -535,7 +534,7 @@ def test_focus_stays_in_the_row_after_token_actions(admin_app: LiveApp, open_pag
     page.wait_for_timeout(1600)
     page.keyboard.up("Enter")
     page.get_by_text("Token focus-op revoked").wait_for()
-    page.wait_for_function("document.activeElement && document.activeElement.textContent === 'Revoked'")
+    wait_js(page, "document.activeElement && document.activeElement.textContent === 'Revoked'")
     # Errors are shown in their own row.
     other, _ = svc.create_token(name="err-op", role="operator")
     page.reload()
@@ -568,7 +567,7 @@ def test_activity_past_the_end_links_back(admin_app: LiveApp, open_page: Any) ->
     newer.focus()
     page.keyboard.press("Enter")
     page.get_by_text(re.compile(r"Showing 1–10 of")).wait_for()
-    page.wait_for_function("document.activeElement && document.activeElement !== document.body")
+    wait_js(page, "document.activeElement && document.activeElement !== document.body")
 
 
 def test_backup_form_gets_a_fresh_token_and_the_error_can_be_dismissed(admin_app: LiveApp,
@@ -616,7 +615,7 @@ def test_revoke_and_approve_by_keyboard_keep_the_focus_or_hand_it_to_the_heading
     page.wait_for_timeout(1500)
     page.keyboard.up("Space")
     page.get_by_text("Token kbd-op revoked").wait_for()
-    page.wait_for_function(
+    wait_js(page,
         "() => { const el = document.activeElement; return el && el.textContent === 'Revoked'"
         " && el.closest('tr').textContent.includes('kbd-op'); }")
 
@@ -634,7 +633,7 @@ def test_revoke_and_approve_by_keyboard_keep_the_focus_or_hand_it_to_the_heading
     assert page.evaluate("document.activeElement.textContent") == "Approve and run"
     store.close_prs(db, repo["id"], pr_number=77)
     page.keyboard.press("Enter")
-    page.wait_for_function("() => document.activeElement && document.activeElement.id === 'waiting-title'")
+    wait_js(page, "() => document.activeElement && document.activeElement.id === 'waiting-title'")
     assert commit_row.count() == 0
     assert page.evaluate("document.activeElement.textContent") == "Fork commits waiting for approval"
     watch.errors[:] = [e for e in watch.errors if "status of 4" not in e]

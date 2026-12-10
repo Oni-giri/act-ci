@@ -1,14 +1,19 @@
-"""Level 1 tests for the slot status shown on the Repositories page (ACT-15)."""
+"""Level 1 tests for the slot status shown on the Repositories page (ACT-15).
+
+The page reads the slots from ``GET /admin/api/repos``; how it shows them is checked in
+frontend/src/pages/repos/repos.test.tsx and tests/browser/test_repos.py.
+"""
 
 from __future__ import annotations
 
 import dataclasses
-import re
+from typing import Any
 
 from fastapi.testclient import TestClient
 
 from act_ci.app import create_app
 from act_ci.config import Settings
+from tests.admin_api_client import AdminApi
 
 
 class _RunningTask:
@@ -18,29 +23,22 @@ class _RunningTask:
         return False
 
 
-def _slot_items(html: str) -> list[tuple[str, str]]:
-    """Return ``(state, text)`` for each slot shown on the page."""
-    items = re.findall(r'<li class="om-card" data-slot-state="([a-z]+)"[^>]*>(.*?)</li>', html, re.S)
-    return [
-        (state, re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", body)).strip())
-        for state, body in items
-    ]
-
-
-def _repos_html(settings: Settings, setup=None) -> str:
+def _slots(settings: Settings, setup=None) -> list[dict[str, Any]]:
     app = create_app(settings)
     worker = app.state.worker
     worker._worker_task = _RunningTask()
     if setup is not None:
         setup(worker)
     with TestClient(app) as client:
-        return client.get("/repos").text
+        resp = AdminApi(client).get("/repos")
+        assert resp.status_code == 200 and resp.headers["content-type"].startswith("application/json")
+        return resp.json()["slots"]
 
 
 def test_one_ready_slot(test_settings: Settings) -> None:
-    html = _repos_html(test_settings)
-    assert "Slot ready" not in html  # the old fixed text is gone
-    assert _slot_items(html) == [("ready", "slot-0 · Ready")]
+    assert _slots(test_settings) == [
+        {"slot_id": "slot-0", "state": "ready", "detail": "Waiting for a run", "run_id": None}
+    ]
 
 
 def test_several_slots_show_their_own_state(test_settings: Settings) -> None:
@@ -55,13 +53,13 @@ def test_several_slots_show_their_own_state(test_settings: Settings) -> None:
         worker.slots[1].active_run_id = "run_busy123"
         worker.slots[2].pruning = True
 
-    html = _repos_html(settings, setup)
-    items = _slot_items(html)
-    assert [state for state, _ in items] == ["ready", "busy", "cleaning"]
-    assert items[0][1] == "slot-0 · Ready"
-    assert items[1][1] == "slot-1 · Busy · run_busy123"
-    assert items[2][1] == "slot-2 · Cleaning up"
-    assert 'href="/runs/run_busy123"' in html
+    slots = _slots(settings, setup)
+    assert [(s["slot_id"], s["state"], s["run_id"]) for s in slots] == [
+        ("slot-0", "ready", None),
+        ("slot-1", "busy", "run_busy123"),
+        ("slot-2", "cleaning", None),
+    ]
+    assert slots[2]["detail"] == "Removing old images"
 
 
 def test_unavailable_slot_shows_reason(test_settings: Settings) -> None:
@@ -76,17 +74,15 @@ def test_unavailable_slot_shows_reason(test_settings: Settings) -> None:
         worker.slots[0].healthy = False
         worker.slots[0].unhealthy_reason = "Startup cleanup failed <&>"
 
-    html = _repos_html(settings, setup)
-    items = _slot_items(html)
-    assert [state for state, _ in items] == ["unavailable", "ready"]
-    assert "slot-0 · Unavailable" in items[0][1]
-    # The reason is shown as text, never as HTML.
-    assert "Startup cleanup failed &lt;&amp;&gt;" in html
-    assert "Startup cleanup failed <&>" not in html
+    slots = _slots(settings, setup)
+    assert [s["state"] for s in slots] == ["unavailable", "ready"]
+    # The reason is sent as JSON text; React shows it as text, never as HTML.
+    assert slots[0]["detail"] == "Startup cleanup failed <&>"
 
 
 def test_slots_show_runner_off_when_worker_is_not_running(test_settings: Settings) -> None:
     app = create_app(test_settings)  # enable_worker=False: the scheduler never starts
     with TestClient(app) as client:
-        html = client.get("/repos").text
-    assert _slot_items(html) == [("off", "slot-0 · Runner off")]
+        slots = AdminApi(client).get("/repos").json()["slots"]
+    assert [(s["slot_id"], s["state"]) for s in slots] == [("slot-0", "off")]
+    assert "not running" in slots[0]["detail"]

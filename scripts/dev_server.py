@@ -8,7 +8,7 @@ containers. Data lives in a temporary folder that is deleted on exit.
     python scripts/dev_server.py                 # no password: open from this computer only
     python scripts/dev_server.py --password dev  # with the admin login
     python scripts/dev_server.py --ui-dist frontend/dist
-        # also serve a built app at its own page URLs (they replace those Jinja pages here)
+        # also serve a built app at the page URLs, without Vite (npm run build first)
 
 See frontend/DEVELOPMENT.md.
 """
@@ -16,8 +16,6 @@ See frontend/DEVELOPMENT.md.
 from __future__ import annotations
 
 import argparse
-import json
-import re
 import tempfile
 from pathlib import Path
 
@@ -76,12 +74,6 @@ def seed(app) -> None:
     svc.trigger_run(agent, TriggerRunRequest(repo="periscope", ref="main"))  # stays queued
 
 
-def build_pages(dist: Path) -> list[str]:
-    """The build's routes as server page patterns: "/runs/:runId" -> "/runs/{runId}"."""
-    manifest = json.loads((dist / "build-manifest.json").read_text(encoding="utf-8"))
-    return [re.sub(r":([A-Za-z_][A-Za-z0-9_]*)", r"{\1}", route) for route in manifest["routes"]]
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=8755)
@@ -89,7 +81,7 @@ def main() -> None:
     parser.add_argument(
         "--ui-dist",
         type=Path,
-        help="a built app to serve (frontend/dist), at the page URLs its manifest lists",
+        help="a built app to serve (frontend/dist) at the page URLs; default: the package's build",
     )
     args = parser.parse_args()
 
@@ -113,7 +105,6 @@ def main() -> None:
         app = create_app(settings)
         if args.ui_dist:
             app.state.spa.dist_dir = args.ui_dist.resolve()
-            app.state.spa.add_pages(build_pages(app.state.spa.dist_dir))
         seed(app)
         print(f"Act-CI dev server on http://127.0.0.1:{args.port} (data in {td})")
         # proxy_headers=False, as in cli.py: keep each connection's real address.
