@@ -6,6 +6,7 @@ import { renderToString } from "react-dom/server";
 import { createMemoryRouter, Outlet, RouterProvider, type RouteObject } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api";
+import { blockApp, noteSignedIn, resetAppBlock } from "../lib/auth";
 import { browser } from "../lib/browser";
 import { resetBuildState } from "../lib/build";
 import { createQueryClient } from "../lib/queryClient";
@@ -136,5 +137,33 @@ describe("RouteError: a login redirect", () => {
     );
     await vi.waitFor(() => expect(view.querySelector("h1")?.textContent).toBe("Sign in again"));
     expect(view.textContent).not.toContain("Sidebar");
+  });
+});
+
+describe("RouteError: after signing in again", () => {
+  afterEach(() => resetAppBlock());
+
+  it("leaves the error and shows the page again", async () => {
+    const routes: RouteObject[] = [
+      {
+        id: "root",
+        path: "/",
+        Component: () => <h1>The page</h1>,
+        ErrorBoundary: RouteError,
+      },
+    ];
+    const router = createMemoryRouter(routes, {
+      hydrationData: { errors: { root: new ApiError(401, "Admin login required", "login_required") } },
+    });
+    blockApp({ code: "login_required", message: "Admin login required" });
+    const view = await render(
+      <QueryClientProvider client={createQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    expect(view.querySelector("h1")?.textContent).toBe("Sign in again");
+    await act(async () => noteSignedIn());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(view.querySelector("h1")?.textContent).toBe("The page");
   });
 });

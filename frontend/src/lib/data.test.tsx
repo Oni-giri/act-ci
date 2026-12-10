@@ -1,13 +1,21 @@
 // @vitest-environment jsdom
-import { focusManager, QueryClient, QueryClientProvider, QueryObserver, queryOptions, useMutation } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+  queryOptions,
+  useMutation,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { ActionError } from "../components/ActionError";
 import { AppShell } from "../components/AppShell";
-import { apiRequest, currentCsrfToken, resetCsrfState, setCsrfToken } from "./api";
-import { appBlock, resetAppBlock, signedInWaiterCount } from "./auth";
+import { apiRequest, currentCsrfToken, loadSession, probeSession, resetCsrfState, setCsrfToken } from "./api";
+import { appBlock, authState, resetAppBlock, signedInWaiterCount } from "./auth";
 import { browser } from "./browser";
 import {
   getQuery,
@@ -20,6 +28,7 @@ import {
   sessionQuery,
   shellQuery,
   SHELL_POLL_MS,
+  useRefreshError,
   useSession,
   useShell,
   type AppSession,
@@ -267,6 +276,11 @@ describe("session and shell queries", () => {
 });
 
 describe("signed out: the page and what was typed stay", () => {
+  const routers: ReturnType<typeof createMemoryRouter>[] = [];
+  afterEach(() => {
+    routers.length = 0;
+  });
+
   /** A fake server whose login can end and come back. */
   function fakeServer() {
     const state = { signedIn: true, runs: 3 };
@@ -274,6 +288,7 @@ describe("signed out: the page and what was typed stay", () => {
       if (!state.signedIn) return json({ detail: "Admin login required", code: "login_required" }, 401);
       if (url.endsWith("/session")) return json(SESSION);
       if (init?.method === "POST") return json({ ok: true });
+      if (url.includes("/runs/")) return json({ id: "run_1" });
       return json({ ...SHELL, counts: { ...SHELL.counts, runs: state.runs } });
     });
     vi.stubGlobal("fetch", fetch);
@@ -281,9 +296,16 @@ describe("signed out: the page and what was typed stay", () => {
     return { state, fetch, calls };
   }
 
-  function app(client: QueryClient) {
+  function Later() {
+    const run = useQuery(getQuery("/admin/api/runs/{run_id}", { run_id: "run_1" }));
+    return <p data-testid="later">{run.isPending ? "loading" : run.isError ? "error" : "loaded"}</p>;
+  }
+
+  function app(client: QueryClient, initialEntries = ["/runs?status=failed"]) {
     function Page() {
       const shell = useShell();
+      const [later, setLater] = useState(false);
+      const note = useRefreshError(shell);
       const [name, setName] = useState("");
       const save = useMutation({ mutationFn: (body: { name: string }) => apiRequest("/repos", { method: "POST", body }) });
       return (
@@ -296,11 +318,20 @@ describe("signed out: the page and what was typed stay", () => {
           <h1>Page {shell.data?.counts.runs}</h1>
           <input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           <button type="submit">Save</button>
+          <button type="button" onClick={() => setLater(true)}>
+            More
+          </button>
+          {later ? <Later /> : null}
+          {note ? <p data-testid="note">Couldn't refresh</p> : null}
           <ActionError error={save.error} />
         </form>
       );
     }
-    const router = createMemoryRouter([{ path: "/", Component: AppShell, children: [{ index: true, Component: Page }] }]);
+    const router = createMemoryRouter(
+      [{ path: "/", Component: AppShell, children: [{ index: true, Component: Page }, { path: "*", Component: Page }] }],
+      { initialEntries },
+    );
+    routers.push(router);
     return (
       <QueryClientProvider client={client}>
         <RouterProvider router={router} />
@@ -323,7 +354,6 @@ describe("signed out: the page and what was typed stay", () => {
   /** A page showing its data, with "my-repo" typed, whose login then ends at the next poll. */
   async function signedOutByAPoll() {
     const server = fakeServer();
-    vi.spyOn(browser, "here").mockReturnValue("/runs?status=failed");
     const client = testClient();
     const view = await render(app(client));
     await settle();
@@ -466,6 +496,90 @@ describe("signed out: the page and what was typed stay", () => {
     await act(async () => window.dispatchEvent(new Event("focus")));
     await settle();
     expect(view.querySelector("h1")?.textContent).toBe("Page 3");
+  });
+
+  it("the banner's link follows the page shown, and there's no couldn't-refresh note under it", async () => {
+    const { view } = await signedOutByAPoll();
+    expect(view.querySelector('[data-testid="note"]')).toBeNull();
+    await act(async () => routers[0]!.navigate("/repos?edit=3#x"));
+    expect(banner(view)!.querySelector("a")!.getAttribute("href")).toBe("/login?next=%2Frepos%3Fedit%3D3%23x");
+  });
+
+  it("a section mounted while signed out waits with the page and the banner, then loads", async () => {
+    const { server, view } = await signedOutByAPoll();
+    const before = server.fetch.mock.calls.length;
+    const more = [...view.querySelectorAll("button")].find((b) => b.textContent === "More")!;
+    await act(async () => more.click());
+    await settle();
+    expect(appBlock()).toBeNull();
+    expect(view.querySelector("h1")?.textContent).toBe("Page 3");
+    expect(view.querySelector("input")!.value).toBe("my-repo");
+    expect(view.querySelector('[data-testid="later"]')?.textContent).toBe("loading");
+    expect(banner(view)).not.toBeNull();
+    expect(server.fetch.mock.calls.length).toBe(before); // nothing sent while out
+    server.state.signedIn = true;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(banner(view)).toBeNull();
+    expect(view.querySelector('[data-testid="later"]')?.textContent).toBe("loaded");
+  });
+
+  it("a section whose own first load gets a 401 waits with the page too", async () => {
+    const server = fakeServer();
+    const view = await render(app(testClient()));
+    await settle();
+    server.state.signedIn = false;
+    const more = [...view.querySelectorAll("button")].find((b) => b.textContent === "More")!;
+    await act(async () => more.click());
+    await settle();
+    expect(appBlock()).toBeNull();
+    expect(banner(view)).not.toBeNull();
+    expect(view.querySelector("h1")?.textContent).toBe("Page 3");
+    expect(view.querySelector('[data-testid="later"]')?.textContent).toBe("loading");
+    server.state.signedIn = true;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await settle();
+    expect(view.querySelector('[data-testid="later"]')?.textContent).toBe("loaded");
+  });
+
+  it("an old 401 answering after a newer /session worked doesn't sign the tab out again", async () => {
+    const releases: (() => void)[] = [];
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith("/session")) return json(SESSION);
+      // The shell request is slow, and its login had ended when the server read it.
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return json({ detail: "Admin login required", code: "login_required" }, 401);
+    });
+    vi.stubGlobal("fetch", fetch);
+    const shell = apiRequest("/shell").catch((e: unknown) => e);
+    await act(async () => probeSession({ force: true }));
+    expect(currentCsrfToken()).toBe("token-1");
+    releases.forEach((release) => release());
+    expect(await shell).toMatchObject({ status: 401 });
+    expect(authState().signedOut).toBe(false);
+    expect(currentCsrfToken()).toBe("token-1");
+  });
+
+  it("an old /session answering after a newer one never replaces its answer", async () => {
+    const answers: ((r: Response) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => answers.push(resolve))));
+    const older = loadSession().catch((e: unknown) => e);
+    const newer = loadSession({ fetch: globalThis.fetch, onLoginRedirect: () => false }).catch((e: unknown) => e);
+    answers[1]!(json({ ...SESSION, csrf_token: "token-new" }));
+    await newer;
+    answers[0]!(json({ detail: "Admin login required", code: "login_required" }, 401));
+    await older;
+    expect(authState().signedOut).toBe(false);
+    expect(currentCsrfToken()).toBe("token-new");
+    // And the other way round: a newer 401, then an old success.
+    const old2 = loadSession().catch((e: unknown) => e);
+    const new2 = loadSession().catch((e: unknown) => e);
+    answers[3]!(json({ detail: "Admin login required", code: "login_required" }, 401));
+    await new2;
+    answers[2]!(json({ ...SESSION, csrf_token: "token-old" }));
+    await old2;
+    expect(authState().signedOut).toBe(true);
+    expect(currentCsrfToken()).toBeNull();
   });
 
   it("403 access_refused shows the server's message instead of any page, and clears the cache", async () => {

@@ -14,7 +14,17 @@
 
 import { useSyncExternalStore } from "react";
 import type { components, paths } from "../api/types";
-import { ACCESS_REFUSED, appBlock, blockApp, isSignedOut, LOGIN_REQUIRED, noteSignedIn, noteSignedOut } from "./auth";
+import {
+  ACCESS_REFUSED,
+  appBlock,
+  blockApp,
+  isCurrentTicket,
+  isSignedOut,
+  LOGIN_REQUIRED,
+  noteSignedIn,
+  noteSignedOut,
+  requestTicket,
+} from "./auth";
 import { browser } from "./browser";
 import { BUILD_HEADER, noteServerBuild } from "./build";
 
@@ -82,6 +92,8 @@ export interface ApiRequestInit {
   forAction?: boolean;
   /** probeSession's /session request, the one GET sent while signed out or blocked. */
   probe?: boolean;
+  /** Called with the ticket (auth.ts) of the request whose answer is returned. */
+  onTicket?: (ticket: number) => void;
 }
 
 export interface ApiDeps {
@@ -146,15 +158,21 @@ export async function apiRequest<T>(
   }
   if (method === "GET") return readResponse<T>(await send(path, method, init, deps, null), method, init, deps);
   let token = await csrfToken(deps, init.signal);
-  let response = await send(path, method, init, deps, token);
-  if (response.status === 403 && response.type !== "opaqueredirect") {
-    const error = await toApiError(response);
-    if (error.code !== CSRF_INVALID) throw handleError(error);
+  let sent = await send(path, method, init, deps, token);
+  if (sent.response.status === 403 && sent.response.type !== "opaqueredirect") {
+    const error = await toApiError(sent.response);
+    if (error.code !== CSRF_INVALID) throw handleError(error, sent.ticket);
     // Refused before doing anything, so sending it once more is safe. Never twice.
     token = await freshCsrfToken(deps, token);
-    response = await send(path, method, init, deps, token);
+    sent = await send(path, method, init, deps, token);
   }
-  return readResponse<T>(response, method, init, deps);
+  return readResponse<T>(sent, method, init, deps);
+}
+
+interface Sent {
+  response: Response;
+  /** Taken as the request was sent (auth.ts): a later request's answer wins. */
+  ticket: number;
 }
 
 async function send(
@@ -163,7 +181,7 @@ async function send(
   init: ApiRequestInit,
   deps: ApiDeps,
   token: string | null,
-): Promise<Response> {
+): Promise<Sent> {
   const headers: Record<string, string> = { Accept: "application/json" };
   let body: string | undefined;
   if (init.body !== undefined) {
@@ -171,6 +189,7 @@ async function send(
     body = JSON.stringify(init.body);
   }
   if (token !== null) headers[CSRF_HEADER] = token;
+  const ticket = requestTicket();
   const response = await deps.fetch(API_BASE + path, {
     method,
     headers,
@@ -182,10 +201,10 @@ async function send(
     signal: init.signal,
   });
   noteServerBuild(response.headers.get(BUILD_HEADER));
-  return response;
+  return { response, ticket };
 }
 
-async function readResponse<T>(response: Response, method: string, init: ApiRequestInit, deps: ApiDeps): Promise<T> {
+async function readResponse<T>({ response, ticket }: Sent, method: string, init: ApiRequestInit, deps: ApiDeps): Promise<T> {
   if (response.type === "opaqueredirect") {
     // An action (POST, PUT, DELETE) never reloads: the user would lose what they typed. Its form
     // shows the error with a "Sign in again" link (components/ActionError.tsx).
@@ -205,21 +224,27 @@ async function readResponse<T>(response: Response, method: string, init: ApiRequ
       LOGIN_REDIRECT,
     );
   }
-  if (!response.ok) throw handleError(await toApiError(response));
-  // The server took this tab's login: an action, its CSRF token or the probe worked.
-  if (method !== "GET" || init.forAction || init.probe) noteSignedIn();
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  if (!response.ok) throw handleError(await toApiError(response), ticket);
+  const data = response.status === 204 ? undefined : await response.json();
+  // The server took this tab's login. A request sent before the login ended can still answer
+  // afterwards, but its ticket is older than the 401's, so it changes nothing (auth.ts).
+  noteSignedIn(ticket);
+  init.onTicket?.(ticket);
+  return data as T;
 }
 
-/** Signs the tab out for 401 login_required, and stops the app for 403 access_refused (auth.ts). */
-function handleError(error: ApiError): ApiError {
+/**
+ * Signs the tab out for 401 login_required, and stops the app for 403 access_refused (auth.ts),
+ * unless a request sent later has already answered (its answer wins).
+ */
+function handleError(error: ApiError, ticket: number): ApiError {
+  if (!isCurrentTicket(ticket)) return error;
   if (error.status === 401 && error.code === LOGIN_REQUIRED) {
     setCsrfToken(null);
-    noteSignedOut();
+    noteSignedOut(ticket);
   } else if (error.status === 403 && error.code === ACCESS_REFUSED) {
     setCsrfToken(null);
-    blockApp({ code: ACCESS_REFUSED, message: error.message });
+    blockApp({ code: ACCESS_REFUSED, message: error.message }, ticket);
   }
   return error;
 }
@@ -260,6 +285,7 @@ export function probeSession(
 export type AdminSession = ApiSchema<"AdminSession">;
 
 let csrf: string | null = null;
+let csrfTicket = 0;
 let csrfLoading: Promise<string> | null = null;
 const csrfListeners = new Set<() => void>();
 
@@ -290,8 +316,13 @@ export async function loadSession(
   deps: ApiDeps = browserDeps(),
   init: { signal?: AbortSignal; forAction?: boolean; probe?: boolean } = {},
 ): Promise<AdminSession> {
-  const session = await apiRequest<AdminSession>("/session", init, deps);
-  setCsrfToken(session.csrf_token);
+  let ticket = 0;
+  const session = await apiRequest<AdminSession>("/session", { ...init, onTicket: (t) => (ticket = t) }, deps);
+  // An older /session answering late never replaces a newer answer's token.
+  if (isCurrentTicket(ticket) && ticket >= csrfTicket) {
+    csrfTicket = ticket;
+    setCsrfToken(session.csrf_token);
+  }
   return session;
 }
 
@@ -317,6 +348,7 @@ function freshCsrfToken(deps: ApiDeps, stale: string | null): Promise<string> {
 /** For tests only. */
 export function resetCsrfState(): void {
   csrf = null;
+  csrfTicket = 0;
   csrfLoading = null;
   probing = null;
   lastProbe = Number.NEGATIVE_INFINITY;

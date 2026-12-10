@@ -34,6 +34,29 @@ export interface AuthState {
 
 const OK: AuthState = { signedOut: false, block: null };
 let state: AuthState = OK;
+
+// Answers can arrive out of order: a request sent before the login came back can answer 401 after
+// a later /session worked, and an old /session can answer after a newer one failed. Each request
+// takes a ticket when it's sent; an answer changes the state only if no later-sent request's
+// answer already did (a later request wins).
+let issued = 0;
+let applied = 0;
+
+/** A ticket for a request about to be sent (see noteSignedIn and noteSignedOut). */
+export function requestTicket(): number {
+  return ++issued;
+}
+
+/** True when an answer to the request with this ticket may still change the state. */
+export function isCurrentTicket(ticket: number | undefined): boolean {
+  return ticket === undefined || ticket >= applied;
+}
+
+function take(ticket: number | undefined): boolean {
+  if (!isCurrentTicket(ticket)) return false;
+  if (ticket !== undefined) applied = ticket;
+  return true;
+}
 const listeners = new Set<() => void>();
 let waiters: (() => void)[] = [];
 
@@ -61,19 +84,21 @@ export function isSignedOut(): boolean {
   return state.signedOut || state.block !== null;
 }
 
-/** The server answered 401 login_required. */
-export function noteSignedOut(): void {
+/** The server answered 401 login_required (to the request with this ticket). */
+export function noteSignedOut(ticket?: number): void {
+  if (!take(ticket)) return;
   if (!state.signedOut) set({ ...state, signedOut: true });
 }
 
 /** Shows the full-page message. The first reason wins: a later one never replaces it. */
-export function blockApp(next: AppBlock): void {
-  if (state.block) return;
+export function blockApp(next: AppBlock, ticket?: number): void {
+  if (state.block || !take(ticket)) return;
   set({ signedOut: state.signedOut || next.code === LOGIN_REQUIRED, block: next });
 }
 
 /** /session (or an action) worked: leave the signed-out or blocked state. */
-export function noteSignedIn(): void {
+export function noteSignedIn(ticket?: number): void {
+  if (!take(ticket)) return;
   set(OK);
 }
 
@@ -112,6 +137,8 @@ export function useAppBlock(): AppBlock | null {
 export function resetAppBlock(): void {
   state = OK;
   waiters = [];
+  issued = 0;
+  applied = 0;
 }
 
 /** For tests only: how many queries are waiting to be signed in. */

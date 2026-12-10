@@ -29,7 +29,7 @@ import {
   type ApiPath,
   type ApiSchema,
 } from "./api";
-import { ACCESS_REFUSED, appBlock, blockApp, isSignedOut, LOGIN_REQUIRED, whenSignedIn } from "./auth";
+import { ACCESS_REFUSED, appBlock, blockApp, isSignedOut, LOGIN_REQUIRED, useAuthState, whenSignedIn } from "./auth";
 
 export { useCsrfToken } from "./api";
 export type { ApiSchema } from "./api";
@@ -43,32 +43,45 @@ export function apiQuery<T>(path: string) {
 
 /**
  * A queryFn that sends nothing while the tab is signed out (auth.ts). A query that already shows
- * data waits, keeping it, until the login is back. One that a page needs (it has an observer)
- * but has nothing to show yet stops the app with the full-page message instead (and so does its
- * own 401): there's nothing to keep. A prefetch (no observer) just fails quietly.
+ * data waits, keeping it, until the login is back. So does one that has nothing to show yet while
+ * something else on screen has data (a section mounted later, a page opened from the sidebar):
+ * the page stays, with the signed-out banner, and the query loads once signed in. Only when
+ * nothing on screen has data (a first load) does a page's query (it has an observer) stop the app
+ * with the full-page message instead, and so does its own 401. A prefetch (no observer) just
+ * fails quietly.
  */
 export function whileSignedIn<T>(queryFn: (context: QueryFunctionContext) => Promise<T>) {
   return async (context: QueryFunctionContext): Promise<T> => {
     const hasData = context.client.getQueryData(context.queryKey) !== undefined;
-    const shown = () =>
+    const observed = () =>
       (context.client.getQueryCache().find({ queryKey: context.queryKey, exact: true })?.getObserversCount() ?? 0) > 0;
-    if (isSignedOut()) {
-      if (!hasData) {
-        const block = appBlock() ?? { code: LOGIN_REQUIRED, message: LOGIN_REQUIRED_MESSAGE };
-        if (shown()) blockApp(block);
-        throw new ApiError(block.code === LOGIN_REQUIRED ? 401 : 403, block.message, block.code);
+    for (;;) {
+      if (isSignedOut()) {
+        if (!hasData && !(observed() && somethingOnScreen(context.client.getQueryCache()))) {
+          const block = appBlock() ?? { code: LOGIN_REQUIRED, message: LOGIN_REQUIRED_MESSAGE };
+          if (observed()) blockApp(block);
+          throw new ApiError(block.code === LOGIN_REQUIRED ? 401 : 403, block.message, block.code);
+        }
+        await whenSignedIn(context.signal);
       }
-      await whenSignedIn(context.signal);
-    }
-    try {
-      return await queryFn(context);
-    } catch (error) {
-      if (!hasData && isLoginRequired(error) && shown()) {
-        blockApp({ code: LOGIN_REQUIRED, message: (error as Error).message });
+      try {
+        return await queryFn(context);
+      } catch (error) {
+        if (!hasData && isLoginRequired(error) && observed()) {
+          // Its own 401 signed the tab out: wait with the page (loop), or stop the app if there
+          // is no page to keep.
+          if (isSignedOut() && somethingOnScreen(context.client.getQueryCache())) continue;
+          blockApp({ code: LOGIN_REQUIRED, message: (error as Error).message });
+        }
+        throw error;
       }
-      throw error;
     }
   };
+}
+
+/** True when a query that's on screen (it has an observer) shows data. */
+export function somethingOnScreen(cache: QueryCache): boolean {
+  return cache.getAll().some((query) => query.state.data !== undefined && query.getObserversCount() > 0);
 }
 
 /** A GET route's query, typed from the server's schema: getQuery("/admin/api/runs/{run_id}", { run_id }). */
@@ -155,9 +168,19 @@ type PolledData<TOptions> = TOptions extends { queryFn?: infer F }
     : unknown
   : unknown;
 
-/** The error of a failed refresh while cached data is still shown, for a "couldn't refresh" note. */
+/**
+ * The error of a failed refresh while cached data is still shown, for a "couldn't refresh" note.
+ * Never the login ending: the signed-out banner says so once for the whole page.
+ */
 export function refreshError(result: Pick<UseQueryResult<unknown>, "isRefetchError" | "error">): Error | null {
-  return result.isRefetchError ? result.error : null;
+  if (!result.isRefetchError || isAppBlocking(result.error) || isLoginRedirect(result.error)) return null;
+  return result.error;
+}
+
+/** refreshError, and nothing while the tab is signed out (the banner covers it). */
+export function useRefreshError(result: Pick<UseQueryResult<unknown>, "isRefetchError" | "error">): Error | null {
+  const auth = useAuthState();
+  return auth.signedOut || auth.block ? null : refreshError(result);
 }
 
 // ---- Session and sidebar ----

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { isRouteErrorResponse, useRouteError } from "react-router";
-import { useAppBlock } from "../lib/auth";
+import { isRouteErrorResponse, useLocation, useNavigate, useRouteError } from "react-router";
+import { useAuthState } from "../lib/auth";
 import { browser } from "../lib/browser";
 import { isChunkLoadError, reloadOnceForMissingChunk } from "../lib/build";
 import { isLoginRedirect } from "../lib/data";
@@ -13,7 +13,22 @@ export function RouteError() {
   const chunkError = isChunkLoadError(error);
   const [decision, setDecision] = useState<{ error: unknown; reloading: boolean } | null>(null);
   const tried = useRef<unknown>(undefined);
-  const block = useAppBlock();
+  const auth = useAuthState();
+  const block = auth.block;
+  const out = auth.signedOut || block !== null;
+  const navigate = useNavigate();
+  const location = useLocation();
+  const wasOut = useRef(out);
+
+  // Signed in again (lib/session.ts): whatever went wrong while out may work now, so leave this
+  // error and show the page again. Navigating to the same address (replacing it) clears the
+  // route's error and loads the page afresh.
+  useEffect(() => {
+    if (wasOut.current && !out) {
+      void navigate(location.pathname + location.search + location.hash, { replace: true, state: location.state });
+    }
+    wasOut.current = out;
+  }, [out, navigate, location]);
 
   // A missing code file usually means Act-CI was upgraded while this tab was open: reload once
   // per build per tab, and never without sessionStorage. Writing storage and reloading are side
