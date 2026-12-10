@@ -128,6 +128,9 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_runs_repo_created ON runs(repo_name, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_runs_repo_id_created ON runs(repo_id, created_at);
+-- The newest runs (the sidebar, the runs list): read backwards, it gives created_at DESC,
+-- rowid DESC (the rowid ends every index) with no sort. A DESC index would sort the rowids.
+CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at);
 
 CREATE TABLE IF NOT EXISTS run_steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
