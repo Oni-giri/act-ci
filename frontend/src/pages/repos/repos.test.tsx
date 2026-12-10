@@ -238,7 +238,7 @@ function cachedText(client: QueryClient): string {
   const mutations = client
     .getMutationCache()
     .getAll()
-    .map((m) => [reveal(m.state.running), m.state.data, String(m.state.error)]);
+    .map((m) => [reveal(m.state.variables), m.state.data, String(m.state.error)]);
   return JSON.stringify([queries, mutations]);
 }
 

@@ -92,7 +92,7 @@ async function mount(
 }
 
 const refreshed = (invalidate: ReturnType<typeof vi.spyOn>) =>
-  invalidate.mock.calls.map((call) => JSON.stringify((call[0] as { queryKey: unknown }).queryKey));
+  invalidate.mock.calls.map((call: unknown[]) => JSON.stringify((call[0] as { queryKey: unknown }).queryKey));
 
 describe("useAction", () => {
   it("keeps the variables and the answer out of every cache, while running, after success and after failure", async () => {
