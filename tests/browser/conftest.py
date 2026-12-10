@@ -38,6 +38,16 @@ TEST_PAGES = {
     "/": "/",
     "/runs": "/runs",
     "/runs/{run_id}": "/runs/:runId",
+    # ACT-48: the app's Repositories, Limits and Schedules pages.
+    "/repos": "/repos",
+    "/repos/{repo_id}/limits": "/repos/:repoId/limits",
+    "/repos/{repo_id}/schedules": "/repos/:repoId/schedules",
+    # ACT-49's pages.
+    "/tokens": "/tokens",
+    "/activity": "/activity",
+    "/backup": "/backup",
+    "/github": "/github",
+    "/impact": "/impact",
 }
 
 # POST-only server actions whose URLs an app page's pattern would also match ("/runs/{run_id}"

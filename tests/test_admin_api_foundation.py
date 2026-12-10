@@ -722,6 +722,11 @@ def test_every_admin_api_route_declares_its_response_model(app_instance: FastAPI
 
     assert {r.path for r in routes} == {r.path for router in ADMIN_API_ROUTERS for r in router.routes}
     for route in routes:
+        # Every /admin/api route comes from new_admin_api_router(), with its checks (pages'
+        # modules have routers of their own, ACT-47 to ACT-49).
+        checks = {d.call for d in route.dependant.dependencies}
+        assert {require_admin_api, require_admin_api_csrf} <= checks, route.path
+    for route in routes:
         # A JSON route declares its model; a non-JSON route would declare its response class.
         assert route.response_model is not None or route.response_class.media_type not in (
             None, "application/json"), f"{route.path} needs response_model="

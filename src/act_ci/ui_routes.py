@@ -613,30 +613,11 @@ async def ui_repos_page(
     raw_repos = svc.db.list_repos()
     repo_items = []
     edit_repo: dict[str, Any] | None = None
-    for r in raw_repos:
-        sec_keys = json.loads(r.get("secret_keys_json") or "[]")
-        item = {
-            "id": r["id"],
-            "name": r["name"],
-            "git_url": r["git_url"],
-            "credential_type": r["credential_type"],
-            "has_credential": bool(r["encrypted_credential"]),
-            "default_image": r["default_image"],
-            "timeout_seconds": r["timeout_seconds"],
-            "allow_dind": bool(cfg.allow_dind_jobs and r.get("allow_dind")),
-            "reuse_max_age_hours": int(r.get("reuse_max_age_hours") or 0),
-            "max_active_runs": r.get("max_active_runs"),
-            "queue_priority": int(r.get("queue_priority") or 0),
-            "cancel_outdated_branches": bool(r.get("cancel_outdated_branches")),
-            "default_branch": r.get("default_branch") or "",
-            "secret_keys": sec_keys,
-            "default_branch_secret_keys": sorted(
-                default_branch_only_keys(r) & set(sec_keys)
-            ),
-            "updated_at": r["updated_at"],
-            "job_allowed_networks": str(r.get("job_allowed_networks") or "").split(),
-            "runner_build": str(r.get("runner_build") or "off"),
-        }
+    from act_ci.admin_api_repos import repo_view  # it imports admin_api, which imports this
+
+    for idx, r in enumerate(raw_repos):
+        # The same data as /admin/api/repos (admin_api_repos.repo_view).
+        item = repo_view(r, cfg, idx).model_dump()
         repo_items.append(item)
         if edit is not None and r["id"] == edit:
             edit_repo = item

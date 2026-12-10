@@ -9,6 +9,7 @@ import { ACCESS_REFUSED, type AppBlock } from "../lib/auth";
 import { browser } from "../lib/browser";
 import { usePageTitle } from "../lib/page";
 import { checkSignedIn, loginHref } from "../lib/session";
+import { ActionButton } from "./ActionButton";
 
 export function BlockedPage({ block }: { block: AppBlock }) {
   const queryClient = useQueryClient();
@@ -56,9 +57,9 @@ function TryAgain({ still }: { still: string }) {
   return (
     <>
       <p>
-        <button type="button" className="om-btn" onClick={tryAgain} disabled={state === "checking"}>
+        <ActionButton off={state === "checking"} onClick={() => void tryAgain()}>
           Try again
-        </button>
+        </ActionButton>
       </p>
       <p role="status">{state === "still" ? still : ""}</p>
     </>

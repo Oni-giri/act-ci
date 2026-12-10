@@ -245,8 +245,8 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
  *
  * The pattern for every form (ACT-46 onwards):
  *
- *   const save = useSaveRepo();                    // a useMutation hook in this file
- *   <form onSubmit={...save.mutate(values)}> ... <ActionError error={save.error} /> </form>
+ *   const save = useSaveRepo();                    // a useAction hook (lib/action.ts)
+ *   <form onSubmit={...save.run(values)}> ... <ActionError error={save.error} /> </form>
  */
 export function isLoginRedirect(error: unknown): boolean {
   return error instanceof ApiError && error.code === LOGIN_REDIRECT;

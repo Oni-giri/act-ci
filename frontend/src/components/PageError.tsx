@@ -4,6 +4,7 @@
 
 import { isAppBlocking, isLoginRedirect } from "../lib/data";
 import { InlineAlert } from "../omakase";
+import { ActionButton } from "./ActionButton";
 
 export function describeError(error: unknown): { title: string; detail: string } {
   const e = error as { status?: unknown; message?: unknown } | null;
@@ -27,9 +28,9 @@ export function PageError({ error, onRetry, retrying }: { error: unknown; onRetr
         title={title}
         actions={
           onRetry ? (
-            <button type="button" className="om-btn om-btn-sm" onClick={onRetry} disabled={retrying}>
+            <ActionButton size="sm" off={!!retrying} onClick={onRetry}>
               Try again
-            </button>
+            </ActionButton>
           ) : undefined
         }
       >
