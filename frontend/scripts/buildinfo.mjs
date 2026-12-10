@@ -27,6 +27,24 @@ export function inlineScripts(html) {
 }
 
 /**
+ * The stylesheets index.html links from the server's own static files (omakase.css), not the
+ * app's hashed CSS under /ui-assets/app/, as the href written in the page.
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function externalStylesheets(html) {
+  /** @type {string[]} */
+  const hrefs = [];
+  for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
+    const attrs = match[1] ?? "";
+    if (!/\brel\s*=\s*["']?stylesheet\b/i.test(attrs)) continue;
+    const href = /\bhref\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1] ?? "";
+    if (!href.startsWith("/ui-assets/app/")) hrefs.push(href);
+  }
+  return hrefs;
+}
+
+/**
  * The CSP source hash of a script: base64 SHA-256 of its UTF-8 text.
  * @param {string} text
  */

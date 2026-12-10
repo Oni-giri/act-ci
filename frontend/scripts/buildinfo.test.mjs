@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { matchPath, matchRoutes } from "react-router";
 import { describe, expect, it } from "vitest";
-import { addBuildMeta, chunkGraph, computeBuildId, inlineScripts, pagePaths, scriptHash } from "./buildinfo.mjs";
-import { checkSizes, CHUNK_LIMIT, FIRST_LOAD_LIMIT, PAGE_LIMIT } from "./check-size.mjs";
+import { addBuildMeta, chunkGraph, computeBuildId, externalStylesheets, inlineScripts, pagePaths, scriptHash } from "./buildinfo.mjs";
+import { checkSizes, CHUNK_LIMIT, FIRST_LOAD_LIMIT, loadServerCss, PAGE_LIMIT } from "./check-size.mjs";
 
 describe("inlineScripts", () => {
   it("finds scripts without src, exactly as written", () => {
@@ -112,6 +114,14 @@ describe("checkSizes", () => {
     expect(result.failures).toEqual([expect.stringMatching(/^Page src\/pages\/B\.tsx loads 51\.0 KB/)]);
   });
 
+  it("counts the server's stylesheets (omakase.css) in the first load too", () => {
+    const serverCss = [{ name: "/ui-assets/omakase/css/omakase.css", gzip_bytes: 11, bytes: 40 }];
+    const result = checkSizes(manifest({ "a.js": FIRST_LOAD_LIMIT - 10, "b.js": 1 }), serverCss);
+    expect(result.firstLoad).toBe(FIRST_LOAD_LIMIT + 1);
+    expect(result.failures).toEqual([expect.stringMatching(/^First load is/)]);
+    expect(result.lines.join("\n")).toContain("/ui-assets/omakase/css/omakase.css: 0.0 KB");
+  });
+
   it("fails when a size or a list is missing", () => {
     expect(() => checkSizes({ ...manifest({ "a.js": 1, "b.js": 1 }), files: {} })).toThrow();
     const { pages: _pages, ...withoutPages } = manifest({ "a.js": 1, "b.js": 1 });
@@ -176,5 +186,25 @@ describe("pagePaths", () => {
     for (const path of ["runs/:id?", "files/*", "a b", "x-:id"]) {
       expect(() => pagePaths([{ path: "/", children: [{ path }] }]), path).toThrow();
     }
+  });
+});
+
+describe("server stylesheets", () => {
+  it("finds the stylesheets index.html loads from the server, not the app's own", () => {
+    const html =
+      '<link rel="stylesheet" href="/ui-assets/omakase/css/omakase.css?v=3">' +
+      '<link rel="icon" href="/ui-assets/act-ci-mark.svg">' +
+      '<link rel="stylesheet" crossorigin href="/ui-assets/app/assets/index-AbCd1234.css">';
+    expect(externalStylesheets(html)).toEqual(["/ui-assets/omakase/css/omakase.css?v=3"]);
+  });
+
+  it("measures the real omakase.css from the repository, and fails when it's missing", () => {
+    const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+    const css = loadServerCss(html, fileURLToPath(new URL("../../src/act_ci/static/", import.meta.url)));
+    expect(css.map((c) => c.name)).toEqual(["/ui-assets/omakase/css/omakase.css"]);
+    expect(css[0]?.bytes).toBeGreaterThan(10_000);
+    expect(css[0]?.gzip_bytes).toBeGreaterThan(1_000);
+    expect(() => loadServerCss('<link rel="stylesheet" href="/ui-assets/nope.css">', "/nonexistent/")).toThrow();
+    expect(() => loadServerCss('<link rel="stylesheet" href="https://cdn.example/x.css">', "/nonexistent/")).toThrow();
   });
 });

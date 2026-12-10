@@ -107,8 +107,10 @@ setting). Change both together. The CSP hash is computed from the built file, ne
 
 From the plan's quality gates, checked by `npm run size` in CI:
 
-- First load (the entry, its static imports, and their CSS): 150 KB gzipped at most. The plan's
-  gate counts only JavaScript; counting CSS too is stricter.
+- First load (the entry, its static imports, their CSS, and the server's `omakase.css` that
+  `index.html` links): 150 KB gzipped at most. The plan's gate counts only JavaScript; counting
+  CSS too is stricter. `omakase.css` is measured from `src/act_ci/static` at gzip level 9, though
+  `/ui-assets` sends it uncompressed today; the check prints both sizes.
 - Each page, on top of the first load: its own chunk, everything it imports statically and their
   CSS, 50 KB gzipped at most. A chunk shared by two pages counts for both.
 - Each lazily loaded chunk on its own: 50 KB gzipped at most.
