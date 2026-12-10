@@ -1,12 +1,12 @@
 // A repository's schedules (ACT-48): how schedules work, the list (edit in place, remove), the
 // next run in UTC and the last run, and Add schedule. The same as templates/repo_schedules.html.
 
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { useParams } from "react-router";
 import { ActionError } from "../../components/ActionError";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
-import { BackToRepos, PageHead, RepoNotFound, ScrollTable } from "../../components/repos/RepoParts";
+import { ActionButton, BackToRepos, focusIfLost, PageHead, RepoNotFound, ScrollTable } from "../../components/repos/RepoParts";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
 import { usePageTitle } from "../../lib/page";
@@ -24,7 +24,6 @@ import {
   type ScheduleFields,
 } from "../../lib/repos";
 import { toast } from "../../lib/toasts";
-import { Button } from "../../omakase";
 import "./repos.css";
 
 const SUB = (ref: string) => `Start runs of this repository at set times, for example a nightly run of ${ref}.`;
@@ -114,17 +113,27 @@ function UtcTime({ iso }: { iso: string | null | undefined }) {
 
 function ScheduleList({ data, repoId }: { data: RepoSchedules; repoId: string }) {
   const remove = useRemoveSchedule(repoId);
+  const heading = useRef<HTMLHeadingElement>(null);
   const onRemove = (s: Schedule) => {
     if (remove.isPending) return;
     remove.mutate(s.id, {
-      onSuccess: () => toast.success("Schedule removed"),
-      onError: (error) => toast.error(`Couldn't remove schedule #${s.id}: ${error.message}`),
+      onSuccess: () => {
+        toast.success("Schedule removed");
+        // Its row, and the focused Remove button, are gone.
+        heading.current?.focus();
+      },
+      onError: (error) => {
+        toast.error(`Couldn't remove schedule #${s.id}: ${error.message}`);
+        focusIfLost(heading.current);
+      },
     });
   };
   return (
     <section className="om-card" aria-label="Schedules">
       <div className="om-card-h">
-        <h2 className="om-card-t">Schedules</h2>
+        <h2 className="om-card-t act-rp-focus" ref={heading} tabIndex={-1}>
+          Schedules
+        </h2>
         <span className="om-hint act-rp-meta">
           {data.schedules.length} of {data.max_schedules}
         </span>
@@ -252,13 +261,13 @@ function ScheduleRow({
         <span className="act-rp-row-actions">
           <span className="om-hint">#{n}</span>
           <form id={formId} onSubmit={submit} noValidate>
-            <Button type="submit" size="sm" disabled={save.isPending} aria-label={`Save schedule #${n}`}>
+            <ActionButton type="submit" size="sm" off={save.isPending} aria-label={`Save schedule #${n}`}>
               {save.isPending ? "Saving…" : "Save"}
-            </Button>
+            </ActionButton>
           </form>
-          <Button variant="danger" size="sm" disabled={removeBusy} onClick={onRemove} aria-label={`Remove schedule #${n}`}>
+          <ActionButton variant="danger" size="sm" off={removeBusy} onClick={onRemove} aria-label={`Remove schedule #${n}`}>
             {removing ? "Removing…" : "Remove"}
-          </Button>
+          </ActionButton>
         </span>
       </td>
     </tr>
@@ -357,9 +366,9 @@ function AddSchedule({ data, repoId }: { data: RepoSchedules; repoId: string }) 
         <ActionError error={save.error} />
         {full ? <p className="om-hint">This repository has {data.max_schedules} schedules, the most it can have.</p> : null}
         <div className="act-rp-actions">
-          <Button type="submit" variant="primary" disabled={save.isPending}>
+          <ActionButton type="submit" variant="primary" off={save.isPending}>
             {save.isPending ? "Adding…" : "Add schedule"}
-          </Button>
+          </ActionButton>
         </div>
       </div>
     </form>

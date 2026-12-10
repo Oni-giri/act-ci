@@ -7,7 +7,7 @@ import { useNavigate, useSearchParams } from "react-router";
 import { ActionError } from "../../components/ActionError";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
-import { HoldAction, PageHead, ScrollTable } from "../../components/repos/RepoParts";
+import { ActionButton, focusIfLost, HoldAction, PageHead, ScrollTable } from "../../components/repos/RepoParts";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
@@ -29,7 +29,7 @@ import {
 } from "../../lib/repos";
 import { followServer, initialRepoForm, repoFormBody, sameRepoForm, type RepoFormState } from "../../lib/repoForm";
 import { toast } from "../../lib/toasts";
-import { Button, Mark, Select, Switch, Textarea } from "../../omakase";
+import { Mark, Select, Switch, Textarea } from "../../omakase";
 import "./repos.css";
 
 export function Component() {
@@ -225,9 +225,9 @@ function GitConnectionCard({ connection }: { connection: GitConnection }) {
           </div>
           <ActionError error={save.error} />
           <div className="act-rp-actions">
-            <Button type="submit" disabled={save.isPending}>
+            <ActionButton type="submit" off={save.isPending}>
               {save.isPending ? "Saving…" : type === "none" ? "Disconnect" : "Save Git connection"}
-            </Button>
+            </ActionButton>
           </div>
         </div>
       </form>
@@ -702,9 +702,9 @@ function RepoForm({
                 Discard edits
               </AppLink>
             ) : null}
-            <Button type="submit" variant="primary" disabled={save.isPending || removed}>
+            <ActionButton type="submit" variant="primary" off={save.isPending || removed}>
               {save.isPending ? "Saving…" : repo ? "Save changes" : "Save repository"}
-            </Button>
+            </ActionButton>
           </div>
         </div>
       </form>
@@ -749,7 +749,10 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
     if (runHead.isPending) return;
     runHead.mutate(repo.id, {
       onSuccess: (started) => go(`/runs/${encodeURIComponent(started.run_id)}`),
-      onError: (error) => toast.error(`Couldn't start ${repo.name}: ${error.message}`),
+      onError: (error) => {
+        toast.error(`Couldn't start ${repo.name}: ${error.message}`);
+        focusIfLost(heading.current);
+      },
     });
   };
   const onRemove = (repo: Repo) => {
@@ -762,7 +765,10 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
         if (editing === repo.id) void navigate("/repos");
         else heading.current?.focus();
       },
-      onError: (error) => toast.error(`Couldn't remove ${repo.name}: ${error.message}`),
+      onError: (error) => {
+        toast.error(`Couldn't remove ${repo.name}: ${error.message}`);
+        focusIfLost(heading.current);
+      },
     });
   };
 
@@ -831,9 +837,9 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                 </td>
                 <td className="act-rp-right">
                   <span className="act-rp-row-actions">
-                    <Button size="sm" disabled={runHead.isPending} onClick={() => onRun(r)} aria-label={`Run HEAD of ${r.name}`}>
+                    <ActionButton size="sm" off={runHead.isPending} onClick={() => onRun(r)} aria-label={`Run HEAD of ${r.name}`}>
                       {runHead.isPending && runHead.variables === r.id ? "Starting…" : "Run HEAD"}
-                    </Button>
+                    </ActionButton>
                     <AppLink href={`/repos?edit=${r.id}`} className="om-btn om-btn-g om-btn-sm" aria-label={`Edit ${r.name}`}>
                       Edit
                     </AppLink>
@@ -849,6 +855,7 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                     </AppLink>
                     <HoldAction
                       label="Hold to remove"
+                      ariaLabel={`Hold to remove ${r.name}`}
                       busyLabel="Removing…"
                       busy={remove.isPending && remove.variables === r.id}
                       disabled={remove.isPending}

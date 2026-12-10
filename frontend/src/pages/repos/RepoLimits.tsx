@@ -2,12 +2,12 @@
 // limits (set and clear), and suggested RAM limits with their out-of-memory warnings and Use. The
 // same as templates/repo_limits.html.
 
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { useParams } from "react-router";
 import { ActionError } from "../../components/ActionError";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
-import { BackToRepos, PageHead, RepoNotFound, ScrollTable } from "../../components/repos/RepoParts";
+import { ActionButton, BackToRepos, focusIfLost, PageHead, RepoNotFound, ScrollTable } from "../../components/repos/RepoParts";
 import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import {
@@ -21,7 +21,7 @@ import {
   type RepoLimits,
 } from "../../lib/repos";
 import { toast } from "../../lib/toasts";
-import { Button, Mark } from "../../omakase";
+import { Mark } from "../../omakase";
 import "./repos.css";
 
 export function Component() {
@@ -202,9 +202,9 @@ function RepoDefaults({ data, repoId }: { data: RepoLimits; repoId: string }) {
           ) : null}
           <ActionError error={save.error} />
           <div className="act-rp-actions">
-            <Button type="submit" variant="primary" disabled={save.isPending}>
+            <ActionButton type="submit" variant="primary" off={save.isPending}>
               {save.isPending ? "Saving…" : "Save repository defaults"}
-            </Button>
+            </ActionButton>
           </div>
         </div>
       </form>
@@ -215,6 +215,7 @@ function RepoDefaults({ data, repoId }: { data: RepoLimits; repoId: string }) {
 function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
   const save = useSaveLimits(repoId);
   const clear = useSaveLimits(repoId);
+  const heading = useRef<HTMLHeadingElement>(null);
   const [workflow, setWorkflow] = useState("");
   const [ram, setRam] = useState("");
   const [cpus, setCpus] = useState("");
@@ -254,8 +255,15 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
     clear.mutate(
       { workflow: path, ram_mb: null, cpus: null },
       {
-        onSuccess: () => toast.success("Limits cleared"),
-        onError: (error) => toast.error(`Couldn't clear ${path}: ${error.message}`),
+        onSuccess: () => {
+          toast.success("Limits cleared");
+          // Its row, and the focused Clear button, are gone.
+          heading.current?.focus();
+        },
+        onError: (error) => {
+          toast.error(`Couldn't clear ${path}: ${error.message}`);
+          focusIfLost(heading.current);
+        },
       },
     );
   };
@@ -263,7 +271,9 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
   return (
     <section className="om-card" aria-label="Workflow limits">
       <div className="om-card-h">
-        <h2 className="om-card-t">Workflow limits</h2>
+        <h2 className="om-card-t act-rp-focus" ref={heading} tabIndex={-1}>
+          Workflow limits
+        </h2>
         <span className="om-hint act-rp-meta">{workflows.length} set</span>
       </div>
       {workflows.length ? (
@@ -287,9 +297,9 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
                   <CpuText value={w.cpus} />
                 </td>
                 <td className="act-rp-right">
-                  <Button size="sm" disabled={clear.isPending} onClick={() => onClear(w.workflow)} aria-label={`Clear ${w.workflow}`}>
+                  <ActionButton size="sm" off={clear.isPending} onClick={() => onClear(w.workflow)} aria-label={`Clear ${w.workflow}`}>
                     {clear.isPending && clear.variables?.workflow === w.workflow ? "Clearing…" : "Clear"}
-                  </Button>
+                  </ActionButton>
                 </td>
               </tr>
             ))}
@@ -353,9 +363,9 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
           ) : null}
           <ActionError error={save.error} />
           <div className="act-rp-actions">
-            <Button type="submit" variant="primary" disabled={save.isPending}>
+            <ActionButton type="submit" variant="primary" off={save.isPending}>
               {save.isPending ? "Saving…" : "Save workflow limits"}
-            </Button>
+            </ActionButton>
           </div>
         </div>
       </form>
@@ -365,6 +375,7 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
 
 function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
   const accept = useAcceptSuggestion(repoId);
+  const heading = useRef<HTMLHeadingElement>(null);
   // The row whose Use was pressed: other events of the same workflow aren't "Saving…".
   const [using, setUsing] = useState<RamSuggestion | null>(null);
   const onUse = (sg: RamSuggestion) => {
@@ -373,15 +384,24 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
     accept.mutate(
       { workflow: sg.workflow, ram_mb: sg.suggested_ram_mb },
       {
-        onSuccess: () => toast.success(`Saved ${sg.suggested_ram_mb} MB RAM for ${sg.workflow || "the repository"}`),
-        onError: (error) => toast.error(error.message),
+        onSuccess: () => {
+          toast.success(`Saved ${sg.suggested_ram_mb} MB RAM for ${sg.workflow || "the repository"}`);
+          // The row's Use button, which held the focus, becomes "Already set".
+          heading.current?.focus();
+        },
+        onError: (error) => {
+          toast.error(error.message);
+          focusIfLost(heading.current);
+        },
       },
     );
   };
   return (
     <section className="om-card" aria-label="Suggested RAM limits">
       <div className="om-card-h">
-        <h2 className="om-card-t">Suggested RAM limits</h2>
+        <h2 className="om-card-t act-rp-focus" ref={heading} tabIndex={-1}>
+          Suggested RAM limits
+        </h2>
       </div>
       <div className="om-card-b act-rp-body">
         <p className="act-rp-text">
@@ -436,9 +456,14 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
                 </td>
                 <td className="act-rp-right">
                   {sg.ready && !sg.over_budget && !sg.same_as_current ? (
-                    <Button size="sm" disabled={accept.isPending} onClick={() => onUse(sg)}>
+                    <ActionButton
+                      size="sm"
+                      off={accept.isPending}
+                      onClick={() => onUse(sg)}
+                      aria-label={`Use ${sg.suggested_ram_mb} MB for ${sg.workflow ?? "all workflows (repository default)"}, ${sg.event}`}
+                    >
                       {accept.isPending && using?.workflow === sg.workflow && using.event === sg.event ? "Saving…" : `Use ${sg.suggested_ram_mb} MB`}
-                    </Button>
+                    </ActionButton>
                   ) : sg.same_as_current ? (
                     <span className="om-hint">Already set</span>
                   ) : null}

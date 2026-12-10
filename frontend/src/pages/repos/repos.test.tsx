@@ -216,6 +216,9 @@ function button(view: HTMLElement, text: string | RegExp): HTMLButtonElement {
   return found;
 }
 
+/** Off while an action runs: aria-disabled, never disabled (a disabled button loses the focus). */
+const isOff = (el: HTMLButtonElement) => el.getAttribute("aria-disabled") === "true" && !el.disabled;
+
 const sent = (method: string, suffix: string) => calls.filter((c) => c.method === method && c.url.endsWith(suffix));
 
 /**
@@ -470,7 +473,7 @@ describe("Repositories", () => {
     const { view } = await render("/repos");
     await type(byLabel(view, "Repository name"), "new");
     await click(button(view, "Save repository"));
-    expect(button(view, "Saving…").disabled).toBe(true);
+    expect(isOff(button(view, "Saving…"))).toBe(true);
     expect(toastItems()).toHaveLength(0);
     await act(async () => answer(json({ ...REPO, id: 11, name: "new" })));
     await settle();
@@ -513,7 +516,7 @@ describe("Repositories", () => {
     await act(async () => hold.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     await settle(1300);
     expect(sent("DELETE", "/repos/7")).toHaveLength(1);
-    expect(button(view, "Removing…").disabled).toBe(true);
+    expect(isOff(button(view, "Removing…"))).toBe(true);
     expect(view.querySelectorAll('section[aria-label="Configured repositories"] tbody tr')).toHaveLength(2);
     removed = true;
     await act(async () => answer(json({ id: 7, name: "api" })));
@@ -591,7 +594,7 @@ describe("Repositories", () => {
     expect(view.textContent).toContain("Edit repository · api");
     expect(view.textContent).toContain("This repository was removed, so these edits can't be saved.");
     expect(byLabel<HTMLTextAreaElement>(view, "Workflow secrets").value).toBe(`A=${SECRET}`);
-    expect(button(view, "Save changes").disabled).toBe(true);
+    expect(isOff(button(view, "Save changes"))).toBe(true);
     await click(button(view, "Save changes"));
     expect(sent("PUT", "/repos/7")).toHaveLength(0);
   });
@@ -669,7 +672,7 @@ describe("Repositories", () => {
     await settle(1300);
     expect(sent("DELETE", "/repos/9")).toHaveLength(1);
     const other = [...rows()[0]!.querySelectorAll("button")].find((b) => b.textContent === "Hold to remove")!;
-    expect(other.disabled).toBe(true);
+    expect(isOff(other)).toBe(true);
     removed = true;
     await act(async () => answer(json({ id: 9, name: "web" })));
     await settle();
@@ -855,3 +858,261 @@ describe("Schedules", () => {
   });
 });
 
+
+// ---- Focus after every action (a disabled or unmounted button would drop it on the page) ----
+
+describe("focus after an action", () => {
+  const active = () => document.activeElement as HTMLElement;
+  const pending = () => {
+    const box: { answer: (r: Response) => void } = { answer: () => {} };
+    return { box, promise: () => new Promise<Response>((r) => (box.answer = r)) };
+  };
+  const hold = async (el: HTMLElement) => {
+    el.focus();
+    await act(async () => el.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    await settle(1300);
+  };
+
+  it("clearing the cache keeps the focus on its hold button, while clearing and after", async () => {
+    const p = pending();
+    server((url, init) => (init.method === "POST" && url.endsWith("/dependency-cache/clear") ? p.promise() : undefined));
+    const { view } = await render("/repos");
+    const btn = button(view, "Hold to clear cache");
+    await hold(btn);
+    expect(sent("POST", "/dependency-cache/clear")).toHaveLength(1);
+    expect(active()).toBe(btn);
+    expect(btn.textContent).toBe("Clearing…");
+    expect(isOff(btn)).toBe(true);
+    await act(async () => p.box.answer(json({ cleared_bytes: 4096 })));
+    await settle();
+    expect(active()).toBe(btn);
+    expect(btn.textContent).toBe("Hold to clear cache");
+    expect(isOff(btn)).toBe(false);
+  });
+
+  it("a hold button ignores holds while its action runs", async () => {
+    const p = pending();
+    server((url, init) => (init.method === "POST" && url.endsWith("/dependency-cache/clear") ? p.promise() : undefined));
+    const { view } = await render("/repos");
+    const btn = button(view, "Hold to clear cache");
+    await hold(btn);
+    await act(async () => btn.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true })));
+    await hold(btn);
+    expect(sent("POST", "/dependency-cache/clear")).toHaveLength(1);
+  });
+
+  it("a failed repository removal leaves the focus on its hold button", async () => {
+    server((url, init) => (init.method === "DELETE" && url.endsWith("/repos/7") ? json({ detail: "Runs are active", code: "conflict" }, 409) : undefined));
+    const { view } = await render("/repos");
+    const btn = button(view, "Hold to remove api");
+    await hold(btn);
+    await settle();
+    expect(sent("DELETE", "/repos/7")).toHaveLength(1);
+    expect(toastItems().map((t) => t.message)).toContain("Couldn't remove api: Runs are active");
+    expect(active()).toBe(btn);
+  });
+
+  it("a removed repository's row takes the focus to the table's heading", async () => {
+    let removed = false;
+    server((url, init) => {
+      if (init.method === "DELETE" && url.endsWith("/repos/7")) {
+        removed = true;
+        return json({ id: 7, name: "api" });
+      }
+      if (removed && url.endsWith("/admin/api/repos")) return json(repos({ repos: repos().repos.slice(1) }));
+      return undefined;
+    });
+    const { view } = await render("/repos");
+    await hold(button(view, "Hold to remove api"));
+    await settle();
+    expect(active().tagName).toBe("H2");
+    expect(active().textContent).toBe("Configured repositories");
+  });
+
+  it("Run HEAD keeps the focus while starting and after a failure", async () => {
+    const p = pending();
+    server((url, init) => (init.method === "POST" && url.endsWith("/repos/7/run") ? p.promise() : undefined));
+    const { view } = await render("/repos");
+    const btn = button(view, "Run HEAD of api");
+    btn.focus();
+    await click(btn);
+    expect(btn.textContent).toBe("Starting…");
+    expect(isOff(btn)).toBe(true);
+    expect(isOff(button(view, "Run HEAD of web"))).toBe(true);
+    await click(button(view, "Run HEAD of web")); // ignored while one starts
+    expect(sent("POST", "/run")).toHaveLength(1);
+    expect(active()).toBe(btn);
+    await act(async () => p.box.answer(json({ detail: "Drain mode is on", code: "conflict" }, 409)));
+    await settle();
+    expect(active()).toBe(btn);
+  });
+
+  it("Save repository keeps the focus while saving and after a failure", async () => {
+    const p = pending();
+    server((url, init) => (init.method === "POST" && url.endsWith("/admin/api/repos") ? p.promise() : undefined));
+    const { view } = await render("/repos");
+    await type(byLabel(view, "Repository name"), "new");
+    await type(byLabel(view, "Git clone URL"), "https://github.com/example/new.git");
+    const btn = button(view, "Save repository");
+    btn.focus();
+    await click(btn);
+    expect(isOff(btn)).toBe(true);
+    expect(active()).toBe(btn);
+    // Enter in a field doesn't send it again while it's saving.
+    await act(async () => btn.closest("form")!.requestSubmit(btn));
+    expect(sent("POST", "/admin/api/repos")).toHaveLength(1);
+    await act(async () => p.box.answer(json({ detail: "That name is taken", code: "conflict" }, 409)));
+    await settle();
+    expect(active()).toBe(btn);
+    expect(isOff(btn)).toBe(false);
+  });
+
+  it("Save Git connection keeps the focus while saving", async () => {
+    const p = pending();
+    server((url, init) => (init.method === "PUT" && url.endsWith("/git-credential") ? p.promise() : undefined));
+    const { view } = await render("/repos");
+    await type(byLabel<HTMLTextAreaElement>(view, "Token or private key"), TOKEN);
+    const btn = button(view, "Save Git connection");
+    btn.focus();
+    await click(btn);
+    expect(isOff(btn)).toBe(true);
+    expect(active()).toBe(btn);
+    await act(async () => p.box.answer(json({ configured: true, type: "token", updated_at: null })));
+    await settle();
+    expect(active()).toBe(btn);
+  });
+
+  it("a removed schedule takes the focus to the Schedules heading", async () => {
+    let gone = false;
+    server((url, init) => {
+      if (init.method === "DELETE" && url.endsWith("/schedules/3")) {
+        gone = true;
+        return json(SCHEDULE);
+      }
+      if ((init.method ?? "GET") === "GET" && url.endsWith("/repos/7/schedules") && gone) return json({ ...SCHEDULES, schedules: [] });
+      return undefined;
+    });
+    const { view } = await render("/repos/7/schedules");
+    const btn = button(view, "Remove schedule #3");
+    btn.focus();
+    await click(btn);
+    expect(sent("DELETE", "/schedules/3")).toHaveLength(1);
+    expect(view.querySelector('section[aria-label="Schedules"] tbody')).toBeNull();
+    expect(active().tagName).toBe("H2");
+    expect(active().textContent).toBe("Schedules");
+  });
+
+  it("a failed schedule removal, or a save, keeps the focus on its button", async () => {
+    const save = pending();
+    server((url, init) => {
+      if (init.method === "DELETE" && url.endsWith("/schedules/3")) return json({ detail: "Not Found", code: "not_found" }, 404);
+      if (init.method === "PUT" && url.endsWith("/schedules/3")) return save.promise();
+      return undefined;
+    });
+    const { view } = await render("/repos/7/schedules");
+    const rm = button(view, "Remove schedule #3");
+    rm.focus();
+    await click(rm);
+    expect(active()).toBe(rm);
+    const sv = button(view, "Save schedule #3");
+    sv.focus();
+    await click(sv);
+    expect(isOff(sv)).toBe(true);
+    expect(active()).toBe(sv);
+    await act(async () => save.box.answer(json({ ...SCHEDULE, updated_at: "u2" })));
+    await settle();
+    expect(active()).toBe(sv);
+  });
+
+  it("Add schedule keeps the focus while adding", async () => {
+    const p = pending();
+    server((url, init) => (init.method === "POST" && url.endsWith("/repos/7/schedules") ? p.promise() : undefined));
+    const { view } = await render("/repos/7/schedules");
+    await type(byLabel(view, "Cron (UTC)"), "@daily");
+    const btn = button(view, "Add schedule");
+    btn.focus();
+    await click(btn);
+    expect(isOff(btn)).toBe(true);
+    expect(active()).toBe(btn);
+  });
+
+  it("a cleared workflow limit takes the focus to the Workflow limits heading", async () => {
+    let cleared = false;
+    const none = { ...LIMITS, limits: { ...LIMITS.limits, workflows: [] } };
+    server((url, init) => {
+      if (init.method === "PUT" && url.endsWith("/repos/7/limits")) {
+        cleared = true;
+        return json(none);
+      }
+      if ((init.method ?? "GET") === "GET" && url.endsWith("/repos/7/limits") && cleared) return json(none);
+      return undefined;
+    });
+    const { view } = await render("/repos/7/limits");
+    const btn = button(view, "Clear .github/workflows/ci.yml");
+    btn.focus();
+    await click(btn);
+    expect(view.querySelector('section[aria-label="Workflow limits"] tbody')).toBeNull();
+    expect(active().tagName).toBe("H2");
+    expect(active().textContent).toBe("Workflow limits");
+  });
+
+  it("a used suggestion takes the focus to the Suggested RAM limits heading", async () => {
+    let used = false;
+    const set = { ...LIMITS, suggestions: [{ ...LIMITS.suggestions[0]!, current_ram_mb: 1300, same_as_current: true }, LIMITS.suggestions[1]!] };
+    server((url, init) => {
+      if (init.method === "POST" && url.endsWith("/limits/accept")) {
+        used = true;
+        return json(set);
+      }
+      if ((init.method ?? "GET") === "GET" && url.endsWith("/repos/7/limits") && used) return json(set);
+      return undefined;
+    });
+    const { view } = await render("/repos/7/limits");
+    const btn = button(view, "Use 1300 MB for .github/workflows/ci.yml, push");
+    btn.focus();
+    await click(btn);
+    expect(view.textContent).toContain("Already set");
+    expect(active().tagName).toBe("H2");
+    expect(active().textContent).toBe("Suggested RAM limits");
+  });
+
+  it("Save repository defaults and Save workflow limits keep the focus while saving", async () => {
+    const p = pending();
+    server((url, init) => (init.method === "PUT" && url.endsWith("/repos/7/limits") ? p.promise() : undefined));
+    const { view } = await render("/repos/7/limits");
+    const btn = button(view, "Save repository defaults");
+    btn.focus();
+    await click(btn);
+    expect(isOff(btn)).toBe(true);
+    expect(active()).toBe(btn);
+    const wf = button(view, "Save workflow limits");
+    expect(isOff(wf)).toBe(false); // its own action
+  });
+});
+
+describe("row actions name their row", () => {
+  it("hold-to-remove names the repository, and Use names the workflow and event", async () => {
+    const { view } = await render("/repos");
+    const holds = [...view.querySelectorAll('section[aria-label="Configured repositories"] tbody button')]
+      .filter((b) => b.textContent === "Hold to remove")
+      .map((b) => b.getAttribute("aria-label"));
+    expect(holds).toEqual(["Hold to remove api", "Hold to remove web"]);
+    await act(async () => root!.unmount());
+    root = null;
+    const limits = await render("/repos/7/limits");
+    const use = [...limits.view.querySelectorAll('section[aria-label="Suggested RAM limits"] tbody button')];
+    expect(use.map((b) => [b.textContent, b.getAttribute("aria-label")])).toEqual([
+      ["Use 1300 MB", "Use 1300 MB for .github/workflows/ci.yml, push"],
+    ]);
+  });
+
+  it("names the repository default's suggestion so", async () => {
+    server((url, init) =>
+      (init.method ?? "GET") === "GET" && url.endsWith("/repos/7/limits")
+        ? json({ ...LIMITS, suggestions: [{ ...LIMITS.suggestions[1]!, ready: true, suggested_ram_mb: 1200, runs_needed: 0 }] })
+        : undefined,
+    );
+    const { view } = await render("/repos/7/limits");
+    expect(button(view, "Use 1200 MB for all workflows (repository default), push")).toBeTruthy();
+  });
+});
