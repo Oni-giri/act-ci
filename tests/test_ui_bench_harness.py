@@ -165,6 +165,21 @@ def test_jinja_page_definitions_match_the_seeded_app(seeded) -> None:
     assert len(html["run-live"]) > LIVE_STEP_START_CHARS
 
 
+def test_react_page_definitions_use_the_jinja_names_and_urls(seeded) -> None:
+    """Same names and addresses as the Jinja pages, so results compare row by row; the React
+    page itself is checked in a real browser (tests/browser, and running the harness)."""
+    _app, result, _client = seeded
+    ui, pages = load_pages(PAGES_DIR / "react.json", result.ids)
+    _, jinja = load_pages(PAGES_DIR / "jinja.json", result.ids)
+    assert ui == "react"
+    by_name = {p.name: p for p in jinja}
+    assert {"runs", "run", "run-live"} <= {p.name for p in pages}
+    for p in pages:
+        assert p.url == by_name[p.name].url, p.name
+    live = next(p for p in pages if p.name == "run-live")
+    assert any(re.search(rx, f"/admin/api{live.url}/logs") for rx in live.poll)
+
+
 def test_page_definitions_reject_unknown_placeholders_and_bad_via(tmp_path: Path) -> None:
     def write(pages) -> Path:
         path = tmp_path / "pages.json"
