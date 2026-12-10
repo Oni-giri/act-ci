@@ -78,3 +78,10 @@ def manifest_for(
     }
 
 
+
+
+def serve_fake_build(app, folder: Path) -> Path:
+    """Make an app made with ``create_app`` serve a fake build from ``folder``, as
+    ``app_instance`` does, so its page URLs return ``index.html`` (else they return ``503``)."""
+    app.state.spa.dist_dir = write_build(folder)
+    return folder
