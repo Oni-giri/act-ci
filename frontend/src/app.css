@@ -346,3 +346,10 @@ body {
 .act-sheet-nav .om-nav-group-end {
   margin-top: 0;
 }
+
+/* Omakase's implementer glyph (code brackets) as a nav icon: the nav's ink instead of the role
+   colour, and the 16px icons' stroke (1.5px) on its 14px grid. Same as base.html's icon_code. */
+.act-ic-ink {
+  stroke: currentColor;
+  stroke-width: 1.3;
+}

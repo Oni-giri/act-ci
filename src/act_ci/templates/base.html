@@ -1,4 +1,4 @@
-{% from "_macros.html" import icon_pipeline, icon_issues, icon_board, icon_access, icon_shield_check, icon_search %}
+{% from "_macros.html" import icon_pipeline, icon_issues, icon_board, icon_access, icon_shield_check, icon_search, icon_milestone, icon_code %}
 <!doctype html>
 <html lang="en" data-theme="auto">
 <head>
@@ -211,7 +211,7 @@
             <span class="om-count">{{ nav_repos_count }}</span>
           </a>
           <a class="om-nav {% if active_nav == 'impact' %}om-nav-on{% endif %}" href="/impact" {% if active_nav == 'impact' %}aria-current="page"{% endif %}>
-            {{ icon_pipeline() }}Impact
+            {{ icon_milestone() }}Impact
           </a>
         </div>
 
@@ -235,7 +235,7 @@
           <span class="om-count">{{ nav_tokens_count }}</span>
         </a>
         <a class="om-nav {% if active_nav == 'github' %}om-nav-on{% endif %}" href="/github" {% if active_nav == 'github' %}aria-current="page"{% endif %}>
-          {{ icon_pipeline() }}GitHub
+          {{ icon_code() }}GitHub
         </a>
         <a class="om-nav {% if active_nav == 'activity' %}om-nav-on{% endif %}" href="/activity" {% if active_nav == 'activity' %}aria-current="page"{% endif %}>
           {{ icon_shield_check() }}Activity log

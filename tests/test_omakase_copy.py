@@ -335,3 +335,14 @@ def test_copy_script_fails_when_omakase_moves_a_file(tmp_path: Path, missing: st
     root = tmp_path / "app"
     assert update_omakase.main([str(src), "--ref", "HEAD", "--root", str(root)]) == 1
     assert not root.exists() or not list(root.rglob("*"))
+
+
+def test_each_sidebar_page_has_its_own_icon(client: TestClient) -> None:
+    html = client.get("/runs").text
+    icons = {}
+    for m in re.finditer(r'<a class="om-nav[^"]*" href="(/[a-z]+(?:\?status=attention)?)"[^>]*>\s*(<svg.*?</svg>)', html, re.S):
+        icons[m.group(1)] = m.group(2)
+    assert set(icons) == {"/runs", "/runs?status=attention", "/repos", "/impact", "/tokens", "/github", "/activity", "/backup"}
+    assert len(set(icons.values())) == len(icons)
+    for svg in icons.values():
+        assert 'stroke="currentColor"' in svg

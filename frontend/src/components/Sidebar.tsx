@@ -11,7 +11,9 @@ import {
   IconBoard,
   IconIssues,
   IconLock,
+  IconMilestone,
   IconPipeline,
+  IconRoleImplementer,
   IconShieldCheck,
   NavGroup,
   NavItem,
@@ -19,13 +21,15 @@ import {
 import { SignOutButton } from "./SignOut";
 import { ThemeChoice } from "./ThemeChoice";
 
+// One icon per page, the same as base.html. GitHub gets Omakase's code brackets (its implementer
+// glyph) drawn in the nav's ink, like the others (act-ic-ink in app.css).
 export const NAV_ICONS: Record<NavKey, ReactNode> = {
   runs: <IconPipeline />,
   attention: <IconIssues />,
   repos: <IconBoard />,
-  impact: <IconPipeline />,
+  impact: <IconMilestone />,
   tokens: <IconAccess />,
-  github: <IconPipeline />,
+  github: <IconRoleImplementer className="act-ic-ink" />,
   activity: <IconShieldCheck />,
   backup: <IconLock />,
 };
