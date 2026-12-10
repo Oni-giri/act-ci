@@ -1,0 +1,222 @@
+// The live logs of one run (rule 1): which steps to ask for, one request at a time, and the
+// merged text of each. Pages read it through useRunLogs (lib/runs.ts).
+//
+// - Only the steps the page shows are asked for (open steps, or all of them for Plain output),
+//   and only when their text may have changed (logMerge.needsLoad). Never prefetched.
+// - One request for all of them (at most MAX_STEPS_PER_REQUEST each); a step the server cut
+//   short is asked for again straight away. Never two requests for the same run at once: a
+//   change while one is out is handled when it's back.
+// - Late answers (to a cursor the step no longer has) change nothing.
+// - A failed request is tried again later (longer each time, up to 30 s), never while the tab
+//   is hidden.
+
+import { pollDelay } from "./data";
+import {
+  applyLogUpdate,
+  emptyStepLog,
+  needsLoad,
+  stepKey,
+  type Asked,
+  type StepKey,
+  type StepLog,
+  type StepLogUpdate,
+  type StepMeta,
+} from "./logMerge";
+
+/** The server's limit (live_logs.MAX_LOG_STEPS_PER_REQUEST). */
+export const MAX_STEPS_PER_REQUEST = 20;
+/** Rounds of "continue where the server stopped" in one go, so a broken answer can't loop. */
+const MAX_ROUNDS = 50;
+const RETRY_MS = 1_500;
+
+export interface LogsResponse {
+  run_id: string;
+  status: string;
+  steps: StepLogUpdate[];
+}
+
+export type LogFetcher = (
+  runId: string,
+  steps: { job_id: string; step_id: string; cursor: string | null }[],
+  signal: AbortSignal,
+) => Promise<LogsResponse>;
+
+export interface SyncInput {
+  /** The steps to show, as the latest run details describe them. */
+  steps: readonly StepMeta[];
+  maskerTag: string;
+  runEnded: boolean;
+}
+
+export interface LogsSnapshot {
+  logs: ReadonlyMap<StepKey, StepLog>;
+  /** Steps being asked for right now. */
+  loading: ReadonlySet<StepKey>;
+  /** The last request failed (cleared by the next that works). */
+  error: unknown;
+}
+
+export interface StoreEnv {
+  setTimeout: (fn: () => void, ms: number) => unknown;
+  clearTimeout: (handle: unknown) => void;
+  hidden: () => boolean;
+  onVisible: (fn: () => void) => () => void;
+}
+
+const browserEnv: StoreEnv = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  hidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  onVisible: (fn) => {
+    const listener = () => {
+      if (document.visibilityState === "visible") fn();
+    };
+    document.addEventListener("visibilitychange", listener);
+    return () => document.removeEventListener("visibilitychange", listener);
+  },
+};
+
+export class RunLogStore {
+  private snapshot: LogsSnapshot = { logs: new Map(), loading: new Set(), error: null };
+  private readonly listeners = new Set<() => void>();
+  private latest: SyncInput | null = null;
+  private running = false;
+  private dirty = false;
+  private failures = 0;
+  private retryTimer: unknown = null;
+  private stopVisible: (() => void) | null = null;
+  private readonly controller = new AbortController();
+  /** Requests sent, for tests and measurements. */
+  requests = 0;
+
+  constructor(
+    readonly runId: string,
+    private readonly fetcher: LogFetcher,
+    private readonly env: StoreEnv = browserEnv,
+  ) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): LogsSnapshot => this.snapshot;
+
+  /** Ask for whatever of these steps may have changed (at once, or after the request out now). */
+  sync(input: SyncInput): void {
+    this.latest = input;
+    if (this.controller.signal.aborted) return;
+    if (this.running) {
+      this.dirty = true;
+      return;
+    }
+    void this.loop();
+  }
+
+  /** Stops for good: nothing more is sent, answers still out are dropped. */
+  dispose(): void {
+    this.controller.abort();
+    this.clearRetry();
+    this.listeners.clear();
+  }
+
+  private set(next: Partial<LogsSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...next };
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer !== null) this.env.clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.stopVisible?.();
+    this.stopVisible = null;
+  }
+
+  private scheduleRetry(): void {
+    this.clearRetry();
+    const fire = () => {
+      this.retryTimer = null;
+      if (this.env.hidden()) {
+        // Paused while hidden; try again as soon as the tab is shown.
+        this.stopVisible = this.env.onVisible(() => {
+          this.clearRetry();
+          if (this.latest) this.sync(this.latest);
+        });
+        return;
+      }
+      if (this.latest) this.sync(this.latest);
+    };
+    this.retryTimer = this.env.setTimeout(fire, pollDelay(RETRY_MS, this.failures));
+  }
+
+  private async loop(): Promise<void> {
+    this.running = true;
+    this.clearRetry();
+    try {
+      do {
+        this.dirty = false;
+        const input = this.latest!;
+        const ok = await this.load(input);
+        if (!ok) {
+          this.failures += 1;
+          if (!this.controller.signal.aborted) this.scheduleRetry();
+          return;
+        }
+        this.failures = 0;
+      } while (this.dirty && !this.controller.signal.aborted);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** Loads what the input needs. False when a request failed. */
+  private async load(input: SyncInput): Promise<boolean> {
+    const metas = new Map(input.steps.map((m) => [stepKey(m.jobId, m.stepId), m]));
+    let pending = [...metas.entries()]
+      .filter(([key, meta]) => needsLoad(this.snapshot.logs.get(key), meta, input.maskerTag, input.runEnded))
+      .map(([key]) => key);
+    for (let round = 0; pending.length > 0 && round < MAX_ROUNDS; round++) {
+      if (this.controller.signal.aborted) return true;
+      const batch = pending.slice(0, MAX_STEPS_PER_REQUEST);
+      const asked = new Map<StepKey, Asked>();
+      const query = batch.map((key) => {
+        const meta = metas.get(key)!;
+        const state = this.snapshot.logs.get(key);
+        const cursor = state?.cursor ?? null;
+        asked.set(key, {
+          cursor,
+          status: meta.status,
+          maskerTag: input.maskerTag,
+          serverLogChars: meta.logChars,
+          runEnded: input.runEnded,
+        });
+        return { job_id: meta.jobId, step_id: meta.stepId, cursor };
+      });
+      this.set({ loading: new Set(batch) });
+      let data: LogsResponse;
+      try {
+        this.requests += 1;
+        data = await this.fetcher(this.runId, query, this.controller.signal);
+      } catch (error) {
+        if (!this.controller.signal.aborted) this.set({ loading: new Set(), error });
+        return false;
+      }
+      if (this.controller.signal.aborted) return true;
+      const logs = new Map(this.snapshot.logs);
+      const again: StepKey[] = [];
+      for (const update of data.steps ?? []) {
+        const key = stepKey(update.job_id, update.step_id);
+        const ask = asked.get(key);
+        if (!ask) continue;
+        const before = logs.get(key) ?? emptyStepLog(update.job_id, update.step_id);
+        const after = applyLogUpdate(before, update, ask);
+        if (after !== before || !logs.has(key)) logs.set(key, after);
+        if (after.cursor === ask.cursor && update.deferred) again.push(key);
+        else if (!after.complete) again.push(key);
+      }
+      this.set({ logs, loading: new Set(), error: null });
+      pending = [...again, ...pending.slice(MAX_STEPS_PER_REQUEST).filter((k) => !again.includes(k))];
+    }
+    return true;
+  }
+}

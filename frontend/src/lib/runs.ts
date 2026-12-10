@@ -1,0 +1,307 @@
+// Data hooks for the Runs and Run details pages (ACT-47). Pages get data and actions only from
+// here (rule 6). Polling follows rule 4: Runs every 5 s while a run is active, else every 30 s;
+// Run details every 1.5 s while the run is active; both pause in hidden tabs.
+
+import {
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { apiRequest, type ApiBody, type ApiOk, type ApiSchema } from "./api";
+import { getQuery, polling, whileSignedIn } from "./data";
+import { stepKey, type StepKey, type StepMeta } from "./logMerge";
+import { RunLogStore, type LogFetcher, type LogsResponse, type LogsSnapshot } from "./runLogs";
+import { isActive } from "./runFormat";
+
+export type RunsList = ApiSchema<"AdminRunsList">;
+export type Run = ApiSchema<"AdminRun">;
+export type RunDetails = ApiSchema<"AdminRunDetails">;
+export type RunJob = ApiSchema<"AdminRunJob">;
+export type RunStep = ApiSchema<"AdminRunStep">;
+export type RunReport = ApiSchema<"AdminRunReport">;
+export type RunActions = ApiSchema<"AdminRunActions">;
+export type QueueStatus = ApiSchema<"QueueStatusView">;
+export type LogRetention = ApiSchema<"AdminLogRetention">;
+export type TriggerRun = ApiBody<"/admin/api/runs", "post">;
+export type RunsFilter = RunsList["selected_status"];
+
+// ---- Runs ----
+
+export const RUNS_ACTIVE_POLL_MS = 5_000;
+export const RUNS_IDLE_POLL_MS = 30_000;
+
+/** The filters as they go in the URL and the request: blanks left out. */
+export function runsSearch(repo: string, status: string): string {
+  const params = new URLSearchParams();
+  if (repo) params.set("repo", repo);
+  if (status) params.set("status", status);
+  const text = params.toString();
+  return text ? `?${text}` : "";
+}
+
+/** The Runs page's address for these filters. */
+export function runsHref(repo: string, status: string): string {
+  return `/runs${runsSearch(repo, status)}`;
+}
+
+export function runHref(runId: string): string {
+  return `/runs/${encodeURIComponent(runId)}`;
+}
+
+/** True while anything can still change the list: a run is queued or running. */
+export function runsAreActive(data: RunsList | undefined): boolean {
+  if (!data) return false;
+  return data.queue.active_runs > 0 || data.queue.queued_runs > 0 || data.runs.some((r) => isActive(r.status));
+}
+
+export function runsPollMs(data: RunsList | undefined): number {
+  return runsAreActive(data) ? RUNS_ACTIVE_POLL_MS : RUNS_IDLE_POLL_MS;
+}
+
+export function runsQuery(repo: string, status: string) {
+  const path = `/runs${runsSearch(repo, status)}`;
+  return queryOptions(
+    polling(
+      {
+        queryKey: ["admin-api", path] as const,
+        queryFn: whileSignedIn(({ signal }) => apiRequest<RunsList>(path, { signal })),
+      },
+      runsPollMs,
+    ),
+  );
+}
+
+export function useRuns(repo: string, status: string) {
+  return useQuery({ ...runsQuery(repo, status), placeholderData: (previous) => previous });
+}
+
+/** Every cached query under /runs (lists, details, reports, actions). */
+function isRunsQuery(query: Query): boolean {
+  const path = query.queryKey[1];
+  return query.queryKey[0] === "admin-api" && typeof path === "string" && (path === "/runs" || path.startsWith("/runs?") || path.startsWith("/runs/"));
+}
+
+function refreshRuns(client: QueryClient): Promise<void> {
+  return client.invalidateQueries({ predicate: isRunsQuery });
+}
+
+async function send<T>(path: string, method: "POST" | "PUT", body?: unknown): Promise<T> {
+  return apiRequest<T>(path, { method, ...(body === undefined ? {} : { body }) });
+}
+
+/** Run workflow (and Re-run commit). */
+export function useTriggerRun() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: TriggerRun) => send<ApiOk<"/admin/api/runs", "post">>("/runs", "POST", body),
+    onSettled: () => refreshRuns(client),
+  });
+}
+
+/** Stop a run. The answer says whether it stopped already or is stopping. */
+export function useCancelRun() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: string) => send<Run>(`/runs/${encodeURIComponent(runId)}/cancel`, "POST"),
+    onSettled: () => refreshRuns(client),
+  });
+}
+
+/** A reused run's Run again: the same commit and settings, never reusing a result. */
+export function useRunAgain() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: string) => send<Run>(`/runs/${encodeURIComponent(runId)}/run-again`, "POST"),
+    onSettled: () => refreshRuns(client),
+  });
+}
+
+export function useRerunFailed() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: string) =>
+      send<ApiOk<"/admin/api/runs/{run_id}/rerun-failed", "post">>(`/runs/${encodeURIComponent(runId)}/rerun-failed`, "POST"),
+    onSettled: () => refreshRuns(client),
+  });
+}
+
+export function useSetDrain() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (draining: boolean) => send<QueueStatus>("/queue/drain", "PUT", { draining }),
+    onSettled: () => refreshRuns(client),
+  });
+}
+
+export const logRetentionQuery = getQuery("/admin/api/log-retention");
+
+/** Stored log sizes, loaded when the Clear old logs dialog opens (never polled). */
+export function useLogRetention(enabled: boolean) {
+  return useQuery({ ...logRetentionQuery, enabled, staleTime: 0 });
+}
+
+export function useClearLogs() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (days: number) =>
+      send<ApiOk<"/admin/api/log-retention/clear", "post">>("/log-retention/clear", "POST", { days }),
+    onSettled: () => Promise.all([refreshRuns(client), client.invalidateQueries({ queryKey: logRetentionQuery.queryKey })]),
+  });
+}
+
+// ---- Run details ----
+
+export const RUN_POLL_MS = 1_500;
+
+export function runQuery(runId: string) {
+  const base = polling(getQuery("/admin/api/runs/{run_id}", { run_id: runId }), RUN_POLL_MS);
+  return queryOptions({
+    ...base,
+    // Polled only while the run is active; a finished run doesn't change.
+    refetchInterval: (query: Query<RunDetails, Error, RunDetails, readonly unknown[]>) =>
+      query.state.data && !isActive(query.state.data.run.status) ? false : base.refetchInterval(query),
+  });
+}
+
+export function useRun(runId: string) {
+  return useQuery(runQuery(runId));
+}
+
+/** When the report is worth fetching: once a step failed, and once more when the run ends. */
+export function reportPhase(details: RunDetails | undefined): "final" | "failed" | null {
+  if (!details) return null;
+  if (!isActive(details.run.status)) return "final";
+  return details.jobs.some((j) => j.steps.some((s) => s.status === "failed")) ? "failed" : null;
+}
+
+/** Failed tests and artifacts: it reads every log, so it's fetched once per phase, never polled. */
+export function useRunReport(runId: string, details: RunDetails | undefined) {
+  const phase = reportPhase(details);
+  const path = `/runs/${encodeURIComponent(runId)}/report`;
+  return useQuery({
+    queryKey: ["admin-api", path, phase] as const,
+    queryFn: whileSignedIn(({ signal }) => apiRequest<RunReport>(path, { signal })),
+    enabled: phase !== null,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    placeholderData: (previous) => previous,
+  });
+}
+
+/** Re-run commit and Rerun failed jobs: fetched once, and again when the run ends. */
+export function useRunActions(runId: string, details: RunDetails | undefined) {
+  const ended = details ? !isActive(details.run.status) : null;
+  const path = `/runs/${encodeURIComponent(runId)}/actions`;
+  return useQuery({
+    queryKey: ["admin-api", path, ended] as const,
+    queryFn: whileSignedIn(({ signal }) => apiRequest<RunActions>(path, { signal })),
+    enabled: ended !== null,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    placeholderData: (previous) => previous,
+  });
+}
+
+/**
+ * The body of Re-run commit, as the Jinja page's form: the commit (or ref), workflow, event,
+ * private setting, group and job; RAM or CPU only when that limit came from the request. Never
+ * the overlay or replacement workflow.
+ */
+export function rerunCommitBody(run: Run): TriggerRun {
+  const res = run.resources;
+  const body: TriggerRun = { repo: run.repo, ref: run.commit_sha || run.ref, private: run.private };
+  if (run.workflow) body.workflow = run.workflow;
+  if (run.event) body.event = run.event;
+  if (run.group) body.group = run.group;
+  if (run.job) body.job = run.job;
+  if (res && res.ram_limit_source === "request" && res.requested_ram_mb != null) body.ram_mb = res.requested_ram_mb;
+  if (res && res.cpu_limit_source === "request" && res.requested_cpus != null) body.cpus = res.requested_cpus;
+  return body;
+}
+
+// ---- Live logs ----
+
+const fetchLogs: LogFetcher = (runId, steps, signal) =>
+  apiRequest<LogsResponse>(
+    `/runs/${encodeURIComponent(runId)}/logs?steps=${encodeURIComponent(JSON.stringify(steps))}`,
+    { signal },
+  );
+
+/** Recently shown runs' logs, so going back to a run shows them at once. */
+const STORES_KEPT = 4;
+const stores = new Map<string, RunLogStore>();
+const watchedClients = new WeakSet<QueryClient>();
+
+export function runLogStore(client: QueryClient, runId: string, fetcher: LogFetcher = fetchLogs): RunLogStore {
+  if (!watchedClients.has(client)) {
+    watchedClients.add(client);
+    // Logs go with the run's details: on sign-out, refusal, or when it leaves the cache.
+    client.getQueryCache().subscribe((event) => {
+      if (event.type !== "removed") return;
+      const path = event.query.queryKey[1];
+      for (const [id, store] of stores) {
+        if (path === `/runs/${encodeURIComponent(id)}`) {
+          store.dispose();
+          stores.delete(id);
+        }
+      }
+    });
+  }
+  let store = stores.get(runId);
+  if (store) {
+    stores.delete(runId);
+    stores.set(runId, store);
+    return store;
+  }
+  store = new RunLogStore(runId, fetcher);
+  stores.set(runId, store);
+  while (stores.size > STORES_KEPT) {
+    const [oldest, old] = stores.entries().next().value as [string, RunLogStore];
+    old.dispose();
+    stores.delete(oldest);
+  }
+  return store;
+}
+
+/** For tests. */
+export function resetRunLogStores(): void {
+  for (const store of stores.values()) store.dispose();
+  stores.clear();
+}
+
+/** The steps a page shows, as the logs store needs them. */
+export function stepMetas(details: RunDetails, shown: (key: StepKey) => boolean): StepMeta[] {
+  const out: StepMeta[] = [];
+  for (const job of details.jobs) {
+    for (const step of job.steps) {
+      if (shown(stepKey(step.job_id, step.step_id))) {
+        out.push({ jobId: step.job_id, stepId: step.step_id, status: step.status, logChars: step.log_chars });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The logs of the steps shown (`shown`: open steps, or every step for Plain output). Loads only
+ * what may have changed, after each run details update and when a step is opened.
+ */
+export function useRunLogs(runId: string, details: RunDetails | undefined, shown: ReadonlySet<StepKey> | "all"): LogsSnapshot {
+  const client = useQueryClient();
+  const store = useMemo(() => runLogStore(client, runId), [client, runId]);
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const shownKey = shown === "all" ? "all" : [...shown].sort().join("\n");
+  useEffect(() => {
+    if (!details) return;
+    const metas = stepMetas(details, (key) => shown === "all" || shown.has(key));
+    if (metas.length === 0) return;
+    store.sync({ steps: metas, maskerTag: details.masker_tag, runEnded: !isActive(details.run.status) });
+    // `shown` is compared by its contents (shownKey).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store, details, shownKey]);
+  return snapshot;
+}
