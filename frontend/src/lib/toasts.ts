@@ -5,7 +5,8 @@
 //   const t = toast.pending("Clearing old logs…");  t.success("Cleared 12 MB");  // or t.error(...)
 //
 // Success and pending messages are announced politely; errors are announced at once and stay
-// until dismissed. A success message goes after 5 s, but not while the pointer or focus is on it.
+// until dismissed. A success message goes after 5 s, but not while the pointer or focus is on it;
+// one with an action stays until dismissed, so a keyboard user has time to reach it (WCAG 2.2.1).
 // Text only: messages render as text, never as HTML.
 
 import { useSyncExternalStore } from "react";
@@ -31,7 +32,7 @@ export interface ToastOptions {
   action?: ToastAction;
 }
 
-/** How long a success message stays, unless the pointer or focus is on it. */
+/** How long a success message without an action stays, unless the pointer or focus is on it. */
 export const TOAST_MS = 5_000;
 /** At most this many at once: the oldest goes first. */
 export const MAX_TOASTS = 3;
@@ -55,7 +56,7 @@ function clearTimer(id: number): void {
 
 function schedule(item: ToastItem): void {
   clearTimer(item.id);
-  if (item.kind !== "success" || held.has(item.id)) return;
+  if (item.kind !== "success" || item.action || held.has(item.id)) return;
   timers.set(
     item.id,
     setTimeout(() => dismiss(item.id), TOAST_MS),

@@ -62,7 +62,8 @@ Rules the unit tests enforce (`src/structure.test.ts`):
   dialog) and Cmd/Ctrl+K open it, Esc closes, Enter goes. Pages, repos and themes.
 - **Messages** (`lib/toasts.ts`): `toast.success(text)`, `toast.error(text)`, or
   `toast.pending(text)` then `.success(...)`/`.error(...)` on what it returns; an optional
-  `action` (`{ label, href }` or `{ label, onClick }`). Text only. Errors stay until dismissed.
+  `action` (`{ label, href }` or `{ label, onClick }`). Text only. Errors, and messages with an
+  action, stay until dismissed; others go after 5 s. Dismissing one moves focus to the next.
 - **Errors and loading**: a page's error shows inside the shell (the `pages` layout route);
   `PageError` (with Try again) and `RefreshNote` for a page's own data; `PageLoading` for content
   still loading (render the page's `<h1>` first); a thin bar while a navigation takes over 150 ms.

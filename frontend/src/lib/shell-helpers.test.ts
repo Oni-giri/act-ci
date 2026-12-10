@@ -148,8 +148,12 @@ describe("toasts", () => {
     const t = toast.pending("Clearing old logs…");
     t.success("Cleared 12 MB", { action: { label: "Open", href: "/runs" } });
     expect(toastItems()).toEqual([{ id: t.id, kind: "success", message: "Cleared 12 MB", action: { label: "Open", href: "/runs" } }]);
+    vi.advanceTimersByTime(TOAST_MS * 10); // it has an action: it stays until dismissed
+    expect(toastItems().map((it) => it.id)).toEqual([t.id]);
+    const u = toast.pending("Saving…");
+    u.success("Saved");
     vi.advanceTimersByTime(TOAST_MS);
-    expect(toastItems()).toEqual([]);
+    expect(toastItems().map((it) => it.id)).toEqual([t.id]);
   });
 
   it("keeps at most three, dropping the oldest", () => {

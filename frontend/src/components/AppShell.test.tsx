@@ -452,6 +452,69 @@ describe("messages", () => {
   });
 });
 
+describe("messages: focus and timing", () => {
+  const buttons = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>(".act-toast button")].filter((b) => b.textContent === label);
+
+  it("dismissing the focused message moves focus to the one in its place, then back where it was", async () => {
+    const { view } = await render();
+    const link = view.querySelector<HTMLElement>("a.om-nav")!;
+    link.focus();
+    await act(async () => {
+      toast.error("First");
+      toast.error("Second");
+    });
+    const [first, second] = buttons("Dismiss");
+    first!.focus();
+    await act(async () => first!.click());
+    expect(document.activeElement).toBe(second);
+    await act(async () => second!.click());
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("with nowhere to go back to, focus goes to the page", async () => {
+    const { view } = await render();
+    await act(async () => {
+      toast.success("Run queued", { action: { label: "Undo", onClick: () => {} } });
+    });
+    const undo = buttons("Undo")[0]!;
+    undo.focus();
+    await act(async () => undo.click());
+    expect(document.activeElement).toBe(view.querySelector("main"));
+  });
+
+  it("a message pushed out by newer ones doesn't drop focus either", async () => {
+    await render();
+    await act(async () => {
+      toast.error("Old");
+    });
+    buttons("Dismiss")[0]!.focus();
+    await act(async () => {
+      toast.error("A");
+      toast.error("B");
+      toast.error("C");
+    });
+    expect(document.activeElement?.closest(".act-toast")?.textContent).toContain("A");
+  });
+
+  it("a message with an action stays until dismissed; one without goes after 5 s", async () => {
+    const { view } = await render();
+    await act(async () => {
+      toast.success("Run queued", { action: { label: "Open", href: "/two" } });
+      toast.success("Saved");
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    const polite = view.querySelector('[aria-live="polite"].act-toast-region')!;
+    expect(polite.textContent).toContain("Run queued");
+    expect(polite.textContent).not.toContain("Saved");
+    // Also when a pending message ends with one.
+    const t = toast.pending("Queuing…");
+    await act(async () => t.success("Queued", { action: { label: "Open", href: "/two" } }));
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(polite.textContent).toContain("Queued");
+  });
+});
+
 describe("the query client", () => {
   it("invalidates the shell after every action, failed ones too", async () => {
     const client = createQueryClient();
