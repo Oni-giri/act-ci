@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import re
+import stat
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,6 +72,9 @@ RESERVED_PREFIXES = (
 
 INDEX_CACHE_CONTROL = "no-cache"
 HASHED_CACHE_CONTROL = "public, max-age=31536000, immutable"
+# Hashed built files kept in memory (SpaServer._file_response): all of them, about 0.6 MB today.
+ASSET_CACHE_MAX = 4 * 1024 * 1024
+ASSET_CACHE_FILE_MAX = 1024 * 1024
 # Vite names built files "<name>-<8 character hash>.<ext>".
 HASHED_NAME = re.compile(r"[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.[a-z0-9]+")
 SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -641,6 +645,9 @@ class SpaServer:
         self._cache: SpaBuild | BuildError | None = None
         self._asset_route = Route(ASSETS_ROUTE, self.asset, methods=["GET"], include_in_schema=False)
         self._last_route: BaseRoute = self._asset_route
+        # Hashed built files read so far, by path: (stat key, bytes). See _file_response.
+        self._assets: dict[Path, tuple[tuple[int, int, int], bytes]] = {}
+        self._asset_total = 0
         self.page_patterns: list[str] = []
 
     # ---- Routes ----
@@ -751,22 +758,68 @@ class SpaServer:
             return Response(status_code=404)
         assets_dir = (self.dist_dir / "assets").resolve()
         path = (assets_dir / name).resolve()
-        if path.parent != assets_dir or not path.is_file():
+        if path.parent != assets_dir:
             return Response(status_code=404)
         suffix = path.suffix.lower()
         media_type = COMPRESSED_TYPES.get(suffix) or OTHER_TYPES.get(suffix) or "application/octet-stream"
+        hashed = HASHED_NAME.fullmatch(name) is not None
         headers = {
-            "Cache-Control": HASHED_CACHE_CONTROL if HASHED_NAME.fullmatch(name) else "no-cache",
+            "Cache-Control": HASHED_CACHE_CONTROL if hashed else "no-cache",
             "X-Content-Type-Options": "nosniff",
         }
         if suffix in COMPRESSED_TYPES:
             gz_path = path.with_name(name + ".gz")
-            if gz_path.is_file():
+            if _regular_file(gz_path):
                 headers["Vary"] = "Accept-Encoding"
                 if accepts_gzip(request.headers.get("accept-encoding")):
                     headers["Content-Encoding"] = "gzip"
-                    return FileResponse(gz_path, media_type=media_type, headers=headers)
+                    if not _regular_file(path):
+                        return Response(status_code=404)
+                    return self._file_response(gz_path, hashed, media_type, headers)
+        if not _regular_file(path):
+            return Response(status_code=404)
+        return self._file_response(path, hashed, media_type, headers)
+
+    def _file_response(self, path: Path, hashed: bool, media_type: str, headers: dict[str, str]) -> Response:
+        """A built file. Hashed ones (never changed in place) are kept in memory once read: a first
+        load asks for several at once, and FileResponse's thread hops made each wait (ACT-51)."""
+        if hashed:
+            body = self._asset_bytes(path)
+            if body is not None:
+                return Response(body, media_type=media_type, headers=headers)
         return FileResponse(path, media_type=media_type, headers=headers)
+
+    def _asset_bytes(self, path: Path) -> bytes | None:
+        key = _stat_key(path)
+        if key is None or key[1] > ASSET_CACHE_FILE_MAX:
+            return None
+        with self._lock:
+            cached = self._assets.get(path)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+        try:
+            body = path.read_bytes()
+        except OSError:
+            return None
+        if len(body) != key[1]:
+            return None  # changed while read: serve from disk this time
+        with self._lock:
+            old = self._assets.pop(path, None)
+            self._asset_total -= len(old[1]) if old else 0
+            if self._asset_total + len(body) > ASSET_CACHE_MAX:
+                # A new build replaced the old one's files: start again rather than track use.
+                self._assets.clear()
+                self._asset_total = 0
+            self._assets[path] = (key, body)
+            self._asset_total += len(body)
+        return body
+
+
+def _regular_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _stat_key(path: Path) -> tuple[int, int, int] | None:
