@@ -39,6 +39,7 @@ from urllib.parse import quote
 
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, Response
 from starlette.routing import BaseRoute, Mount, Route, WebSocketRoute, compile_path
@@ -703,7 +704,7 @@ class SpaServer:
         ``provider(request, params)`` returns paths after /admin/api, already URL-encoded
         exactly as the app asks for them. Return only reads the app is sure to make as soon as
         the page opens (an unused preload is a console warning and wasted server work). It runs
-        on the event loop for every index.html of that page: keep it to a quick database read.
+        in a worker thread for every index.html of that page: keep it to a quick database read.
         """
         self._preload_providers[route] = provider
 
@@ -777,7 +778,8 @@ class SpaServer:
             )
         path = request.scope["path"]
         query = bool(request.scope.get("query_string"))
-        extra = () if query else self._extra_preloads(request, build, path)
+        # The provider reads the database: in a worker thread, like the API's sync routes.
+        extra = () if query else await run_in_threadpool(self._extra_preloads, request, build, path)
         # Hints from the provider depend on the data, not only on the build.
         etag = build.etag if not extra else _extra_etag(build.build_id, extra)
         headers = {

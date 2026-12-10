@@ -270,3 +270,19 @@ def test_the_kept_files_have_a_size_limit(test_settings, tmp_path: Path, monkeyp
             c.get(f"/ui-assets/app/assets/{name}", headers={"Accept-Encoding": "identity"})
             assert app.state.spa._asset_total <= spa.ASSET_CACHE_MAX
             assert app.state.spa._asset_total == sum(len(b) for _, b in app.state.spa._assets.values())
+
+
+def test_the_provider_runs_off_the_event_loop(test_settings, tmp_path: Path) -> None:
+    """It reads the database, which may wait on a lock: never on the event loop's thread."""
+    import threading
+
+    threads = []
+
+    def provider(request, params):
+        threads.append(threading.get_ident())
+        return []
+
+    with TestClient(provider_app(test_settings, tmp_path, provider)) as c:
+        loop_thread = c.portal.call(threading.get_ident)
+        assert c.get("/spa-test/abc").status_code == 200
+    assert threads and threads[0] != loop_thread

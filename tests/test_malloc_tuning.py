@@ -140,3 +140,27 @@ def test_memory_freed_by_a_worker_thread_goes_back_to_the_system() -> None:
     assert _kept_kib("tuned") < 2 * 1024
     # The probe does show the problem without the fix.
     assert _kept_kib("untuned") > 8 * 1024
+
+
+def test_a_libc_that_cannot_be_loaded_or_called_never_stops_startup(monkeypatch) -> None:
+    import ctypes
+    import platform
+
+    from act_ci import malloc_tuning
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "libc_ver", lambda *a, **k: ("glibc", "2.39"))
+
+    def no_libc(*args, **kwargs):
+        raise OSError("libc.so.6: cannot open shared object file")
+
+    monkeypatch.setattr(ctypes, "CDLL", no_libc)
+    assert malloc_tuning.tune_malloc() is False
+
+    class NoMallopt:
+        pass
+
+    for name in malloc_tuning._ENV_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("GLIBC_TUNABLES", raising=False)
+    assert malloc_tuning.tune_malloc(NoMallopt()) is False
