@@ -130,7 +130,7 @@ def _expect_focus(page: Any, expected: str) -> None:
     try:
         page.wait_for_function(f"(expected) => ({FOCUSED_JS})() === expected", arg=expected, timeout=5000)
     except PlaywrightTimeout:
-        _expect_focus(page, expected)
+        assert _focused(page) == expected
 
 
 def _hold(locator: Any) -> None:
