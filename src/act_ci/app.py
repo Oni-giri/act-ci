@@ -31,7 +31,7 @@ from act_ci.config import (
 )
 from act_ci.db import Database
 from act_ci.github_integration import GitHubIntegration
-from act_ci.github_routes import github_admin_router, github_webhook_router
+from act_ci.github_routes import github_webhook_router
 from act_ci.log_cursors import LogCursorSigner
 from act_ci.log_reads import LogReadPool
 from act_ci.mcp_server import mcp_router
@@ -236,6 +236,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def handle_http_error(request: Request, exc: StarletteHTTPException) -> Response:
         if admin_api.is_admin_api_path(get_route_path(request.scope)):
             return admin_api.http_error_response(request, exc)
+        if exc.status_code == 404:
+            page = await app.state.spa.not_found_page(request)
+            if page is not None:
+                return page
         return await http_exception_handler(request, exc)
 
     app.add_middleware(admin_api.SecurityHeadersMiddleware)
@@ -246,7 +250,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Before ui_router, whose /ui-assets route would otherwise serve the app's files.
     install_spa(app)
     app.include_router(ui_router)
-    app.include_router(github_admin_router)
     app.include_router(backup_router)
     for router in ADMIN_API_ROUTERS:
         app.include_router(router)

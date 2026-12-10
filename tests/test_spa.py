@@ -31,58 +31,25 @@ from act_ci.spa import (
     validate_page_pattern,
 )
 
-THEME_SCRIPT = '\n  (function () { document.documentElement.setAttribute("data-theme", "dark"); })();\n'
-BUILD_ID = "0123456789abcdef0123"
-JS = b"console.log('app');\n" * 200
-CSS = b"body { color: red; }\n" * 100
-PAGES = ["/spa-test", "/spa-test/{item}"]
-# The same pages as the app's routes (React Router syntax), as the build manifest lists them.
-ROUTES = ["/spa-test", "/spa-test/:item"]
-ENTRY = "assets/index-AbCd1234.js"
+from tests.spa_build import (  # noqa: E402 - the fake build is shared with conftest.py
+    BUILD_ID,
+    CSS,
+    ENTRY,
+    JS,
+    PAGES,
+    ROUTES,
+    THEME_SCRIPT,
+)
+from tests import spa_build  # noqa: E402
 
 
-def write_build(
-    dist: Path,
-    *,
-    build: str = BUILD_ID,
-    theme: str = THEME_SCRIPT,
-    routes: list[str] | None = None,
-) -> Path:
-    assets = dist / "assets"
-    assets.mkdir(parents=True, exist_ok=True)
-    (dist / "index.html").write_text(
-        "<!doctype html><html><head><meta charset=\"utf-8\">"
-        f"<meta name=\"act-ci-build\" content=\"{build}\">"
-        f"<script>{theme}</script>"
-        '<script type="module" crossorigin src="/ui-assets/app/assets/index-AbCd1234.js"></script>'
-        '</head><body><div id="root"></div></body></html>',
-        encoding="utf-8",
-    )
-    (assets / "index-AbCd1234.js").write_bytes(JS)
-    (assets / "index-AbCd1234.js.gz").write_bytes(gzip.compress(JS))
-    (assets / "index-Zz_9-xYw.css").write_bytes(CSS)
-    (assets / "index-Zz_9-xYw.css.gz").write_bytes(gzip.compress(CSS))
-    (assets / "logo-Qq12Ww34.svg").write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
-    (assets / "unhashed.js").write_bytes(b"1;")
-    (dist / "build-manifest.json").write_text(
-        json.dumps(manifest_for(build=build, theme=theme, routes=routes)),
-        encoding="utf-8",
-    )
-    return dist
+def write_build(dist: Path, *, routes: list[str] | None = None, **kwargs) -> Path:
+    """The shared fake build, listing this file's extra test pages (PAGES) too by default."""
+    return spa_build.write_build(dist, routes=ROUTES if routes is None else routes, **kwargs)
 
 
-def manifest_for(
-    *, build: str = BUILD_ID, theme: str = THEME_SCRIPT, routes: list[str] | None = None
-) -> dict:
-    return {
-        "build_id": build,
-        "theme_script_sha256": script_hash(theme),
-        "entry": ENTRY,
-        "first_load_js": [ENTRY],
-        "lazy_js": ["assets/unhashed.js"],
-        "css": ["assets/index-Zz_9-xYw.css"],
-        "routes": list(ROUTES if routes is None else routes),
-    }
+def manifest_for(*, routes: list[str] | None = None, **kwargs) -> dict:
+    return spa_build.manifest_for(routes=ROUTES if routes is None else routes, **kwargs)
 
 
 @pytest.fixture

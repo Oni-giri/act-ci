@@ -146,8 +146,14 @@ def test_settings(tmp_path: Path) -> Settings:
 
 
 @pytest.fixture
-def app_instance(test_settings: Settings):
-    return create_app(test_settings)
+def app_instance(test_settings: Settings, tmp_path: Path):
+    """The app, serving a small fake React build (``tests/spa_build.py``): every page URL
+    returns its ``index.html`` after the admin access check, as with a real build."""
+    from tests.spa_build import write_build
+
+    app = create_app(test_settings)
+    app.state.spa.dist_dir = write_build(tmp_path / "spa-build")
+    return app
 
 
 @pytest.fixture

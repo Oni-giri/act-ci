@@ -1,0 +1,338 @@
+# ACT-50 test map: every Level 1 test that used a Jinja page or form, and its replacement
+
+Found by tracing a full Level 1 run on integ/react-ui 5e2dcab (before anything was deleted): every request that reached a Jinja page, form POST or /runs/{id}/live handler, by test. Parametrized cases are folded into [*].
+
+**S** = security test: it must keep an equivalent (access without a password, CSRF, origin, bearer refusal, masking, secrets never echoed).
+
+Replacement kinds: `admin-api` (same check through /admin/api), `page` (same page URL now serves the app's index.html behind the access check), `browser` (tests/browser), `deleted` (only checked Jinja HTML/JS that no longer exists; say what covers the behaviour now), `kept` (unchanged).
+
+## tests/test_admin_access.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_api_and_mcp_still_work_from_anywhere_with_a_token` | GET /tokens | S | TODO |
+| `test_direct_connections_from_this_computer_are_allowed[*]` | GET /tokens | S | TODO |
+| `test_every_admin_page_and_form_is_refused_to_jobs` | GET /, GET /activity, GET /impact, GET /repos, GET /repos/{repo_id}/limits, GET /repos/{repo_id}/schedules, GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live, GET /tokens, POST /impact/settings, POST /queue/drain, POST /repos, POST /repos/clear-cache, POST /repos/git-credential, POST /repos/{repo_id}/delete, POST /repos/{repo_id}/edit, POST /repos/{repo_id}/limits, POST /repos/{repo_id}/limits/accept, POST /repos/{repo_id}/schedules, POST /repos/{repo_id}/schedules/{schedule_id}/delete, POST /repos/{repo_id}/schedules/{schedule_id}/edit, POST /runs/clear-logs, POST /runs/trigger, POST /runs/{run_id}/cancel, POST /runs/{run_id}/rerun-failed, POST /runs/{run_id}/run-again, POST /tokens, POST /tokens/{token_id}/queue, POST /tokens/{token_id}/revoke | S | TODO |
+| `test_jobs_and_other_computers_are_refused_whatever_headers_they_send[*]` | GET /tokens | S | TODO |
+| `test_listed_login_proxies_are_allowed_by_connection_address_only` | GET /tokens | S | TODO |
+| `test_only_local_host_names_are_allowed[*]` | GET /tokens | S | TODO |
+| `test_refused_message_explains_what_to_do` | GET / | S | TODO |
+| `test_requests_passed_on_by_a_proxy_are_refused[*]` | GET /tokens | S | TODO |
+| `test_with_a_password_everyone_must_log_in` | GET /tokens, POST /tokens | S | TODO |
+
+## tests/test_admin_api.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_every_html_page_refuses_frames` | GET /, GET /activity, GET /backup, GET /github, GET /impact, GET /repos, GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live, GET /tokens | S | TODO |
+| `test_log_and_report_reads_use_the_shared_pool` | GET /runs/{run_id}/live |  | TODO |
+| `test_signed_out_gets_json_401_even_for_get` | GET /runs/{run_id} | S | TODO |
+
+## tests/test_admin_api_foundation.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_every_admin_api_response_carries_the_build_id` | GET /runs |  | TODO |
+| `test_shell_counts_only_the_newest_500_runs` | GET /runs |  | TODO |
+| `test_shell_matches_the_pages_sidebar_on_bench_data` | GET /runs |  | TODO |
+| `test_shell_on_an_empty_server` | GET /runs |  | TODO |
+
+## tests/test_admin_api_repos.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_repos_matches_the_server_page` | GET /repos |  | TODO |
+
+## tests/test_admin_api_runs.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_runs_list_matches_the_jinja_page` | GET /runs |  | TODO |
+
+## tests/test_artifacts.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_run_page_lists_artifacts_and_downloads_them` | GET /runs/{run_id} |  | TODO |
+| `test_run_page_without_artifacts_has_no_artifacts_card` | GET /runs/{run_id} |  | TODO |
+
+## tests/test_backup_restore.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_admin_page_downloads_a_backup_and_logs_it` | GET /activity, GET /backup |  | TODO |
+| `test_download_is_admin_only` | GET /backup | S | TODO |
+| `test_download_needs_post_and_a_csrf_token` | GET /backup | S | TODO |
+| `test_failed_download_shows_why_and_frees_the_gate` | GET /backup |  | TODO |
+| `test_only_one_download_at_a_time` | GET /backup |  | TODO |
+
+## tests/test_cancel_outdated.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_cancel_outdated_replaces_only_same_repo_and_group` | GET /runs, GET /runs/{run_id} |  | TODO |
+
+## tests/test_cancel_outdated_branches.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_admin_ui_trigger_without_group_uses_the_branch_group` | GET /repos, POST /runs/trigger |  | TODO |
+| `test_mcp_trigger_and_settings_in_ui_api_and_mcp` | GET /repos, POST /repos/{repo_id}/edit |  | TODO |
+
+## tests/test_default_branch_secrets.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_admin_marks_secrets_on_the_repos_page` | GET /repos, POST /repos, POST /repos/{repo_id}/edit | S | TODO |
+
+## tests/test_dep_cache.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_admins_can_see_and_clear_the_cache` | GET /repos, POST /repos/clear-cache |  | TODO |
+
+## tests/test_dind_default.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_repos_page_explains_the_risk_where_docker_is_turned_on` | GET /repos |  | TODO |
+
+## tests/test_drain_mode.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_drain_from_admin_ui_and_mcp` | GET /runs, POST /queue/drain |  | TODO |
+
+## tests/test_failed_tests.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_run_page_has_no_summary_for_passed_runs` | GET /runs/{run_id} |  | TODO |
+| `test_run_page_shows_the_summary_as_text` | GET /runs/{run_id} |  | TODO |
+| `test_secrets_are_masked_in_the_summary` | GET /runs/{run_id} | S | TODO |
+
+## tests/test_fair_queue.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_settings_in_ui_api_and_mcp` | GET /repos, POST /repos, POST /repos/{repo_id}/edit, POST /tokens, POST /tokens/{token_id}/queue |  | TODO |
+
+## tests/test_feature_interactions.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_a_missing_artifact_file_is_left_out_of_pages_and_cleaned_up` | GET /runs/{run_id} |  | TODO |
+| `test_backup_has_the_new_tables_and_no_artifact_files_and_restore_drops_missing_ones` | GET /runs/{run_id} |  | TODO |
+| `test_kept_reports_are_masked_with_the_runs_secrets` | GET /runs/{run_id} | S | TODO |
+
+## tests/test_github_fork_approval.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_approval_page_records_who_approved_which_commit` | GET /github, POST /github/commits/{commit_id}/approve |  | TODO |
+| `test_github_page_is_refused_to_other_computers` | GET /github | S | TODO |
+
+## tests/test_github_statuses.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_github_settings_page_saves_through_the_form` | GET /github, POST /github/repos/{repo_id}, POST /github/settings |  | TODO |
+
+## tests/test_github_webhook.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_turning_the_webhook_on_opens_nothing_else` | GET /, GET /github, GET /repos, GET /runs, GET /runs/{run_id}, GET /tokens |  | TODO |
+
+## tests/test_insights.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_accepting_a_suggestion_is_manual_and_keeps_the_cpu_limit` | GET /repos/{repo_id}/limits, POST /repos/{repo_id}/limits/accept |  | TODO |
+| `test_impact_counts_runs_that_reused_a_result` | GET /impact |  | TODO |
+| `test_impact_page_settings_and_assumptions` | GET /impact, POST /impact/settings |  | TODO |
+
+## tests/test_job_network.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_admin_sets_a_repositorys_networks_on_the_repos_page` | GET /repos, POST /repos, POST /repos/{repo_id}/edit |  | TODO |
+
+## tests/test_level1_core_security.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_audit_log_records_reads_writes_and_forbids_update_or_delete` | DELETE /activity, GET /activity, POST /activity | S | TODO |
+| `test_secrets_encrypted_at_rest_and_never_in_api_or_logs` | GET /repos, GET /runs/{run_id} | S | TODO |
+| `test_tokens_shown_once_hashed_at_rest_last_used_revocation_and_admin_unreachable` | GET /, GET /activity, GET /repos, GET /runs, GET /tokens, POST /repos, POST /runs/trigger, POST /tokens, POST /tokens/{token_id}/revoke | S | TODO |
+
+## tests/test_level1_runner_and_ui.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_needs_attention_tab_clears_superseded_failures` | GET /runs |  | TODO |
+| `test_optional_admin_password_login_logout_and_lockout` | GET /repos, GET /runs/{run_id}/live | S | TODO |
+| `test_optional_dind_jobs_disabled_by_default_and_enabled_when_configured` | GET /repos, POST /repos | S | TODO |
+| `test_web_ui_pages_filters_forms_and_csrf` | GET /, GET /repos, GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live, POST /repos, POST /runs/trigger, POST /runs/{run_id}/cancel | S | TODO |
+
+## tests/test_live_logs.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_a_secret_split_at_every_position_from_the_pages_cursor` | GET /runs/{run_id} | S | TODO |
+| `test_nothing_sent_holds_the_raw_masker_fingerprint` | GET /runs/{run_id} | S | TODO |
+| `test_one_kilobyte_of_new_output_in_a_two_mib_step_is_a_small_update` | GET /runs/{run_id} |  | TODO |
+| `test_the_masker_tag_is_the_one_inside_every_cursor` | GET /runs/{run_id} | S | TODO |
+| `test_the_page_gives_cursors_only_while_the_run_is_active` | GET /runs/{run_id} |  | TODO |
+| `test_the_page_loads_finished_steps_again_when_a_secret_is_added` | GET /runs/{run_id} | S | TODO |
+| `test_the_page_starts_from_exactly_the_masked_text` | GET /runs/{run_id} | S | TODO |
+| `test_the_page_stops_loading_after_the_run_ends` | GET /runs/{run_id} |  | TODO |
+
+## tests/test_log_chunks.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_masking_covers_text_split_across_chunks` | GET /runs/{run_id}, GET /runs/{run_id}/live | S | TODO |
+
+## tests/test_log_reads.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_log_reads_and_their_responses_stay_off_the_event_loop` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | TODO |
+| `test_log_responses_keep_their_exact_format[*]` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | TODO |
+| `test_missing_and_empty_logs` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | TODO |
+| `test_only_a_few_log_reads_run_at_once_and_failed_logins_never_wait` | GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live | S | TODO |
+| `test_secrets_stay_masked_wherever_the_text_is_split` | GET /runs/{run_id}, GET /runs/{run_id}/live | S | TODO |
+| `test_server_answers_other_requests_during_a_slow_log_read[*]` | GET /runs/{run_id}, GET /runs/{run_id}/live |  | TODO |
+
+## tests/test_log_retention.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_clear_old_logs_keeps_runs_and_recent_or_active_logs` | GET /runs, POST /runs/clear-logs |  | TODO |
+| `test_clear_old_logs_rejects_out_of_range_days` | GET /repos, POST /runs/clear-logs |  | TODO |
+| `test_runs_page_reads_no_log_text_and_stays_off_the_event_loop` | GET /, GET /runs |  | TODO |
+
+## tests/test_omakase_copy.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_each_sidebar_page_has_its_own_icon` | GET /runs |  | TODO |
+| `test_status_strip_is_links_without_tab_roles` | GET /runs |  | TODO |
+
+## tests/test_rerun_failed.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_fork_pull_request_runs_cant_be_rerun` | GET /runs/{run_id} |  | TODO |
+| `test_run_page_button_links_and_errors` | GET /runs/{run_id}, POST /runs/{run_id}/rerun-failed |  | TODO |
+
+## tests/test_resource_limits.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_limits_page_says_when_limits_are_not_enforced` | GET /repos/{repo_id}/limits |  | TODO |
+| `test_ui_limits_page_sets_and_clears_and_repo_edit_keeps_limits` | GET /repos, GET /repos/{repo_id}/limits, POST /repos/{repo_id}/edit, POST /repos/{repo_id}/limits |  | TODO |
+
+## tests/test_reuse_results.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_reuse_is_off_by_default_and_set_per_repository` | GET /repos, POST /repos/{repo_id}/edit |  | TODO |
+| `test_run_again_always_runs_and_keeps_the_run_settings` | GET /runs, GET /runs/{run_id}, POST /runs/{run_id}/run-again |  | TODO |
+
+## tests/test_review3_fixes.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_default_branch_secrets_are_marked_when_saved` | GET /repos, POST /repos, POST /repos/{repo_id}/edit | S | TODO |
+| `test_fork_run_page_has_no_rerun_commit_form` | GET /runs/{run_id}, POST /runs/trigger |  | TODO |
+| `test_same_repo_pr_run_keeps_rerun_commit_form` | GET /runs/{run_id} |  | TODO |
+
+## tests/test_review_fixes.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_csrf_session_cookie_binding_ttl_and_origin_enforcement` | GET /repos, POST /repos, POST /tokens | S | TODO |
+
+## tests/test_run_jobs.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_ui_trigger_with_job_and_partial_labels` | GET /runs, GET /runs/{run_id}, POST /runs/trigger | S | TODO |
+
+## tests/test_run_metrics.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_runner_records_timing_and_sampled_metrics_in_api_and_ui` | GET /runs/{run_id} |  | TODO |
+
+## tests/test_run_page_live.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_live_json_gives_the_script_what_it_needs` | GET /runs/{run_id}/live |  | TODO |
+| `test_live_script_updates_in_place_and_writes_logs_as_text` | GET /runs/{run_id} |  | TODO |
+| `test_run_page_marks_jobs_and_steps_for_in_place_updates` | GET /runs/{run_id} | S | TODO |
+
+## tests/test_runner_build.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_runner_build_is_off_by_default_and_set_per_repository` | GET /repos, POST /repos, POST /repos/{repo_id}/edit |  | TODO |
+
+## tests/test_scheduler_3c.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_ui_runs_and_run_detail_live_3c_fields` | GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live |  | TODO |
+
+## tests/test_schedules.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_admin_ui_adds_changes_and_removes_schedules` | GET /repos, GET /repos/{repo_id}/schedules, POST /repos/{repo_id}/schedules, POST /repos/{repo_id}/schedules/{schedule_id}/delete, POST /repos/{repo_id}/schedules/{schedule_id}/edit |  | TODO |
+| `test_scheduled_runs_are_marked_in_the_runs_ui` | GET /repos/{repo_id}/schedules, GET /runs, GET /runs/{run_id} |  | TODO |
+
+## tests/test_slot_status.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_one_ready_slot` | GET /repos |  | TODO |
+| `test_several_slots_show_their_own_state` | GET /repos |  | TODO |
+| `test_slots_show_runner_off_when_worker_is_not_running` | GET /repos |  | TODO |
+| `test_unavailable_slot_shows_reason` | GET /repos |  | TODO |
+
+## tests/test_spa.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_missing_build_returns_503_and_the_api_keeps_working` | GET /runs |  | TODO |
+| `test_no_page_urls_by_default_so_jinja_keeps_every_page` | GET /runs |  | TODO |
+| `test_page_url_does_not_swallow_downloads` | GET /runs/{run_id}/live |  | TODO |
+
+## tests/test_step_time_and_container_ram.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_api_and_mcp_return_step_durations_and_container_peaks` | GET /runs/{run_id}/live |  | TODO |
+| `test_live_script_updates_durations_and_container_table` | GET /runs/{run_id} |  | TODO |
+| `test_run_page_shows_step_durations_and_labelled_ram` | GET /runs/{run_id} |  | TODO |
+
+## tests/test_ui_bench_harness.py
+
+| Test | Jinja routes used | S | Replacement |
+| --- | --- | --- | --- |
+| `test_jinja_page_definitions_match_the_seeded_app` | GET /activity, GET /backup, GET /github, GET /impact, GET /repos, GET /repos/{repo_id}/limits, GET /repos/{repo_id}/schedules, GET /runs, GET /runs/{run_id}, GET /tokens |  | TODO |
+
+## Not found by the trace (no request, but tied to the Jinja UI)
+
+| Test | What | S | Replacement |
+| --- | --- | --- | --- |
+| `tests/test_omakase_copy.py` template-file tests (`TEMPLATES.glob`) | reads templates/*.html | | TODO |
+| `tests/test_step_time_and_container_ram.py` `_format_duration` import | Jinja filter | | TODO |
+| `tests/test_run_jobs.py` `_filter_attention_runs` import | alias removed; use admin_views.filter_attention_runs | | TODO |
+| `tests/test_admin_access.py` `ui_router` import | still exists (login/logout/healthz/files) | S | TODO |
+| `tests/browser/*` `TEST_PAGES`, `REPLACED_POST_ROUTES`, `/spa-smoke` pages | test-only workaround before the switch | | TODO |
+| `tests/test_ui_bench_harness.py` | Jinja page definitions | | TODO |
+
