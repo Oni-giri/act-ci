@@ -336,3 +336,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 | `tests/browser/*` `TEST_PAGES`, `REPLACED_POST_ROUTES`, `/spa-smoke` pages | test-only workaround before the switch | | TODO |
 | `tests/test_ui_bench_harness.py` | Jinja page definitions | | TODO |
 
+
+## Upgrade from 0.4.1
+
+`tests/test_upgrade_from_0_4_1.py` opens `tests/upgrade_0_4_1.sql`, a database the real 0.4.1 code (4cf534f, schema 22) filled (rebuild it with `tests/make_upgrade_0_4_1_fixture.py`), and checks: the schema matches a new database; every page URL serves index.html; every `GET /admin/api` route (found from the app's routes) answers 200 JSON with no secret value in it and logs masked; triggering runs, editing a repository (secrets kept), saving a schedule, revoking a token, artifact download (and a clean 404 for a missing file), password login, and the old `/api/v1` tokens.
