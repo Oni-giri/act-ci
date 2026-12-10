@@ -146,12 +146,17 @@ Every action (POST, PUT, DELETE) uses `useAction` (`lib/action.ts`), never TanSt
 `useMutation`: a mutation keeps its variables and result in the mutation cache for minutes after
 the page goes (and for as long as the page watches it, whatever `gcTime` says), and many actions
 carry a credential or secret. `useAction(send, onDone?, refresh?)` keeps them in the component
-only. It gives `run(variables, { onSuccess, onError }?)` (resolves to the answer, or `undefined`
+only. It gives `run(variables, { onSuccess, onError, onStart, onSettled }?)` (resolves to the answer, or `undefined`
 if it failed or another run is in progress), `pending`, `running` (the variables of the run in
 progress, to label its row's button), `error` (for `<ActionError>`) and `reset`. `onDone` puts the
 server's answer in the cache before `run` resolves, so nothing shows as done before the server
 confirms it; afterwards, whatever the outcome, it refreshes the sidebar and the `refresh` queries.
-`lib/action.test.tsx` checks that nothing it's given stays in any cache or browser storage.
+The per-call `onSuccess` and `onError` run only while the component is on the page; `onStart`
+(called only when the request is really sent) and `onSettled` (always, even after the page has
+gone) are for what outlives it, such as a pending toast that must not stay pending
+(`toastHandlers` in `pages/runs/actionMessage.ts`). No page uses `useMutation`, and
+`structure.test.ts` keeps it that way. `lib/action.test.tsx` checks that nothing it's given stays in
+any cache or browser storage.
 
 A form clears its secret fields after a save and keeps them (in React state only) when it fails. A
 page that shows a secret clears it on `pagehide` (`flushSync`), so Back can't bring it back from the
