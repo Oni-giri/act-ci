@@ -10,44 +10,44 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_api_and_mcp_still_work_from_anywhere_with_a_token` | GET /tokens | S | TODO |
-| `test_direct_connections_from_this_computer_are_allowed[*]` | GET /tokens | S | TODO |
-| `test_every_admin_page_and_form_is_refused_to_jobs` | GET /, GET /activity, GET /impact, GET /repos, GET /repos/{repo_id}/limits, GET /repos/{repo_id}/schedules, GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live, GET /tokens, POST /impact/settings, POST /queue/drain, POST /repos, POST /repos/clear-cache, POST /repos/git-credential, POST /repos/{repo_id}/delete, POST /repos/{repo_id}/edit, POST /repos/{repo_id}/limits, POST /repos/{repo_id}/limits/accept, POST /repos/{repo_id}/schedules, POST /repos/{repo_id}/schedules/{schedule_id}/delete, POST /repos/{repo_id}/schedules/{schedule_id}/edit, POST /runs/clear-logs, POST /runs/trigger, POST /runs/{run_id}/cancel, POST /runs/{run_id}/rerun-failed, POST /runs/{run_id}/run-again, POST /tokens, POST /tokens/{token_id}/queue, POST /tokens/{token_id}/revoke | S | TODO |
-| `test_jobs_and_other_computers_are_refused_whatever_headers_they_send[*]` | GET /tokens | S | TODO |
-| `test_listed_login_proxies_are_allowed_by_connection_address_only` | GET /tokens | S | TODO |
-| `test_only_local_host_names_are_allowed[*]` | GET /tokens | S | TODO |
-| `test_refused_message_explains_what_to_do` | GET / | S | TODO |
-| `test_requests_passed_on_by_a_proxy_are_refused[*]` | GET /tokens | S | TODO |
-| `test_with_a_password_everyone_must_log_in` | GET /tokens, POST /tokens | S | TODO |
+| `test_api_and_mcp_still_work_from_anywhere_with_a_token` | GET /tokens | S | page + admin-api: same name (bearer refused on /tokens and /admin/api/session) |
+| `test_direct_connections_from_this_computer_are_allowed[*]` | GET /tokens | S | page + admin-api: same name (`_status` probes GET /tokens and GET /admin/api/session, same status) |
+| `test_every_admin_page_and_form_is_refused_to_jobs` | GET /, GET /activity, GET /impact, GET /repos, GET /repos/{repo_id}/limits, GET /repos/{repo_id}/schedules, GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live, GET /tokens, POST /impact/settings, POST /queue/drain, POST /repos, POST /repos/clear-cache, POST /repos/git-credential, POST /repos/{repo_id}/delete, POST /repos/{repo_id}/edit, POST /repos/{repo_id}/limits, POST /repos/{repo_id}/limits/accept, POST /repos/{repo_id}/schedules, POST /repos/{repo_id}/schedules/{schedule_id}/delete, POST /repos/{repo_id}/schedules/{schedule_id}/edit, POST /runs/clear-logs, POST /runs/trigger, POST /runs/{run_id}/cancel, POST /runs/{run_id}/rerun-failed, POST /runs/{run_id}/run-again, POST /tokens, POST /tokens/{token_id}/queue, POST /tokens/{token_id}/revoke | S | page + admin-api: same name (every SPA_PAGE_PATTERNS URL, ui_router and backup_router routes, every ADMIN_API_ROUTERS route with a valid CSRF token; an unknown page URL gets the plain 404; POST /admin/api/tokens works locally) |
+| `test_jobs_and_other_computers_are_refused_whatever_headers_they_send[*]` | GET /tokens | S | page + admin-api: same name (via `_status`) |
+| `test_listed_login_proxies_are_allowed_by_connection_address_only` | GET /tokens | S | page + admin-api: same name (via `_status`) |
+| `test_only_local_host_names_are_allowed[*]` | GET /tokens | S | page + admin-api: same name (via `_status`) |
+| `test_refused_message_explains_what_to_do` | GET / | S | page + admin-api: same name (GET / and /admin/api/session) |
+| `test_requests_passed_on_by_a_proxy_are_refused[*]` | GET /tokens | S | page + admin-api: same name (via `_status`) |
+| `test_with_a_password_everyone_must_log_in` | GET /tokens, POST /tokens | S | page + admin-api: same name (GET /tokens -> 303 /login; GET and POST /admin/api/tokens -> 401 login_required) |
 
 ## tests/test_admin_api.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_every_html_page_refuses_frames` | GET /, GET /activity, GET /backup, GET /github, GET /impact, GET /repos, GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live, GET /tokens | S | TODO |
-| `test_log_and_report_reads_use_the_shared_pool` | GET /runs/{run_id}/live |  | TODO |
-| `test_signed_out_gets_json_401_even_for_get` | GET /runs/{run_id} | S | TODO |
+| `test_every_html_page_refuses_frames` | GET /, GET /activity, GET /backup, GET /github, GET /impact, GET /repos, GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live, GET /tokens | S | page: same name (every SPA_PAGE_PATTERNS URL, the 404 not-found page, the 503 missing-build page, login.html; frame-ancestors 'none' may be part of the page's own CSP) |
+| `test_log_and_report_reads_use_the_shared_pool` | GET /runs/{run_id}/live |  | admin-api: same name (GET /admin/api/runs/{id}/report on a run with a failed step replaces /live) |
+| `test_signed_out_gets_json_401_even_for_get` | GET /runs/{run_id} | S | kept: page redirect check unchanged |
 
 ## tests/test_admin_api_foundation.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_every_admin_api_response_carries_the_build_id` | GET /runs |  | TODO |
-| `test_shell_counts_only_the_newest_500_runs` | GET /runs |  | TODO |
-| `test_shell_matches_the_pages_sidebar_on_bench_data` | GET /runs |  | TODO |
-| `test_shell_on_an_empty_server` | GET /runs |  | TODO |
+| `test_every_admin_api_response_carries_the_build_id` | GET /runs |  | page: same name (pages now carry X-Act-CI-Build too) |
+| `test_shell_counts_only_the_newest_500_runs` | GET /runs |  | admin-api: same name (compared with the old sidebar calculation `_old_sidebar` only) |
+| `test_shell_matches_the_pages_sidebar_on_bench_data` | GET /runs |  | admin-api: test_shell_matches_the_old_sidebar_on_bench_data (Jinja HTML half deleted; /admin/api/shell JSON checked against `_old_sidebar`) |
+| `test_shell_on_an_empty_server` | GET /runs |  | admin-api: same name (Jinja half deleted) |
 
 ## tests/test_admin_api_repos.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_repos_matches_the_server_page` | GET /repos |  | TODO |
+| `test_repos_matches_the_server_page` | GET /repos |  | admin-api: test_repo_rows_list_secret_names_only (Jinja half deleted) |
 
 ## tests/test_admin_api_runs.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_runs_list_matches_the_jinja_page` | GET /runs |  | TODO |
+| `test_runs_list_matches_the_jinja_page` | GET /runs |  | admin-api: test_runs_list_matches_the_shared_view (Jinja half deleted; newest-first order checked) |
 
 ## tests/test_artifacts.py
 
@@ -60,11 +60,11 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_admin_page_downloads_a_backup_and_logs_it` | GET /activity, GET /backup |  | TODO |
-| `test_download_is_admin_only` | GET /backup | S | TODO |
-| `test_download_needs_post_and_a_csrf_token` | GET /backup | S | TODO |
-| `test_failed_download_shows_why_and_frees_the_gate` | GET /backup |  | TODO |
-| `test_only_one_download_at_a_time` | GET /backup |  | TODO |
+| `test_admin_page_downloads_a_backup_and_logs_it` | GET /activity, GET /backup |  | admin-api: same name (page + GET /admin/api/backup, /admin/api/activity; download CSRF token from /admin/api/session) |
+| `test_download_is_admin_only` | GET /backup | S | page + admin-api: same name (bearer, other computer, signed out on /backup, /admin/api/backup and POST /backup/download) |
+| `test_download_needs_post_and_a_csrf_token` | GET /backup | S | kept: same name (token from /admin/api/session; missing, forged, other session's and cross-site tokens refused) |
+| `test_failed_download_shows_why_and_frees_the_gate` | GET /backup |  | kept: same name (token from /admin/api/session) |
+| `test_only_one_download_at_a_time` | GET /backup |  | admin-api: same name (busy from GET /admin/api/backup) |
 
 ## tests/test_cancel_outdated.py
 
@@ -129,28 +129,28 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_approval_page_records_who_approved_which_commit` | GET /github, POST /github/commits/{commit_id}/approve |  | TODO |
-| `test_github_page_is_refused_to_other_computers` | GET /github | S | TODO |
+| `test_approval_page_records_who_approved_which_commit` | GET /github, POST /github/commits/{commit_id}/approve |  | admin-api: test_approval_records_who_approved_which_commit (GET /admin/api/github, POST /admin/api/github/commits/{id}/approve; CSRF and bearer refusals kept) |
+| `test_github_page_is_refused_to_other_computers` | GET /github | S | page + admin-api: same name (GET /github and /admin/api/github) |
 
 ## tests/test_github_statuses.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_github_settings_page_saves_through_the_form` | GET /github, POST /github/repos/{repo_id}, POST /github/settings |  | TODO |
+| `test_github_settings_page_saves_through_the_form` | GET /github, POST /github/repos/{repo_id}, POST /github/settings |  | admin-api: test_github_settings_save_through_the_admin_api (PUT /admin/api/github/settings, PUT /admin/api/github/repos/{id}) |
 
 ## tests/test_github_webhook.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_turning_the_webhook_on_opens_nothing_else` | GET /, GET /github, GET /repos, GET /runs, GET /runs/{run_id}, GET /tokens |  | TODO |
+| `test_turning_the_webhook_on_opens_nothing_else` | GET /, GET /github, GET /repos, GET /runs, GET /runs/{run_id}, GET /tokens |  | page + admin-api: same name (page URLs and /admin/api reads and POST /admin/api/runs refused from outside) |
 
 ## tests/test_insights.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_accepting_a_suggestion_is_manual_and_keeps_the_cpu_limit` | GET /repos/{repo_id}/limits, POST /repos/{repo_id}/limits/accept |  | TODO |
-| `test_impact_counts_runs_that_reused_a_result` | GET /impact |  | TODO |
-| `test_impact_page_settings_and_assumptions` | GET /impact, POST /impact/settings |  | TODO |
+| `test_accepting_a_suggestion_is_manual_and_keeps_the_cpu_limit` | GET /repos/{repo_id}/limits, POST /repos/{repo_id}/limits/accept |  | admin-api: same name (GET/POST /admin/api/repos/{id}/limits[/accept]) |
+| `test_impact_counts_runs_that_reused_a_result` | GET /impact |  | admin-api: same name (GET /admin/api/impact) |
+| `test_impact_page_settings_and_assumptions` | GET /impact, POST /impact/settings |  | admin-api: test_impact_settings_save_through_the_admin_api (PUT /admin/api/impact/settings); the assumptions copy is only in frontend/src/pages/admin/Impact.tsx (browser test_impact_period_settings_and_estimate checks "Set a rate...") |
 
 ## tests/test_job_network.py
 
@@ -162,18 +162,18 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_audit_log_records_reads_writes_and_forbids_update_or_delete` | DELETE /activity, GET /activity, POST /activity | S | TODO |
-| `test_secrets_encrypted_at_rest_and_never_in_api_or_logs` | GET /repos, GET /runs/{run_id} | S | TODO |
-| `test_tokens_shown_once_hashed_at_rest_last_used_revocation_and_admin_unreachable` | GET /, GET /activity, GET /repos, GET /runs, GET /tokens, POST /repos, POST /runs/trigger, POST /tokens, POST /tokens/{token_id}/revoke | S | TODO |
+| `test_audit_log_records_reads_writes_and_forbids_update_or_delete` | DELETE /activity, GET /activity, POST /activity | S | page + admin-api: same name (GET /admin/api/activity entries; DELETE/POST /activity 405; POST/PUT/PATCH/DELETE /admin/api/activity 405) |
+| `test_secrets_encrypted_at_rest_and_never_in_api_or_logs` | GET /repos, GET /runs/{run_id} | S | admin-api: same name (GET /admin/api/repos, /runs, /runs/{id}, /runs/{id}/report, /runs/{id}/logs) |
+| `test_tokens_shown_once_hashed_at_rest_last_used_revocation_and_admin_unreachable` | GET /, GET /activity, GET /repos, GET /runs, GET /tokens, POST /repos, POST /runs/trigger, POST /tokens, POST /tokens/{token_id}/revoke | S | admin-api: same name (POST /admin/api/tokens value once, GET /admin/api/tokens prefix only, POST /admin/api/tokens/{id}/revoke; bearer refused on pages and /admin/api even with a CSRF token) |
 
 ## tests/test_level1_runner_and_ui.py
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_needs_attention_tab_clears_superseded_failures` | GET /runs |  | TODO |
-| `test_optional_admin_password_login_logout_and_lockout` | GET /repos, GET /runs/{run_id}/live | S | TODO |
-| `test_optional_dind_jobs_disabled_by_default_and_enabled_when_configured` | GET /repos, POST /repos | S | TODO |
-| `test_web_ui_pages_filters_forms_and_csrf` | GET /, GET /repos, GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live, POST /repos, POST /runs/trigger, POST /runs/{run_id}/cancel | S | TODO |
+| `test_needs_attention_tab_clears_superseded_failures` | GET /runs |  | admin-api: test_needs_attention_clears_superseded_failures (GET /admin/api/runs?status=, /admin/api/shell counts); tab looks: tests/browser/test_runs.py::test_tabs_icons_counts_columns_and_marks |
+| `test_optional_admin_password_login_logout_and_lockout` | GET /repos, GET /runs/{run_id}/live | S | page + admin-api: same name (/admin/api 401 login_required; /logout CSRF with the /admin/api/session token: missing or forged -> 403) |
+| `test_optional_dind_jobs_disabled_by_default_and_enabled_when_configured` | GET /repos, POST /repos | S | admin-api: same name (GET /admin/api/repos defaults.allow_dind_jobs, POST /admin/api/repos) |
+| `test_web_ui_pages_filters_forms_and_csrf` | GET /, GET /repos, GET /runs, GET /runs/{run_id}, GET /runs/{run_id}/live, POST /repos, POST /runs/trigger, POST /runs/{run_id}/cancel | S | page + admin-api: test_web_ui_pages_admin_api_filters_and_csrf (POST /admin/api/repos with missing/forged token -> csrf_invalid, bad Origin -> origin_rejected; POST /admin/api/runs, GET /admin/api/runs filters, POST /admin/api/runs/{id}/cancel; Omakase HTML checks dropped) |
 
 ## tests/test_live_logs.py
 
@@ -217,8 +217,8 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_each_sidebar_page_has_its_own_icon` | GET /runs |  | TODO |
-| `test_status_strip_is_links_without_tab_roles` | GET /runs |  | TODO |
+| `test_each_sidebar_page_has_its_own_icon` | GET /runs |  | deleted: covered by frontend/src/components/AppShell.test.tsx "gives each page its own icon, ..." |
+| `test_status_strip_is_links_without_tab_roles` | GET /runs |  | deleted: covered by tests/browser/test_runs.py::test_tabs_icons_counts_columns_and_marks and ::test_tabs_and_labels_follow_the_url_while_the_list_loads (status links, aria-current) |
 
 ## tests/test_rerun_failed.py
 
@@ -253,7 +253,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_csrf_session_cookie_binding_ttl_and_origin_enforcement` | GET /repos, POST /repos, POST /tokens | S | TODO |
+| `test_csrf_session_cookie_binding_ttl_and_origin_enforcement` | GET /repos, POST /repos, POST /tokens | S | admin-api: same name (POST /admin/api/repos and /tokens: other session's, missing, form-field or forged token -> csrf_invalid; bad Origin/Referer/null -> origin_rejected; Safari null cases pass) + the /logout form's session and origin checks |
 
 ## tests/test_run_jobs.py
 
@@ -329,11 +329,11 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | What | S | Replacement |
 | --- | --- | --- | --- |
-| `tests/test_omakase_copy.py` template-file tests (`TEMPLATES.glob`) | reads templates/*.html | | TODO |
+| `tests/test_omakase_copy.py` template-file tests (`TEMPLATES.glob`) | reads templates/*.html | | kept: login.html plus frontend/index.html (2 stylesheet links); the select test now checks the app uses Omakase's Select, never a bare `<select>` |
 | `tests/test_step_time_and_container_ram.py` `_format_duration` import | Jinja filter | | deleted test_format_duration: covered by frontend/src/lib/runFormat.test.ts "step durations" |
 | `tests/test_run_jobs.py` `_filter_attention_runs` import | alias removed; use admin_views.filter_attention_runs | | kept: test_partial_pass_does_not_clear_needs_you uses admin_views.filter_attention_runs |
-| `tests/test_admin_access.py` `ui_router` import | still exists (login/logout/healthz/files) | S | TODO |
-| `tests/browser/*` `TEST_PAGES`, `REPLACED_POST_ROUTES`, `/spa-smoke` pages | test-only workaround before the switch | | TODO |
+| `tests/test_admin_access.py` `ui_router` import | still exists (login/logout/healthz/files) | S | kept: ui_router (login, logout, healthz, ui-assets, artifact download) and backup_router are listed with the page URLs and /admin/api routes |
+| `tests/browser/*` `TEST_PAGES`, `REPLACED_POST_ROUTES`, `/spa-smoke` pages | test-only workaround before the switch | | deleted: the browser tests serve the real build unchanged; smoke and shell tests use real pages and a real unknown URL (404 + "Page not found" in the shell); new tests/browser/test_page_urls.py (every SPA_PAGE_PATTERNS page on a full load, old query links, refresh, /api /admin/api /ui-assets never index.html); `--browser-name` runs them in chromium, firefox or webkit |
 | `tests/test_ui_bench_harness.py` | Jinja page definitions | | React only now: react.json checked against the app and the Jinja baseline (test_react_page_definitions_use_the_baseline_names_and_urls) |
 
 

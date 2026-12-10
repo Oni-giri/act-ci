@@ -19,7 +19,7 @@ import pytest
 
 from act_ci import github_store as store
 from tests.browser.conftest import LiveApp
-from tests.browser.test_shell import DESKTOP, PHONE, _axe, _no_sideways_scroll, _shot, open_page  # noqa: F401
+from tests.browser.test_shell import DESKTOP, PHONE, _axe, grant_clipboard, _no_sideways_scroll, _shot, open_page  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -142,7 +142,8 @@ def test_page_is_accessible_and_fits(admin_app: LiveApp, open_page: Any, name: s
     page.evaluate("window.scrollTo(0, 0)")
     _shot(page, f"{name}-{width}-{scheme}")
     if width == "desktop" and scheme == "light":
-        page.screenshot(full_page=True)
+        # caret="initial": hiding the caret adds a <style>, which WebKit's CSP check reports.
+        page.screenshot(full_page=True, caret="initial")
 
 
 def test_sidebar_links_open_the_pages_in_the_app_with_prefetch(admin_app: LiveApp,
@@ -175,7 +176,7 @@ def test_sidebar_links_open_the_pages_in_the_app_with_prefetch(admin_app: LiveAp
 def test_a_new_token_is_shown_once_copied_and_gone_after_leaving(admin_app: LiveApp, browser: Any,
                                                                  open_page: Any) -> None:
     page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=admin_app.url)
+    grant_clipboard(page.context, origin=admin_app.url)
     page.get_by_role("row", name=re.compile(LONG_NAME)).wait_for()
     bodies = _api_bodies(page)
     page.get_by_label("Token name").fill("browser-agent")

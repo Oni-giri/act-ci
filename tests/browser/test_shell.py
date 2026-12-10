@@ -66,6 +66,11 @@ def password_app(browser_name: str) -> Iterator[LiveApp]:
         yield app
 
 
+# WebKit reports a fetch it cancels because the page is leaving (a reload or a full page load)
+# as a page error with this text. It isn't the app's: the app's own aborts never show it.
+WEBKIT_CANCELLED_FETCH = re.compile(r"Fetch API cannot load (\S+) due to access control checks\.")
+
+
 class Watch:
     """Console errors and warnings, page errors and CSP violations of one page."""
 
@@ -74,11 +79,16 @@ class Watch:
         # Pages loaded with status 404 on purpose (the app's "Page not found" for an unknown URL):
         # browsers log that status as a console error, which isn't the app's.
         self.not_found_documents: set[str] = set()
+        # Requests in order, "document" for each page load: to tell a fetch the browser cancelled
+        # because the page was leaving.
+        self.requests: list[str] = []
+        self.cancelled_fetches: list[str] = []
+        page.on("request", self._request)
         page.on("response", lambda r: self.not_found_documents.add(r.url)
                 if r.status == 404 and r.request.is_navigation_request() and r.frame == page.main_frame
                 else None)
         page.on("console", self._console)
-        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.on("pageerror", self._page_error)
         page.add_init_script("""
           window.__csp = [];
           document.addEventListener("securitypolicyviolation", (e) => {
@@ -86,6 +96,10 @@ class Watch:
           });
         """)
         self.page = page
+
+    def _request(self, request: Any) -> None:
+        main = request.is_navigation_request() and request.frame == self.page.main_frame
+        self.requests.append("document" if main else request.url)
 
     def _console(self, message: Any) -> None:
         if message.type not in ("error", "warning"):
@@ -95,9 +109,39 @@ class Watch:
             return
         self.errors.append(f"{message.type}: {message.text}")
 
+    def _page_error(self, error: Any) -> None:
+        cancelled = WEBKIT_CANCELLED_FETCH.fullmatch(error.message)
+        if cancelled:
+            self.cancelled_fetches.append(cancelled.group(1))
+        else:
+            self.errors.append(f"pageerror: {error}")
+
+    def _left_while_loading(self, url: str) -> bool:
+        """The last request for ``url`` was followed by a page load, which cancels it."""
+        origin = self.page.url.split("/", 3)[:3]
+        if url.split("/", 3)[:3] != origin or url not in self.requests:
+            return False
+        last = len(self.requests) - 1 - self.requests[::-1].index(url)
+        return "document" in self.requests[last:]
+
     def check(self) -> None:
         assert self.page.evaluate("window.__csp") == []
         assert self.errors == []
+        assert [u for u in self.cancelled_fetches if not self._left_while_loading(u)] == []
+
+
+def browser_name_of(page_or_context: Any) -> str:
+    context = getattr(page_or_context, "context", page_or_context)
+    return context.browser.browser_type.name
+
+
+def grant_clipboard(context: Any, **kwargs: Any) -> None:
+    """Let pages read and write the clipboard. Firefox needs no permission (Playwright allows
+    it), and WebKit knows only clipboard-read."""
+    permissions = {"chromium": ["clipboard-read", "clipboard-write"], "webkit": ["clipboard-read"]}
+    wanted = permissions.get(browser_name_of(context), [])
+    if wanted:
+        context.grant_permissions(wanted, **kwargs)
 
 
 @pytest.fixture
@@ -143,7 +187,8 @@ def _axe(page: Any) -> list[dict[str, Any]]:
 def _shot(page: Any, name: str) -> None:
     if SCREENSHOTS:
         Path(SCREENSHOTS).mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(Path(SCREENSHOTS) / f"{name}.png"))
+        # caret="initial": hiding the caret adds a <style>, which WebKit's CSP check reports.
+        page.screenshot(path=str(Path(SCREENSHOTS) / f"{name}.png"), caret="initial")
 
 
 def _no_sideways_scroll(page: Any) -> None:

@@ -23,7 +23,7 @@ from act_ci.models import TriggerRunRequest
 from act_ci.ui_routes import ADMIN_PRINCIPAL
 from scripts.ui_bench.seed import FAILURE_TEXT
 from tests.browser.conftest import LiveApp, start_live_app
-from tests.browser.test_shell import DESKTOP, PHONE, Watch, _axe, _no_sideways_scroll, _shot
+from tests.browser.test_shell import DESKTOP, PHONE, Watch, _axe, _no_sideways_scroll, _shot, grant_clipboard
 
 
 def expect(*args: Any, **kwargs: Any) -> Any:
@@ -887,8 +887,10 @@ def test_opening_a_2mib_step_is_smooth_and_renders_only_visible_lines(site: Seed
     assert size > 2_090_000
     init = """
       window.__long = [];
-      new PerformanceObserver((list) => { for (const e of list.getEntries()) window.__long.push(e.duration); })
-        .observe({ type: 'longtask', buffered: true });
+      // Only Chromium reports long tasks; other engines check the rest.
+      if (PerformanceObserver.supportedEntryTypes.includes('longtask'))
+        new PerformanceObserver((list) => { for (const e of list.getEntries()) window.__long.push(e.duration); })
+          .observe({ type: 'longtask', buffered: true });
     """
     page, _ = open_page(f"{site.url}/runs/{run_id}", init=init)
     _toggle(page, "1").wait_for()
@@ -908,7 +910,7 @@ def test_opening_a_2mib_step_is_smooth_and_renders_only_visible_lines(site: Seed
     middle = box.locator(".act-log-line").first.inner_text()
     assert re.match(r"\d{7} x+", middle) and not middle.startswith("0000000")
     assert box.locator(".act-log-line").count() < 200
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    grant_clipboard(page.context)
     _step(page, "1").get_by_role("button", name="Copy log").click()
     page.wait_for_timeout(300)
     copied = page.evaluate("navigator.clipboard.readText()")

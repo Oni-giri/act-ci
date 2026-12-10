@@ -83,6 +83,8 @@ def test_every_server_page_is_covered() -> None:
 
 @pytest.mark.parametrize("pattern", SPA_PAGE_PATTERNS)
 def test_a_full_page_load_opens_the_real_page(urls_app: LiveApp, fresh_page: Any, pattern: str) -> None:
+    from playwright.sync_api import expect  # here, not at the top: Level 1 imports this file without Playwright
+
     path, heading, title = _pages(urls_app.seeded)[pattern]  # type: ignore[attr-defined]
     page = fresh_page
     response = page.goto(f"{urls_app.url}{path}")
@@ -91,7 +93,7 @@ def test_a_full_page_load_opens_the_real_page(urls_app: LiveApp, fresh_page: Any
     assert response.headers["cache-control"] == "no-cache"
     assert "sha256-" in response.headers["content-security-policy"]
     page.get_by_role("heading", name=heading, exact=True).wait_for()
-    assert page.title() == f"{title} · Act-CI"
+    expect(page).to_have_title(f"{title} · Act-CI")  # set just after the page renders
     assert page.get_by_role("navigation", name="Main").is_visible()
     assert page.get_by_role("heading", name="Page not found").count() == 0
     # A refresh shows the same page.
@@ -162,7 +164,7 @@ def test_an_unknown_url_shows_page_not_found_in_the_shell(urls_app: LiveApp, fre
         assert response is not None and response.status == 404, path
         assert response.headers["content-type"].startswith("text/html"), path
         page.get_by_role("heading", name="Page not found").wait_for()
-        assert page.title() == "Page not found · Act-CI"
+        expect(page).to_have_title("Page not found · Act-CI")
         assert page.get_by_role("navigation", name="Main").is_visible()
 
 
