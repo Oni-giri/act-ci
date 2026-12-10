@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, field_validator
 from starlette.responses import PlainTextResponse
 from starlette.routing import BaseRoute, Mount, Route
 
@@ -23,7 +24,7 @@ from act_ci.admin_api import (
     is_admin_api_path,
     new_admin_api_router,
 )
-from act_ci.admin_api_models import StepStatus
+from act_ci.admin_api_models import SafeValueError, StepStatus
 from act_ci.admin_api_schema import admin_openapi
 from act_ci.admin_auth import CSRF_HEADER
 from act_ci.admin_views import SIDEBAR_RUN_LIMIT
@@ -360,3 +361,117 @@ def test_a_trailing_slash_change_is_checked_before_its_404(api: TestClient) -> N
     resp = api.post("/admin/api/test/echo/", json={"items": []},
                     headers={"Origin": ORIGIN, CSRF_HEADER: _token(api)})
     assert _error(resp) == (404, "not_found")
+
+
+# ---- Validation errors never repeat what was submitted ----
+
+ENV_TEXT = "PATH=/usr/bin\nAPI_KEY=sk-live-0123456789abcdef\nDEBUG=0\n"
+
+
+class _Careless(BaseModel):
+    """Fields whose validators quote what they were sent, as careless code would."""
+
+    m: dict[str, int] = {}
+    rules: list[dict[str, int]] = []
+    name: str = ""
+    env: str = ""
+    count: int = 0
+    pin: str = ""
+    note: str = ""
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if value:
+            raise ValueError(f"the name {value.strip().upper()} is taken")
+        return value
+
+    @field_validator("env")
+    @classmethod
+    def _env(cls, value: str) -> str:
+        for line in value.splitlines():
+            if line.startswith("API_KEY="):
+                raise ValueError(f"line {line!r} looks like a secret")
+        return value
+
+    @field_validator("count")
+    @classmethod
+    def _count(cls, value: int) -> int:
+        assert value < 1000, f"{value} is too many"
+        return value
+
+    @field_validator("pin")
+    @classmethod
+    def _pin(cls, value: str) -> str:
+        if value:
+            raise ValueError(f"pin {value} is wrong")
+        return value
+
+    @field_validator("note")
+    @classmethod
+    def _note(cls, value: str) -> str:
+        if len(value) > 3:
+            raise SafeValueError("A note has 3 characters at most")
+        return value
+
+
+@pytest.fixture
+def careless(echo_app: FastAPI) -> Iterator[TestClient]:
+    router = new_admin_api_router()
+
+    @router.post("/test/careless-form")
+    def careless_form(body: _Careless) -> dict[str, str]:
+        return {"ok": "yes"}
+
+    echo_app.include_router(router)
+    with TestClient(echo_app) as c:
+        yield c
+
+
+def _fields(client: TestClient, body: dict[str, Any]) -> tuple[str, dict[tuple[str, ...], dict]]:
+    resp = client.post("/admin/api/test/careless-form", json=body,
+                       headers={"Origin": ORIGIN, CSRF_HEADER: _token(client)})
+    assert resp.status_code == 422, resp.text
+    return resp.text, {tuple(f["loc"]): f for f in resp.json()["fields"]}
+
+
+SECRET_KEY = "hunter2-secret-key"
+
+
+@pytest.mark.parametrize(("body", "loc"), [
+    ({"m": {SECRET_KEY: "x"}}, ("body", "m", "[hidden]")),
+    ({"rules": [{"ok": 1}, {SECRET_KEY: "x"}]}, ("body", "rules", "1", "[hidden]")),
+])
+def test_dict_keys_are_hidden_in_locations(careless: TestClient, body: dict[str, Any],
+                                           loc: tuple[str, ...]) -> None:
+    text, fields = _fields(careless, body)
+    assert SECRET_KEY not in text and "hunter2" not in text
+    assert loc in fields
+
+
+@pytest.mark.parametrize(("body", "loc", "leak", "msg"), [
+    # A transformed value: hiding the exact submitted text wouldn't catch it.
+    ({"name": "  hunter2-name \n"}, "name", "HUNTER2-NAME", "Value error"),
+    # One line of a multi-line .env text: not the whole text, so not hidden by matching it.
+    ({"env": ENV_TEXT}, "env", "sk-live-0123456789abcdef", "Value error"),
+    # Numbers aren't strings, and short strings are too common to hide by matching.
+    ({"count": 31337}, "count", "31337", "Assertion failed"),
+    ({"pin": "42x"}, "pin", "42x", "Value error"),
+])
+def test_validator_messages_are_fixed(careless: TestClient, body: dict[str, Any], loc: str,
+                                      leak: str, msg: str) -> None:
+    text, fields = _fields(careless, body)
+    assert leak not in text and leak.lower() not in text.lower()
+    assert fields[("body", loc)]["msg"] == msg
+
+
+def test_a_safe_value_error_keeps_its_message(careless: TestClient) -> None:
+    _, fields = _fields(careless, {"note": "toolong"})
+    assert fields[("body", "note")]["msg"] == "Value error, A note has 3 characters at most"
+
+
+def test_declared_names_and_indexes_stay_in_locations(careless: TestClient) -> None:
+    _, fields = _fields(careless, {"rules": [{"a": "x"}], "count": "many", "nope": 1})
+    assert ("body", "rules", "0", "a") not in fields  # "a" is a key the client chose
+    assert ("body", "rules", "0", "[hidden]") in fields
+    assert ("body", "count") in fields

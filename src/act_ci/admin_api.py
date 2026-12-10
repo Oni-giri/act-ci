@@ -9,6 +9,12 @@ Signed-out and refused clients get ``401``/``403`` before anything else, includi
 validation errors and unknown URLs and methods. Every response is ``Cache-Control: no-store`` and
 carries the web interface's build ID (``X-Act-CI-Build``). ``/api/v1`` errors don't change.
 
+Validation errors (``422``) never repeat what was submitted: ``input`` and ``ctx`` are dropped,
+locations keep only declared field names and list indexes (a dict key is submitted text, so it
+becomes ``[hidden]``), and a validator's ``ValueError``/``AssertionError`` message is replaced by a
+fixed one. **Request validators must never put a submitted value in an error message**; one whose
+message is known to hold none can raise ``SafeValueError`` (``admin_api_models``) to show it.
+
 Every route declares its ``response_model`` (``admin_api_models``): the React app's types are
 generated from them (``scripts/admin_api_types.py``).
 
@@ -17,13 +23,15 @@ This module also adds frame protection to every HTML page (``SecurityHeadersMidd
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
-from typing import Any
+from typing import Any, get_args
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -37,6 +45,7 @@ from act_ci.admin_api_models import (
     AdminSession,
     AdminShell,
     AdminStepLogs,
+    SafeValueError,
     ShellCounts,
     ShellRepo,
 )
@@ -141,11 +150,84 @@ def _submitted_strings(value: Any, out: list[str], budget: list[int]) -> None:
             _submitted_strings(item, out, budget)
 
 
-def safe_field_error(err: dict[str, Any]) -> dict[str, Any]:
-    """One validation error without the submitted value: ``input`` and ``ctx`` are dropped, and
-    a message that could repeat any of it (a parser's details, a validator's text) loses it."""
+HIDDEN = "[hidden]"
+# Where FastAPI says a value came from: the first part of every location.
+_LOCATION_SOURCES = frozenset({"body", "query", "path", "header", "cookie"})
+# Validator errors: their text is the validator's, which may quote the value.
+_VALIDATOR_MESSAGES = {"value_error": "Value error", "assertion_error": "Assertion failed"}
+
+
+def _model_names(annotation: Any, out: set[str], seen: set[int]) -> None:
+    """The field names (and aliases) of the models inside a type, however deeply nested."""
+    if id(annotation) in seen:
+        return
+    seen.add(id(annotation))
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        for name, info in annotation.model_fields.items():
+            out.add(name)
+            for alias in (info.alias, info.validation_alias):
+                if isinstance(alias, str):
+                    out.add(alias)
+            _model_names(info.annotation, out, seen)
+        return
+    if dataclasses.is_dataclass(annotation) and isinstance(annotation, type):
+        for item in dataclasses.fields(annotation):
+            out.add(item.name)
+            _model_names(item.type, out, seen)
+        return
+    for arg in get_args(annotation):
+        _model_names(arg, out, seen)
+
+
+def declared_names(route: Any) -> frozenset[str]:
+    """Every parameter and model field name a route declares (its dependencies' too)."""
+    dependant = getattr(route, "dependant", None)
+    if dependant is None:
+        return frozenset()
+    out: set[str] = set()
+    seen: set[int] = set()
+    pending = [dependant]
+    while pending:
+        dep = pending.pop()
+        for param in (*dep.path_params, *dep.query_params, *dep.header_params,
+                      *dep.cookie_params, *dep.body_params):
+            out.update((param.name, param.alias))
+            _model_names(param.field_info.annotation, out, seen)
+        pending.extend(dep.dependencies)
+    return frozenset(out)
+
+
+def safe_loc(loc: Any, declared: frozenset[str]) -> list[str]:
+    """A location with only list indexes and the names the route declares: anything else (a
+    dict key, an unknown field) is what was submitted."""
+    parts: list[str] = []
+    for i, part in enumerate(loc or ()):
+        if isinstance(part, int) and not isinstance(part, bool):
+            parts.append(str(part))
+        elif isinstance(part, str) and (
+            part in declared or (i == 0 and part in _LOCATION_SOURCES)
+        ):
+            parts.append(part)
+        else:
+            parts.append(HIDDEN)
+    return parts
+
+
+def _is_safe_validator_error(err: dict[str, Any]) -> bool:
+    ctx = err.get("ctx")
+    return isinstance(ctx, dict) and isinstance(ctx.get("error"), SafeValueError)
+
+
+def safe_field_error(
+    err: dict[str, Any], declared: frozenset[str] = frozenset()
+) -> dict[str, Any]:
+    """One validation error without the submitted value: ``input`` and ``ctx`` are dropped, the
+    location keeps only declared names (``safe_loc``), and a message that could repeat any of the
+    value (a parser's details, a validator's text) loses it."""
     kind = str(err.get("type", ""))
     msg = _FIXED_MESSAGES.get(kind) or str(err.get("msg", ""))
+    if kind in _VALIDATOR_MESSAGES and not _is_safe_validator_error(err):
+        msg = _VALIDATOR_MESSAGES[kind]
     if kind in _MESSAGES_WITH_VALUE_DETAILS:
         msg = _DETAILS_START.split(msg, maxsplit=1)[0]
     submitted: list[str] = []
@@ -153,7 +235,7 @@ def safe_field_error(err: dict[str, Any]) -> dict[str, Any]:
     for text in sorted(set(submitted), key=len, reverse=True):
         if text in msg:
             msg = msg.replace(text, "[hidden]")
-    return {"loc": [str(part) for part in err.get("loc", ())], "msg": msg, "type": kind}
+    return {"loc": safe_loc(err.get("loc"), declared), "msg": msg, "type": kind}
 
 
 def _csrf_problem(request: Request) -> JSONResponse | None:
@@ -175,7 +257,8 @@ def validation_error_response(request: Request, exc: RequestValidationError) -> 
     if refused is not None:
         return refused
     errors = exc.errors()
-    fields = [safe_field_error(err) for err in errors[:MAX_FIELD_ERRORS]]
+    declared = declared_names(request.scope.get("route"))
+    fields = [safe_field_error(err, declared) for err in errors[:MAX_FIELD_ERRORS]]
     return error_response(422, "Invalid request", "invalid_request", fields=fields)
 
 

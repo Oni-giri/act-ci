@@ -22,6 +22,11 @@ RunStatus = Literal["queued", "running", "passed", "failed", "cancelled", "timed
 StepStatus = Literal["running", "passed", "failed", "cancelled", "skipped"]
 
 
+class SafeValueError(ValueError):
+    """A request validator's error whose message names no submitted value, so ``/admin/api``
+    shows it as it is. Any other ``ValueError`` or ``AssertionError`` gets a fixed message."""
+
+
 class AdminFieldError(BaseModel):
     """One field that failed validation. Never includes the submitted value."""
 

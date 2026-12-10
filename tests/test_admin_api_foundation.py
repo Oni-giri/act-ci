@@ -438,7 +438,7 @@ def test_validation_errors_are_fields_without_any_submitted_value(api: TestClien
         assert all(isinstance(part, str) for part in field["loc"])
     locs = {tuple(f["loc"]): f for f in data["fields"]}
     assert ("body", "items", "0", "count") in locs
-    assert locs[("body", "items", "1", "name")]["msg"] == "Value error, the name [hidden] is not allowed"
+    assert locs[("body", "items", "1", "name")]["msg"] == "Value error"
     assert locs[("body", "items", "2", "name")]["type"] == "missing"
     assert locs[("body", "ref")]["msg"] == "Input should be a valid UUID"
 
