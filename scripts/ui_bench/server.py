@@ -1,4 +1,8 @@
-"""Run Act-CI in this process for the harness: temporary data, loopback only, no Docker, no worker."""
+"""Run Act-CI for the harness: temporary data, loopback only, no Docker, no worker.
+
+``BenchServer`` and ``TimingMiddleware`` run in the server process (``child.py``); ``idle_rss``
+runs in the harness and reads the server process's memory from ``/proc``.
+"""
 
 from __future__ import annotations
 
@@ -9,9 +13,10 @@ import socket
 import statistics
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from act_ci.config import Settings
 
@@ -48,19 +53,31 @@ class Timing:
 
 
 class TimingMiddleware:
-    """Records server time and response size of every HTTP request, without changing the app.
+    """Records server time and response size of HTTP requests, without changing the app.
+
+    With ``keep`` (regexes), only requests whose path matches one are recorded, so the records
+    don't grow with every request the browser makes; at most ``max_records`` are kept.
 
     Also adds ``Server-Timing: app;dur=<ms to response start>`` so the browser can see it.
     """
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, keep: list[str] | None = None, max_records: int = 10_000) -> None:
         self.app = app
-        self.records: list[Timing] = []
+        self._keep = [re.compile(p) for p in keep] if keep is not None else None
+        self.records: deque[Timing] = deque(maxlen=max_records)
         self._lock = threading.Lock()
+
+    @staticmethod
+    def now() -> float:
+        """The clock of ``Timing.finished_at``, for ``matching(since=...)``."""
+        return time.perf_counter()
 
     def clear(self) -> None:
         with self._lock:
-            self.records = []
+            self.records.clear()
+
+    def _kept(self, path: str) -> bool:
+        return self._keep is None or any(rx.search(path) for rx in self._keep)
 
     def matching(self, patterns: list[str], since: float = 0.0) -> list[Timing]:
         regexes = [re.compile(p) for p in patterns]
@@ -86,7 +103,7 @@ class TimingMiddleware:
                 message = {**message, "headers": headers}
             elif message["type"] == "http.response.body":
                 state["bytes"] += len(message.get("body", b""))
-                if not message.get("more_body"):
+                if not message.get("more_body") and self._kept(scope["path"]):
                     end = time.perf_counter()
                     with self._lock:
                         self.records.append(
@@ -99,13 +116,13 @@ class TimingMiddleware:
 
 
 class BenchServer:
-    """uvicorn on a free 127.0.0.1 port, in a background thread of this process."""
+    """uvicorn on a free 127.0.0.1 port, in a background thread of the server process."""
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, keep: list[str] | None = None) -> None:
         import uvicorn
 
         self.app = app
-        self.timing = TimingMiddleware(app)
+        self.timing = TimingMiddleware(app, keep=keep)
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind(("127.0.0.1", 0))
@@ -132,28 +149,35 @@ class BenchServer:
         self._sock.close()
 
 
-def rss_kib() -> int:
-    """This process's resident memory (Linux)."""
-    with open("/proc/self/status", encoding="ascii") as fh:
+def rss_kib(pid: int | str = "self") -> int:
+    """A process's resident memory (Linux), in KiB."""
+    with open(f"/proc/{pid}/status", encoding="ascii") as fh:
         for line in fh:
             if line.startswith("VmRSS:"):
                 return int(line.split()[1])
     raise RuntimeError("VmRSS not found")
 
 
-def idle_rss(settle_seconds: float = 3.0, samples: int = 6) -> dict[str, Any]:
-    """Collect garbage, hand freed heap back to the OS, wait, then sample RSS."""
+def collect_garbage() -> bool:
+    """Collect garbage and hand freed heap back to the OS. True when ``malloc_trim`` ran.
+
+    Runs in the server process, on the harness's request."""
     gc.collect()
-    trimmed = False
     try:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
-        trimmed = True
     except (OSError, AttributeError):
-        pass
+        return False
+    return True
+
+
+def idle_rss(pid: int | str = "self", collect: Callable[[], bool] = collect_garbage,
+             settle_seconds: float = 3.0, samples: int = 6) -> dict[str, Any]:
+    """Have the process collect garbage and trim its heap, wait, then sample its RSS from /proc."""
+    trimmed = collect()
     time.sleep(settle_seconds)
     values = []
     for _ in range(samples):
-        values.append(rss_kib())
+        values.append(rss_kib(pid))
         time.sleep(0.5)
     return {
         "rss_mib_median": round(statistics.median(values) / 1024, 1),

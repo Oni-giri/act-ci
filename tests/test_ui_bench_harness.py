@@ -4,8 +4,11 @@ aren't run here."""
 
 from __future__ import annotations
 
+import http.client
 import json
+import os
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -14,7 +17,8 @@ from fastapi.testclient import TestClient
 from act_ci import github_store, insights, schedules
 from act_ci.app import create_app
 from act_ci.db import MAX_STEP_LOG_CHARS
-from scripts.ui_bench.__main__ import parse_args
+from scripts.ui_bench.__main__ import parse_args, poll_patterns
+from scripts.ui_bench.child import load_factory
 from scripts.ui_bench.pages import PAGES_DIR, load_pages
 from scripts.ui_bench.seed import (
     LIVE_STEP_MAX_CHARS,
@@ -23,7 +27,7 @@ from scripts.ui_bench.seed import (
     seed,
     step_chars,
 )
-from scripts.ui_bench.server import TimingMiddleware, bench_settings
+from scripts.ui_bench.server import TimingMiddleware, bench_settings, idle_rss
 from scripts.ui_bench.stats import markdown_report, percentile, summarize, summarize_samples
 
 
@@ -246,3 +250,73 @@ def test_cli_selects_pages_and_measures() -> None:
     assert parse_args([]).measures == ["first_load", "navigate", "revisit", "back", "live", "rss"]
     with pytest.raises(SystemExit):
         parse_args(["--measures", "nonsense"])
+
+
+def test_timing_middleware_keeps_only_matching_paths_and_a_bounded_number(tmp_path: Path) -> None:
+    app = create_app(bench_settings(tmp_path / "data"))
+    timed = TimingMiddleware(app, keep=[r"^/healthz$"], max_records=3)
+    with TestClient(timed) as client:
+        for _ in range(5):
+            client.get("/healthz")
+        resp = client.get("/login")
+    assert "server-timing" in resp.headers  # every response still gets the header
+    assert len(timed.records) == 3
+    assert {r.path for r in timed.records} == {"/healthz"}
+    assert timed.matching([r"^/healthz$"], since=timed.now()) == []
+
+
+def test_poll_patterns_are_read_from_the_page_files() -> None:
+    assert poll_patterns(PAGES_DIR / "jinja.json") == ["^/runs/[^/]+/live$"]
+    react = poll_patterns(PAGES_DIR / "react.json")
+    assert react and all(re.compile(rx) for rx in react)
+
+
+def test_app_factory_loads_from_a_module_or_a_file(tmp_path: Path) -> None:
+    assert load_factory("act_ci.app:create_app") is create_app
+    factory = tmp_path / "factory.py"
+    factory.write_text("def make(settings):\n    return ('made', settings)\n", encoding="utf-8")
+    assert load_factory(f"{factory}:make")(1) == ("made", 1)
+    with pytest.raises(ValueError):
+        load_factory("act_ci.app")
+
+
+def test_idle_rss_asks_the_process_to_collect_then_reads_its_memory() -> None:
+    calls = []
+    result = idle_rss("self", lambda: calls.append(1) or True, settle_seconds=0, samples=2)
+    assert calls == [1] and result["malloc_trim"] is True
+    assert len(result["rss_mib_samples"]) == 2 and result["rss_mib_median"] > 10
+
+
+def test_server_process_serves_seeds_grows_and_reports_its_own_memory() -> None:
+    """Act-CI in its own process: the harness drives it over the control pipe and reads its RSS."""
+    from scripts.ui_bench.process import ServerProcess
+
+    server = ServerProcess(app_factory="act_ci.app:create_app", runs=20, grow_chars=512,
+                           grow_interval=0.2, keep=[r"^/runs/[^/]+/live$"])
+    try:
+        assert server.pid != os.getpid() and server.counts["runs"] == 20
+        assert server.ids["live_run"] and len(server.live_steps) == 2
+        since = server.timing.now()
+        for path in ("/healthz", f"/runs/{server.ids['live_run']}/live"):
+            conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            body = resp.read()
+            conn.close()
+        [record] = server.timing.matching([r"/live$", r"^/healthz$"], since)
+        assert record.path.endswith("/live") and record.body_bytes == len(body) and record.server_ms > 0
+
+        step = server.live_steps[1]
+        before = server.step_chars(step)
+        server.top_up(step, before + 10_000)
+        assert server.step_chars(step) >= before + 10_000
+        server.grower_start()
+        time.sleep(0.7)
+        server.grower_stop()
+        assert server.appended_chars > 0
+
+        rss = idle_rss(server.pid, server.collect, settle_seconds=0, samples=1)
+        assert rss["malloc_trim"] is True and rss["rss_mib_median"] > 10
+    finally:
+        server.stop()
+    assert server._proc.returncode == 0

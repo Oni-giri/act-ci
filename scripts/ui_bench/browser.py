@@ -258,7 +258,7 @@ class Bench:
         try:
             page = ctx.new_page()
             self.open(page, target)
-            since = time.perf_counter()
+            since = timing.now()
             wanted = polls + warmup
             deadline = time.monotonic() + wanted * interval_hint * 3 + 15
             while True:
