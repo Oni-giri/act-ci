@@ -506,3 +506,25 @@ describe("forms show the server's current values", () => {
     expect(bodyOf("/admin/api/tokens/7/queue")).toEqual({ queue_priority: -4 });
   });
 });
+
+describe("copying a new token", () => {
+  it("is announced in the status region", async () => {
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [TOKEN_ROW], limits: LIMITS });
+      if (method === "POST" && url === "/admin/api/tokens") return json({ token: TOKEN_ROW, value: NEW_TOKEN }, 201);
+      return json({ detail: "nope", code: "not_found" }, 404);
+    });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { el } = await mount("/tokens", TokensPage);
+    type(field(el, "#tok-name"), "ci-bot");
+    await submit(el.querySelector("form"));
+    const status = el.querySelector('.act-adm-token [role="status"]')!;
+    expect(status.textContent).toBe("");
+    await act(async () => (el.querySelector(".om-code-b") as HTMLButtonElement).click());
+    await flush();
+    expect(writeText).toHaveBeenCalledWith(NEW_TOKEN);
+    expect(status.textContent).toBe("Token copied.");
+    expect(el.querySelector(".om-code-b")?.textContent).toBe("Copied");
+  });
+});

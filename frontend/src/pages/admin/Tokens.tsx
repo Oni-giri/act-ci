@@ -116,7 +116,7 @@ function CreatedTokenCard({ created }: { created: CreatedToken }) {
           </button>
         </div>
         <p className="om-hint" role="status">
-          {copied === "failed" ? "Couldn't copy: select the token and copy it." : ""}
+          {copied === "failed" ? "Couldn't copy: select the token and copy it." : copied === "Copied" ? "Token copied." : ""}
         </p>
       </div>
     </section>
