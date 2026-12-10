@@ -1,8 +1,12 @@
 # UI speed harness
 
-Measures how fast the admin UI feels in a real browser (Chromium, through Python Playwright),
-with realistic data. It measured the Jinja pages for the baseline (ACT-44), and it will measure
-the React pages with the same data and checks.
+Measures how fast the admin UI (the React app) feels in a real browser (Chromium, through Python
+Playwright), with realistic data, and compares it with the Jinja pages' baseline.
+
+The Jinja pages are gone, so they can't be measured any more. Their numbers from ACT-44 are kept
+in `baseline/jinja.json` (summaries of two `active` runs and one `idle` run, from main `4cf534f`),
+and every run's `summary.md` ends with a table that puts React's numbers next to them and checks
+the quality gates (see "Compared with the Jinja baseline" below).
 
 ## Run it
 
@@ -13,7 +17,9 @@ pip install -e ".[dev,bench]"
 python -m playwright install chromium
 ```
 
-Then, from the repository root:
+The harness serves the React build: the package's `src/act_ci/static/app` if there is one,
+else `frontend/dist`. Build it first if needed (`cd frontend && npm ci && npm run build`), or pass
+`--build DIR`. Then, from the repository root:
 
 ```sh
 unset DOCKER_HOST
@@ -39,8 +45,10 @@ Options:
 | `--warmup` | 2 | Samples taken first and not counted |
 | `--state` | `active` | `active`: two running runs keep getting new log output. `idle`: nothing changes |
 | `--grow-chars`, `--grow-interval` | 1024, 1.5 | New log output per tick, and seconds between ticks |
-| `--ui` / `--pages-file` | `jinja` | Page definitions: `pages/<ui>.json`, or any file |
+| `--ui` / `--pages-file` | `react` | Page definitions: `pages/<ui>.json`, or any file |
 | `--runs` | 200 | Runs in the test data |
+| `--build` | see above | The React build folder to serve |
+| `--baseline` | `baseline/jinja.json` | The baseline to compare with, or `none` |
 
 Check the machine is quiet first (`uptime`). The load average is saved with the results; if it
 was high, run again. Compare runs only with the same data, browser and machine.
@@ -74,8 +82,8 @@ The measures:
   start of navigation. Also records time to first byte, DOMContentLoaded, first contentful
   paint, bytes transferred and requests.
 - `navigate`: a page not yet visited. A new browser profile opens the page's `via` page, then
-  clicks the link to the page. Time from the click. For Jinja this is a full page load with
-  shared CSS already cached; for React it includes loading the page's code and data.
+  clicks the link to the page. Time from the click. It includes loading the page's code and
+  data. (For the Jinja baseline it was a full page load with shared CSS already cached.)
 - `revisit`: a page already visited. In one profile, from the page, click to its `via` page,
   then click back to the page. Time from the second click.
 - `back`: in one profile, from the page, click to its `via` page, then press the browser's
@@ -89,17 +97,32 @@ The measures:
   before the browser starts, and again after the browser closes. The harness runs in the same
   process, so compare the same row between runs, not with a production server.
 
+## Compared with the Jinja baseline
+
+`baseline.py` compares a run with the baseline run of the same state (`--state`), page by page,
+on the painted times, and checks the plan's gates:
+
+| Measure | Gate |
+| --- | --- |
+| `first_load` | median no slower than Jinja's median |
+| `navigate` | 95th percentile under 200 ms |
+| `revisit` | 95th percentile under 50 ms |
+| `live` | under 10 KiB per poll (95th percentile); server time is shown next to Jinja's |
+| `rss` | within 10 MiB of Jinja's |
+
+The failed gates are also listed in `results.json` (`baseline.failed`). Compare only results from
+the same machine and browser as the baseline; on another machine, treat the gates on Jinja's
+numbers as a rough guide.
+
 ## Page definitions
 
-`pages/jinja.json` lists the pages. Each has a `name`, a `url`, the `via` page it's reached
-from, the `link` selector to click on that page, and a `ready` check (`selectors` that must
-exist and `text` pairs of selector and substring). Pages with live updates have `poll`, a list
-of regular expressions for request paths. `{placeholders}` are filled from the test data
-(`featured_run`, `live_run`, `repo_id` and others; see `seed.py`).
-
-To measure the React UI, add `pages/react.json` with the same page names and React's ready
-checks, and run with `--ui react`. Keep each ready check unique to its page, so content left
+`pages/react.json` lists the pages, with the same names and URLs as the Jinja baseline, so results
+compare row by row. Each has a `name`, a `url`, the `via` page it's reached from, the `link`
+selector to click on that page, and a `ready` check (`selectors` that must exist and `text` pairs
+of selector and substring). Pages with live updates have `poll`, a list of regular expressions
+for request paths. `{placeholders}` are filled from the test data (`featured_run`, `live_run`,
+`repo_id` and others; see `seed.py`). Keep each ready check unique to its page, so content left
 over from the previous page can't pass it.
 
-`tests/test_ui_bench_harness.py` checks the test data, the page definitions against the Jinja
-pages, and the statistics, without a browser.
+`tests/test_ui_bench_harness.py` checks the test data, the page definitions against the app and
+the baseline, the statistics and the comparison, without a browser.

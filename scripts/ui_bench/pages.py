@@ -1,7 +1,7 @@
 """Page definitions: which URLs to measure, how to reach them by clicking, and when they're ready.
 
-Definitions are data (``pages/<ui>.json``), so the same harness can measure the Jinja pages
-today and the React pages later. See README.md for the format.
+Definitions are data (``pages/<ui>.json``; ``react.json`` is the web interface). The Jinja pages'
+numbers are kept in ``baseline/jinja.json`` for comparison. See README.md for the format.
 """
 
 from __future__ import annotations

@@ -323,7 +323,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_jinja_page_definitions_match_the_seeded_app` | GET /activity, GET /backup, GET /github, GET /impact, GET /repos, GET /repos/{repo_id}/limits, GET /repos/{repo_id}/schedules, GET /runs, GET /runs/{run_id}, GET /tokens |  | TODO |
+| `test_jinja_page_definitions_match_the_seeded_app` | GET /activity, GET /backup, GET /github, GET /impact, GET /repos, GET /repos/{repo_id}/limits, GET /repos/{repo_id}/schedules, GET /runs, GET /runs/{run_id}, GET /tokens |  | page: test_react_page_urls_serve_the_app_in_the_seeded_app; pages/jinja.json removed, its numbers kept in scripts/ui_bench/baseline/jinja.json (test_the_jinja_page_set_is_gone_but_its_numbers_are_kept, test_comparison_puts_react_next_to_jinja_and_checks_the_gates) |
 
 ## Not found by the trace (no request, but tied to the Jinja UI)
 
@@ -334,7 +334,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 | `tests/test_run_jobs.py` `_filter_attention_runs` import | alias removed; use admin_views.filter_attention_runs | | TODO |
 | `tests/test_admin_access.py` `ui_router` import | still exists (login/logout/healthz/files) | S | TODO |
 | `tests/browser/*` `TEST_PAGES`, `REPLACED_POST_ROUTES`, `/spa-smoke` pages | test-only workaround before the switch | | TODO |
-| `tests/test_ui_bench_harness.py` | Jinja page definitions | | TODO |
+| `tests/test_ui_bench_harness.py` | Jinja page definitions | | React only now: react.json checked against the app and the Jinja baseline (test_react_page_definitions_use_the_baseline_names_and_urls) |
 
 
 ## Upgrade from 0.4.1

@@ -37,6 +37,34 @@ def bench_settings(data_dir: Path) -> Settings:
     )
 
 
+REPO_BUILD = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+def find_build(explicit: Path | None = None) -> Path:
+    """The React build to serve: ``explicit``, else the package's (``static/app``), else the
+    repository's ``frontend/dist`` (``npm run build`` in frontend/)."""
+    from act_ci import spa
+
+    if explicit is not None:
+        return explicit
+    if (spa.APP_DIR / "index.html").is_file():
+        return spa.APP_DIR
+    return REPO_BUILD
+
+
+def serve_build(app: Any, folder: Path) -> str:
+    """Serve the React build in ``folder``; returns its ID. Stops with a clear message when it's
+    missing or damaged."""
+    from act_ci import spa
+
+    try:
+        build_id = spa.check_packaged_build(folder)
+    except spa.BuildError as exc:
+        raise SystemExit(f"No usable web interface build: {exc}. Build it: cd frontend && npm ci && npm run build")
+    app.state.spa.dist_dir = folder
+    return build_id
+
+
 @dataclass
 class Timing:
     method: str
