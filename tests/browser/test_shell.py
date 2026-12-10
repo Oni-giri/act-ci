@@ -175,11 +175,7 @@ def open_page(browser: Any) -> Iterator[Any]:
 
 
 def _axe(page: Any) -> list[dict[str, Any]]:
-    """axe's serious and critical violations on the page as it is now. Not in Firefox: Playwright's
-    Firefox build crashes (SIGSEGV in the content process) while axe names some React-rendered
-    cards, and the rules read the same DOM in every engine, so Chromium and WebKit cover them."""
-    if browser_name_of(page) == "firefox":
-        return []
+    """axe's serious and critical violations on the page as it is now."""
     assert AXE_JS.is_file(), f"run `npm ci` in frontend/ for axe-core {AXE_VERSION}"
     if not page.evaluate("typeof window.axe !== 'undefined'"):
         page.evaluate(AXE_JS.read_text(encoding="utf-8"))

@@ -180,7 +180,31 @@ def browser(browser_name: str) -> Iterator[Any]:
             if _required():
                 raise
             pytest.skip(f"{browser_name} isn't available: run `playwright install {browser_name}` ({exc})")
+        if browser_name == "firefox":
+            _hide_aria_element_reflection(launched)
         try:
             yield launched
         finally:
             launched.close()
+
+
+# Playwright 1.65's Firefox (159) crashes the page (SIGSEGV) when page script reads
+# ``ariaLabelledByElements`` after Playwright's role queries (get_by_role with a name) read it from
+# their isolated world. The app never reads these properties, but axe and Playwright's main-world
+# helpers do; without them both fall back to the ``aria-*`` id attributes. Playwright's isolated
+# world still sees the browser's own properties. Only ``browser.new_context`` is patched: the tests
+# make every page from a context.
+_NO_ARIA_ELEMENTS = """for (const k of Object.getOwnPropertyNames(Element.prototype)) {
+  if (/^aria[A-Z]\\w*Elements?$/.test(k)) delete Element.prototype[k];
+}"""
+
+
+def _hide_aria_element_reflection(browser: Any) -> None:
+    new_context = browser.new_context
+
+    def patched_new_context(*args: Any, **kwargs: Any) -> Any:
+        context = new_context(*args, **kwargs)
+        context.add_init_script(_NO_ARIA_ELEMENTS)
+        return context
+
+    browser.new_context = patched_new_context
