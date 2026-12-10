@@ -10,6 +10,7 @@ import { AppShell } from "./components/AppShell";
 import { Loading } from "./components/Loading";
 import { RouteError } from "./components/RouteError";
 import type { AppRouteHandle } from "./lib/prefetch";
+import { repoIdParam, repoLimitsQuery, repoSchedulesQuery, reposQuery } from "./lib/repos";
 import { routeTree, type RouteId, type RouteSpec } from "./routePaths";
 
 type RouteParts = Omit<RouteObject, "id" | "path" | "index" | "children" | "caseSensitive">;
@@ -19,8 +20,25 @@ const parts: Record<RouteId, RouteParts> = {
   root: { Component: AppShell, ErrorBoundary: RouteError, HydrateFallback: Loading },
   pages: { Component: Outlet, ErrorBoundary: RouteError },
   home: { lazy: () => import("./pages/Home"), handle: {} satisfies AppRouteHandle },
+  repos: {
+    lazy: () => import("./pages/repos/Repos"),
+    handle: { prefetch: () => [reposQuery] } satisfies AppRouteHandle,
+  },
+  "repo-limits": {
+    lazy: () => import("./pages/repos/RepoLimits"),
+    handle: { prefetch: ({ params }) => repoQueries(params.repoId, repoLimitsQuery) } satisfies AppRouteHandle,
+  },
+  "repo-schedules": {
+    lazy: () => import("./pages/repos/RepoSchedules"),
+    handle: { prefetch: ({ params }) => repoQueries(params.repoId, repoSchedulesQuery) } satisfies AppRouteHandle,
+  },
   "not-found": { lazy: () => import("./pages/NotFound") },
 };
+
+function repoQueries<Q>(param: string | undefined, query: (repoId: string) => Q): Q[] {
+  const repoId = repoIdParam(param);
+  return repoId === null ? [] : [query(repoId)];
+}
 
 /** Builds React Router routes from the plain tree and the parts above. */
 export function buildRoutes(specs: readonly RouteSpec[], byId: Record<string, RouteParts> = parts): RouteObject[] {

@@ -78,7 +78,8 @@ describe("pages and components (rule 6)", () => {
 describe("the build manifest's routes", () => {
   it("come from routePaths.ts, the same tree the router is built from", async () => {
     const { pagePaths } = await import("../scripts/buildinfo.mjs");
-    expect(pagePaths(routeTree)).toEqual(["/"]);
+    expect(pagePaths(routeTree)).toContain("/");
+    expect(pagePaths(routeTree)).toEqual(expect.arrayContaining(["/repos", "/repos/:repoId/limits", "/repos/:repoId/schedules"]));
     expect(pagePaths(routes)).toEqual(pagePaths(routeTree));
     const ids = (list: readonly { id?: string; children?: readonly unknown[] }[]): string[] =>
       list.flatMap((r) => [r.id ?? "?", ...ids((r.children ?? []) as typeof list)]);
