@@ -84,6 +84,8 @@ Optional environment variables for standalone Linux / classic Docker deployments
 | `ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD` | `0` | `1` lets viewer tokens download kept artifacts, not only list them. Act-CI can't hide secrets inside artifact files (such as Playwright traces with logins), so by default only operators and admins download them. |
 | `ACT_CI_RUNNER_BUILD_MAX_MB` | `8192` | The largest runner image Act-CI uses when it [builds one from a repository](#build-the-runner-image-from-the-repository), in MiB. A larger image is deleted, and the repository's setting decides whether the run uses the default runner image or fails. `0` means no limit. |
 
+On Linux with glibc (as in the image), Act-CI fixes glibc's `malloc` mmap and trim thresholds at 128 KiB when it starts, so memory freed after reading large logs goes back to the system. `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` or those `GLIBC_TUNABLES`, if set, are kept instead.
+
 ### What jobs can reach on the network
 
 Each Docker sidecar in the included Compose files has a firewall for jobs. Jobs can use DNS and the internet, but not:
