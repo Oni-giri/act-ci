@@ -12,7 +12,7 @@
         ],
         "summary": "Admin Session",
         "description": "A CSRF token for changes, and what the app needs to know about the server.\n\nKeeps a valid CSRF cookie (sets one only when it's missing or malformed), so tabs that ask\nat the same time all get tokens that work.",
-        "operationId": "admin_session_admin_api_session_get",
+        "operationId": "admin_session",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -54,7 +54,7 @@
         ],
         "summary": "Admin Shell",
         "description": "The sidebar's repos and counts, the same as the pages' sidebar (sync: a worker thread).",
-        "operationId": "admin_shell_admin_api_shell_get",
+        "operationId": "admin_shell",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -96,7 +96,7 @@
         ],
         "summary": "Admin Run Details",
         "description": "Polled: the run, its jobs and steps, without reading any log (sync: a worker thread).",
-        "operationId": "admin_run_details_admin_api_runs__run_id__get",
+        "operationId": "admin_run_details",
         "parameters": [
           {
             "name": "run_id",
@@ -149,7 +149,7 @@
         ],
         "summary": "Admin Run Report",
         "description": "The failures summary and kept artifacts, fetched once: it reads every log.",
-        "operationId": "admin_run_report_admin_api_runs__run_id__report_get",
+        "operationId": "admin_run_report",
         "parameters": [
           {
             "name": "run_id",
@@ -202,7 +202,7 @@
         ],
         "summary": "Admin Run Logs",
         "description": "New log text for the listed steps: ``steps`` is a JSON list of\n``{\"job_id\", \"step_id\", \"cursor\"}``, with the cursor a previous response gave, or null.",
-        "operationId": "admin_run_logs_admin_api_runs__run_id__logs_get",
+        "operationId": "admin_run_logs",
         "parameters": [
           {
             "name": "run_id",

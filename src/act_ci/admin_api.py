@@ -286,6 +286,8 @@ def new_admin_api_router() -> APIRouter:
             "4XX": {"model": AdminError, "description": "Refused or invalid"},
             "5XX": {"model": AdminError, "description": "Server error"},
         },
+        # Short, stable operation names in the generated types: the handler's name.
+        generate_unique_id_function=lambda route: route.name,
     )
 
 

@@ -42,6 +42,12 @@ def test_the_schema_has_admin_api_routes_only_and_its_own_error_shape() -> None:
             }
 
 
+def test_operation_names_are_the_handlers_names_and_unique() -> None:
+    ids = [op["operationId"] for item in admin_openapi()["paths"].values() for op in item.values()]
+    assert len(ids) == len(set(ids))
+    assert "admin_shell" in ids and "admin_session" in ids
+
+
 def test_the_schema_is_stable() -> None:
     assert json.dumps(admin_openapi()) == json.dumps(admin_openapi())
 
@@ -52,3 +58,14 @@ def test_the_generator_is_pinned_exactly() -> None:
     assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
     lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
     assert lock["packages"]["node_modules/openapi-typescript"]["version"] == version
+
+
+def test_ci_checks_the_types_before_the_unit_tests() -> None:
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "frontend.yml").read_text(encoding="utf-8")
+    )
+    runs = [step.get("run", "") for step in workflow["jobs"]["frontend"]["steps"]]
+    assert "npm run api-types -- --check" in runs
+    assert runs.index("npm ci") < runs.index("npm run api-types -- --check") < runs.index("npm test")
