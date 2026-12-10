@@ -16,6 +16,7 @@ export function HoldAction({
   busy,
   disabled = false,
   ariaLabel,
+  busyAriaLabel,
   onConfirm,
   duration = 1200,
 }: {
@@ -27,6 +28,8 @@ export function HoldAction({
   disabled?: boolean;
   /** The name with its context ("Hold to remove api"), when the label alone isn't enough. */
   ariaLabel?: string;
+  /** The same while busy ("Revoking ci-bot…"), so the name keeps its context. */
+  busyAriaLabel?: string;
   onConfirm: () => void;
   /** How long to hold, in ms. */
   duration?: number;
@@ -66,7 +69,7 @@ export function HoldAction({
         type="button"
         className="om-btn om-btn-d om-btn-sm om-hold act-off"
         aria-disabled={off || undefined}
-        aria-label={busy ? undefined : ariaLabel}
+        aria-label={busy ? busyAriaLabel : ariaLabel}
         aria-describedby={hintId}
         onPointerDown={start}
         onPointerUp={stop}

@@ -256,8 +256,7 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
         <td className="act-adm-right">
           <ActionButton
             size="sm"
-            disabled={!usable}
-            off={save.pending}
+            off={!usable || save.pending}
             onClick={() => void submit()}
             aria-label={`Save GitHub options for ${repo.name}`}
           >

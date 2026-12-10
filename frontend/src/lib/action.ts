@@ -14,7 +14,11 @@ import { useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react
 import { useCallback, useEffect, useRef, useState } from "react";
 import { shellQuery } from "./data";
 
-/** Per-call follow-ups (toasts, focus), called after the cache is updated and the refresh started. */
+/**
+ * Per-call follow-ups (toasts, focus, navigation), called after the cache is updated and the
+ * refresh started, and only while the component is still on the page (as TanStack's per-call
+ * callbacks): an answer that comes after the user left never navigates them away or toasts.
+ */
 export interface RunHandlers<R> {
   onSuccess?: (result: R) => void;
   onError?: (error: Error) => void;
@@ -81,7 +85,7 @@ export function useAction<V, R>(
         busy.current = false;
         if (mounted.current) setState({ running: null, error });
         refreshAfter(client, latest.current.refresh);
-        handlers?.onError?.(error);
+        if (mounted.current) follow(() => handlers?.onError?.(error));
         return undefined;
       }
       busy.current = false;
@@ -90,15 +94,26 @@ export function useAction<V, R>(
       } catch {
         // Only the cached copy is behind: the refresh below fetches it again.
       }
-      if (mounted.current) setState({ running: null, error: null });
       refreshAfter(client, latest.current.refresh);
-      handlers?.onSuccess?.(result);
+      if (mounted.current) {
+        setState({ running: null, error: null });
+        follow(() => handlers?.onSuccess?.(result));
+      }
       return result;
     },
     [client],
   );
   const reset = useCallback(() => setState((now) => (now.error ? { ...now, error: null } : now)), []);
   return { run, pending: state.running !== null, running: state.running?.variables, error: state.error, reset };
+}
+
+/** A follow-up that throws is a bug to report, never a reason to turn the action into a failure. */
+function follow(handler: () => void): void {
+  try {
+    handler();
+  } catch (failure) {
+    console.error(failure);
+  }
 }
 
 function refreshAfter(client: QueryClient, refresh: readonly QueryKey[]): void {

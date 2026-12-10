@@ -239,7 +239,7 @@ function cachedText(client: QueryClient): string {
     .getMutationCache()
     .getAll()
     .map((m) => [reveal(m.state.variables), m.state.data, String(m.state.error)]);
-  return JSON.stringify([queries, mutations]);
+  return JSON.stringify([queries, mutations, { ...localStorage }, { ...sessionStorage }]);
 }
 
 beforeEach(() => {

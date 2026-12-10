@@ -857,6 +857,7 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                     <HoldAction
                       label="Hold to remove"
                       ariaLabel={`Hold to remove ${r.name}`}
+                      busyAriaLabel={`Removing ${r.name}…`}
                       busyLabel="Removing…"
                       busy={remove.pending && remove.running === r.id}
                       disabled={remove.pending}

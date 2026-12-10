@@ -199,21 +199,60 @@ describe("useAction", () => {
     expect(action().error).toBeNull();
   });
 
-  it("an answer after the page has gone updates the cache, without touching the unmounted component", async () => {
+  it("an answer after the page has gone updates the cache, but calls no follow-up (no navigation, no toast)", async () => {
+    const answers = [deferred<Answer>(), deferred<Answer>()];
+    let call = 0;
+    const { client, action } = await mount(() => answers[call++]!.promise, (result, _v, c) =>
+      c.setQueryData(LIST_KEY, { things: [result] }),
+    );
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    let done!: Promise<Answer | undefined>;
+    let failed!: Promise<Answer | undefined>;
+    await act(async () => {
+      done = action().run({ id: 5, token: SECRET }, { onSuccess, onError });
+    });
+    await act(async () => answers[0]!.resolve({ id: 5, name: "first" }));
+    await done;
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      failed = action().run({ id: 6, token: SECRET }, { onSuccess, onError });
+    });
+    await act(async () => root!.unmount());
+    root = null;
+    await act(async () => answers[1]!.reject(new Error("late")));
+    await expect(failed).resolves.toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(kept(client)).not.toContain(SECRET);
+  });
+
+  it("a late success after the page has gone still updates the cache, without calling onSuccess", async () => {
     const answer = deferred<Answer>();
-    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { client, action } = await mount(() => answer.promise, (result, _v, c) => c.setQueryData(LIST_KEY, { things: [result] }));
+    const onSuccess = vi.fn();
     let running!: Promise<Answer | undefined>;
     await act(async () => {
-      running = action().run({ id: 5, token: SECRET });
+      running = action().run({ id: 5, token: SECRET }, { onSuccess });
     });
     await act(async () => root!.unmount());
     root = null;
     await act(async () => answer.resolve({ id: 5, name: "late" }));
     await expect(running).resolves.toEqual({ id: 5, name: "late" });
     expect(client.getQueryData(LIST_KEY)).toEqual({ things: [{ id: 5, name: "late" }] });
-    expect(kept(client)).not.toContain(SECRET);
-    expect(errors).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it("a follow-up that throws is reported, and neither rejects run nor marks the action failed", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { action } = await mount(async () => ({ id: 1, name: "ok" }));
+    let result: Answer | undefined;
+    await act(async () => {
+      result = await action().run({ id: 1, token: "t" }, { onSuccess: () => { throw new Error("toast broke"); } });
+    });
+    expect(result).toEqual({ id: 1, name: "ok" });
+    expect(action().error).toBeNull();
+    expect(errors).toHaveBeenCalledWith(expect.objectContaining({ message: "toast broke" }));
     errors.mockRestore();
   });
 

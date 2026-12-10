@@ -442,6 +442,7 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
               busyLabel="Revoking…"
               busy={revoke.pending}
               ariaLabel={`${token.name}: Hold to revoke`}
+              busyAriaLabel={`${token.name}: Revoking…`}
               onConfirm={() => void doRevoke()}
             />
           ) : (
