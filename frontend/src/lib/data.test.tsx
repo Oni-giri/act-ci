@@ -405,7 +405,7 @@ describe("signed out: the page and what was typed stay", () => {
     await settle();
     await type(view, "my-repo");
     server.state.signedIn = false;
-    await act(async () => view.querySelector("main form")!.requestSubmit());
+    await act(async () => view.querySelector<HTMLFormElement>("main form")!.requestSubmit());
     await settle();
     const inline = [...view.querySelectorAll('[role="alert"]')].find((el) => el.textContent?.includes("wasn't saved"))!;
     expect(inline.textContent).toContain("Your login has ended, so this wasn't saved.");

@@ -36,27 +36,29 @@ const OK: AuthState = { signedOut: false, block: null };
 let state: AuthState = OK;
 
 // Answers can arrive out of order: a request sent before the login came back can answer 401 after
-// a later /session worked, and an old /session can answer after a newer one failed. Each request
-// takes a ticket when it's sent; an answer changes the state only if no later-sent request's
-// answer already did (a later request wins).
+// a later /session worked, and an old /session can answer after a newer request got a 401. Each
+// request takes a ticket when it's sent. A 401 (or refusal) signs the tab out only if no request
+// sent after it has succeeded; a success signs it in (or sets the CSRF token) only if no request
+// sent after it got a 401. Successes never cancel each other, nor do failures.
 let issued = 0;
-let applied = 0;
+let lastOk = 0;
+let lastOut = 0;
 
-/** A ticket for a request about to be sent (see noteSignedIn and noteSignedOut). */
+/** A ticket for a request about to be sent. */
 export function requestTicket(): number {
   return ++issued;
 }
 
-/** True when an answer to the request with this ticket may still change the state. */
-export function isCurrentTicket(ticket: number | undefined): boolean {
-  return ticket === undefined || ticket >= applied;
+/** True when a success to the request with this ticket may still sign the tab in. */
+export function successIsCurrent(ticket: number | undefined): boolean {
+  return ticket === undefined || ticket > lastOut;
 }
 
-function take(ticket: number | undefined): boolean {
-  if (!isCurrentTicket(ticket)) return false;
-  if (ticket !== undefined) applied = ticket;
-  return true;
+/** True when a 401 or refusal to the request with this ticket may still sign the tab out. */
+export function failureIsCurrent(ticket: number | undefined): boolean {
+  return ticket === undefined || ticket > lastOk;
 }
+
 const listeners = new Set<() => void>();
 let waiters: (() => void)[] = [];
 
@@ -86,19 +88,22 @@ export function isSignedOut(): boolean {
 
 /** The server answered 401 login_required (to the request with this ticket). */
 export function noteSignedOut(ticket?: number): void {
-  if (!take(ticket)) return;
+  if (!failureIsCurrent(ticket)) return;
+  if (ticket !== undefined) lastOut = Math.max(lastOut, ticket);
   if (!state.signedOut) set({ ...state, signedOut: true });
 }
 
 /** Shows the full-page message. The first reason wins: a later one never replaces it. */
 export function blockApp(next: AppBlock, ticket?: number): void {
-  if (state.block || !take(ticket)) return;
+  if (state.block || !failureIsCurrent(ticket)) return;
+  if (ticket !== undefined) lastOut = Math.max(lastOut, ticket);
   set({ signedOut: state.signedOut || next.code === LOGIN_REQUIRED, block: next });
 }
 
 /** /session (or an action) worked: leave the signed-out or blocked state. */
 export function noteSignedIn(ticket?: number): void {
-  if (!take(ticket)) return;
+  if (!successIsCurrent(ticket)) return;
+  if (ticket !== undefined) lastOk = Math.max(lastOk, ticket);
   set(OK);
 }
 
@@ -138,7 +143,8 @@ export function resetAppBlock(): void {
   state = OK;
   waiters = [];
   issued = 0;
-  applied = 0;
+  lastOk = 0;
+  lastOut = 0;
 }
 
 /** For tests only: how many queries are waiting to be signed in. */

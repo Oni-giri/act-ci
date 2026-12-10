@@ -18,12 +18,13 @@ import {
   ACCESS_REFUSED,
   appBlock,
   blockApp,
-  isCurrentTicket,
+  failureIsCurrent,
   isSignedOut,
   LOGIN_REQUIRED,
   noteSignedIn,
   noteSignedOut,
   requestTicket,
+  successIsCurrent,
 } from "./auth";
 import { browser } from "./browser";
 import { BUILD_HEADER, noteServerBuild } from "./build";
@@ -238,7 +239,7 @@ async function readResponse<T>({ response, ticket }: Sent, method: string, init:
  * unless a request sent later has already answered (its answer wins).
  */
 function handleError(error: ApiError, ticket: number): ApiError {
-  if (!isCurrentTicket(ticket)) return error;
+  if (!failureIsCurrent(ticket)) return error;
   if (error.status === 401 && error.code === LOGIN_REQUIRED) {
     setCsrfToken(null);
     noteSignedOut(ticket);
@@ -319,7 +320,7 @@ export async function loadSession(
   let ticket = 0;
   const session = await apiRequest<AdminSession>("/session", { ...init, onTicket: (t) => (ticket = t) }, deps);
   // An older /session answering late never replaces a newer answer's token.
-  if (isCurrentTicket(ticket) && ticket >= csrfTicket) {
+  if (successIsCurrent(ticket) && ticket >= csrfTicket) {
     csrfTicket = ticket;
     setCsrfToken(session.csrf_token);
   }
