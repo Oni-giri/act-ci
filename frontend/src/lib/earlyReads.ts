@@ -71,4 +71,37 @@ export function untilAborted(read: Promise<Response>, signal: AbortSignal | unde
   });
 }
 
+// ---- Chromium: index.html's preloaded reads ----
+//
+// Chromium gets <link rel="preload" as="fetch"> for the same reads instead of early.ts
+// (src/act_ci/spa.py), and hands a preload's answer to the first fetch() of its URL, however late
+// it comes and whatever its cache mode. A read the first load never made (it stopped at an error,
+// such as Run details refused before it asked for the report) would answer a later request, after
+// the error was fixed, with that old answer. So the hinted reads the app hasn't made by the end
+// of the first load are used up then (lib/api.ts endFirstLoad), and thrown away.
+
+let hinted = new Set<string>();
+
+/** The page's preloaded /admin/api reads (Chromium's index.html), by URL. */
+export function claimPreloadHints(doc: Document | undefined = globalThis.document): void {
+  hinted = new Set();
+  for (const link of doc?.querySelectorAll<HTMLLinkElement>('link[rel="preload"][as="fetch"]') ?? []) {
+    const href = link.getAttribute("href");
+    if (href) hinted.add(href);
+  }
+}
+
+/** The app is sending this read: a preload for it is used, if there is one. */
+export function notePreloadUsed(url: string): void {
+  if (hinted.size) hinted.delete(url);
+}
+
+/** The preloaded reads the app never made (once: they're then forgotten). */
+export function unusedPreloads(): string[] {
+  const left = [...hinted];
+  hinted = new Set();
+  return left;
+}
+
 claimEarlyReads();
+claimPreloadHints();

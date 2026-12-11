@@ -10,7 +10,7 @@ export function SignOutButton() {
   const signOut = useSignOut();
   if (!session.data?.password_login) return null;
   return (
-    <form method="post" action="/logout" onSubmit={(event) => void signOut.onSubmit(event)} className="act-signout">
+    <form method="post" action="/logout" onSubmit={(event) => void signOut.onSubmit(event)} className="act-signout" noValidate>
       <input type="hidden" name="csrf_token" value={signOut.csrfToken ?? ""} />
       <button
         type="submit"

@@ -5,12 +5,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, Outlet, RouterProvider, type RouteObject } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetCsrfState } from "../../lib/api";
+import { ApiError, resetCsrfState } from "../../lib/api";
 import { resetAppBlock } from "../../lib/auth";
 import { LinkProvider } from "../../lib/links";
 import { AppRoutesProvider } from "../../lib/nav";
 import { createQueryClient } from "../../lib/queryClient";
-import { followServer, initialRepoForm, repoFormBody } from "../../lib/repoForm";
+import { followServer, initialRepoForm, repoFormBody, repoFormProblems, repoServerProblem } from "./repoForm";
 import {
   formatBytes,
   formatCpus,
@@ -487,9 +487,16 @@ describe("Repositories", () => {
     expect(byLabel(view, "Run timeout (seconds)").type).toBe("text");
     await type(byLabel(view, "Max active runs"), "2x");
     await click(button(view, "Save repository"));
-    expect(view.textContent).toContain("Max active runs must be a whole number, or blank for no limit");
+    expect(view.textContent).toContain("Max active runs must be a whole number from 1 to 1000, or blank for no limit.");
+    // Under its field and linked to it; the first field with a problem (the empty name) has the focus.
+    const max = byLabel(view, "Max active runs");
+    expect(max.getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(max.getAttribute("aria-describedby")!.split(" ")[0]!)?.textContent).toMatch(/^Max active runs must/);
+    expect(document.activeElement).toBe(byLabel(view, "Repository name"));
+    expect(view.textContent).toContain("Enter a repository name.");
     await type(byLabel(view, "Max active runs"), "");
     await type(byLabel(view, "Repository name"), "new");
+    await type(byLabel(view, "Git clone URL"), "https://x/y.git");
     await type(byLabel(view, "Run timeout (seconds)"), "");
     await click(button(view, "Save repository"));
     expect(sent("POST", "/admin/api/repos")).toHaveLength(0);
@@ -503,6 +510,7 @@ describe("Repositories", () => {
     );
     const { view } = await render("/repos");
     await type(byLabel(view, "Repository name"), "new");
+    await type(byLabel(view, "Git clone URL"), "https://x/y.git");
     await click(button(view, "Save repository"));
     expect(isOff(button(view, "Saving…"))).toBe(true);
     expect(toastItems()).toHaveLength(0);
@@ -644,6 +652,7 @@ describe("Repositories", () => {
     await click(save);
     expect(document.activeElement?.textContent).toBe("Add repository");
     await type(byLabel(view, "Repository name"), "new");
+    await type(byLabel(view, "Git clone URL"), "https://x/y.git");
     button(view, "Save repository").focus();
     await click(button(view, "Save repository"));
     expect(document.activeElement?.textContent).toBe("Add repository");
@@ -1145,5 +1154,80 @@ describe("row actions name their row", () => {
     );
     const { view } = await render("/repos/7/limits");
     expect(button(view, "Use 1200 MB for all workflows (repository default), push")).toBeTruthy();
+  });
+});
+
+describe("the repository form's checks (noValidate: problems show under their fields)", () => {
+  const data = repos();
+  const blank = initialRepoForm(data, null);
+  const ok = { ...blank, name: "new-repo", git_url: "https://example.com/x.git" };
+
+  it("passes a good form", () => {
+    expect(repoFormProblems(ok, ok, null, data.defaults)).toEqual({});
+  });
+
+  it("names a missing, too long or badly formed repository name in plain words, never a regex", () => {
+    expect(repoFormProblems({ ...ok, name: "  " }, ok, null, data.defaults).name).toBe("Enter a repository name.");
+    const long = repoFormProblems({ ...ok, name: "a".repeat(130) }, ok, null, data.defaults).name!;
+    expect(long).toBe("Repository names are at most 128 characters; this one has 130.");
+    const bad = repoFormProblems({ ...ok, name: "-x y" }, ok, null, data.defaults).name!;
+    expect(bad).toMatch(/letters, digits/);
+    expect(bad).not.toMatch(/\^|\$|\[/);
+    expect(repoFormProblems({ ...ok, name: "a".repeat(128) }, ok, null, data.defaults)).toEqual({});
+  });
+
+  it("checks the clone URL and the run timeout", () => {
+    const found = repoFormProblems({ ...ok, git_url: "", timeout_seconds: "0" }, ok, null, data.defaults);
+    expect(found.git_url).toBe("Enter the Git clone URL.");
+    expect(found.timeout_seconds).toBe("Run timeout must be a whole number of seconds from 1 to 86400.");
+    expect(repoFormProblems({ ...ok, git_url: "-x" }, ok, null, data.defaults).git_url).toMatch(/can't start with -/);
+    expect(repoFormProblems({ ...ok, timeout_seconds: "" }, ok, null, data.defaults).timeout_seconds).toBe("Enter a run timeout in seconds.");
+  });
+
+  it("checks the numbers against the server's limits", () => {
+    const found = repoFormProblems({ ...ok, reuse_hours: "500", max_active_runs: "0", queue_priority: "11" }, ok, null, data.defaults);
+    expect(found.reuse_hours).toBe("Reuse hours must be a whole number from 0 to 168.");
+    expect(found.max_active_runs).toBe("Max active runs must be a whole number from 1 to 1000, or blank for no limit.");
+    expect(found.queue_priority).toBe("Priority must be a whole number from -10 to 10.");
+  });
+
+  it("an edit checks the name and URL only when they were changed (an older name stays editable)", () => {
+    const base = { ...initialRepoForm(data, REPO), name: "old name" };
+    expect(repoFormProblems(base, base, REPO, data.defaults)).toEqual({});
+    expect(repoFormProblems({ ...base, name: "" }, base, REPO, data.defaults).name).toBe("Enter a repository name.");
+  });
+
+  it("a credential only with a per-repo token or deploy key", () => {
+    const found = repoFormProblems({ ...ok, credential_type: "global", credential_value: "x" }, ok, null, data.defaults);
+    expect(found.credential_value).toMatch(/per-repo token or deploy key/);
+  });
+});
+
+describe("the server's answers about a repository's fields", () => {
+  // Act-CI's own checks answer 422 with only a message (ValidationApiError); FastAPI's, with fields.
+  const err = (status: number, detail: string, fields?: unknown) => new ApiError(status, detail, "invalid_request", fields);
+
+  it("go under the field they're about, in plain words", () => {
+    expect(repoServerProblem(err(422, "Repo name must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"))).toEqual({
+      field: "name",
+      problem: expect.not.stringMatching(/\^|\$/),
+    });
+    expect(repoServerProblem(err(422, "Repository 'api' already exists"))).toEqual({ field: "name", problem: "Repository 'api' already exists" });
+    expect(repoServerProblem(err(422, "git_url must be an https://, ssh://, or git@ repository URL"))?.field).toBe("git_url");
+    expect(repoServerProblem(err(422, "timeout_seconds must be between 1 and 86400"))?.field).toBe("timeout_seconds");
+    expect(repoServerProblem(err(422, "Priority must be between -10 and 10"))?.field).toBe("queue_priority");
+    expect(repoServerProblem(err(422, "Allowed private networks: bad"))?.field).toBe("job_allowed_networks");
+  });
+
+  it("a 422's fields: 'Invalid request' alone never shows", () => {
+    const tooLong = err(422, "Invalid request", [{ loc: ["body", "name"], msg: "String should have at most 128 characters", type: "string_too_long" }]);
+    expect(repoServerProblem(tooLong)).toEqual({ field: "name", problem: "Repository names are at most 128 characters." });
+    const url = err(422, "Invalid request", [{ loc: ["body", "git_url"], msg: "String should have at most 2048 characters", type: "string_too_long" }]);
+    expect(repoServerProblem(url)).toEqual({ field: "git_url", problem: "The Git clone URL is at most 2048 characters." });
+  });
+
+  it("anything else stays with the form's own message", () => {
+    expect(repoServerProblem(err(500, "boom"))).toBeNull();
+    expect(repoServerProblem(new Error("x"))).toBeNull();
   });
 });

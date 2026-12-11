@@ -6,11 +6,11 @@
 // every line, jumps to each match and highlights it). Every log has Open as text (the whole log as
 // text/plain, for the browser's find and save) and Copy log; a short log is all on the page, so
 // the browser's own find finds everything in it. Terminal colours show as colours, and other
-// escape codes are left out of what's shown, found and copied (lib/ansi.ts).
+// escape codes are left out of what's shown, found and copied (ansi.ts).
 
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ansiSegments, hasEscapes, markSegments, pieceSegments, stripAnsi, type Segment } from "../../lib/ansi";
-import { firstAtOrAfter, markPieces, stepMatch, useLogFind } from "../../lib/logFind";
+import { ansiSegments, hasEscapes, markSegments, pieceSegments, stripAnsi, type Segment } from "./ansi";
+import { firstAtOrAfter, markPieces, stepMatch, useLogFind } from "./logFind";
 import { visibleLineCount } from "../../lib/logMerge";
 import { formatCount, plural } from "../../lib/runFormat";
 

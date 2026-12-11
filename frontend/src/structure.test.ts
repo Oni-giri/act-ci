@@ -66,6 +66,17 @@ describe("pages and components (rule 6)", () => {
     expect(readFileSync(join(SRC, "..", "index.html"), "utf8")).not.toMatch(/<style[\s>]|\sstyle=/);
   });
 
+  it("every form checks what's typed itself (noValidate): no browser pop-ups, problems under their fields", () => {
+    let forms = 0;
+    for (const file of [...sourceFiles("pages"), ...sourceFiles("components")]) {
+      for (const tag of readFileSync(file, "utf8").match(/<form\b(?:=>|[^>])*>/g) ?? []) {
+        forms += 1;
+        expect(tag, file).toMatch(/\snoValidate[\s>]/);
+      }
+    }
+    expect(forms).toBeGreaterThan(10);
+  });
+
   it("style every link: an Omakase class, never the browser's default blue", () => {
     for (const file of [...sourceFiles("pages"), ...sourceFiles("components")]) {
       const text = readFileSync(file, "utf8");

@@ -29,13 +29,15 @@ import {
 } from "./auth";
 import { browser } from "./browser";
 import { BUILD_HEADER, noteServerBuild } from "./build";
-import { takeEarlyRead, untilAborted } from "./earlyReads";
+import { dropEarlyReads, notePreloadUsed, takeEarlyRead, unusedPreloads, untilAborted } from "./earlyReads";
 
 export const API_BASE = "/admin/api";
 export const CSRF_HEADER = "X-CSRF-Token";
 export const CSRF_INVALID = "csrf_invalid";
 export const ORIGIN_REJECTED = "origin_rejected";
 export const SIGNING_OUT = "signing_out";
+/** A successful answer that isn't the JSON Act-CI sends: a proxy's web page, or a cut-off body. */
+export const NOT_JSON = "not_json";
 
 // ---- Types generated from the server's schema (src/api/types.ts) ----
 
@@ -197,22 +199,46 @@ async function send(
   if (token !== null) headers[CSRF_HEADER] = token;
   // A plain read src/early.ts already started (Firefox and WebKit's first load): the same request,
   // sent while the app's code loaded, with the ticket it got then (lib/earlyReads.ts).
-  const early = method === "GET" && token === null && body === undefined ? takeEarlyRead(API_BASE + path) : undefined;
+  const plainRead = method === "GET" && token === null && body === undefined;
+  const early = plainRead ? takeEarlyRead(API_BASE + path) : undefined;
+  // Chromium hands this request the preload index.html asked for, if any (earlyReads.ts).
+  if (plainRead) notePreloadUsed(API_BASE + path);
   const ticket = early ? early.ticket : requestTicket();
   const response = await (early
     ? untilAborted(early.response, init.signal)
-    : deps.fetch(API_BASE + path, {
-        method,
-        headers,
-        body,
-        credentials: "same-origin",
-        // fetch can't follow a login proxy's redirect to another address; see onLoginRedirect.
-        redirect: "manual",
-        cache: "no-store",
-        signal: init.signal,
-      }));
+    : deps.fetch(API_BASE + path, fetchInit(method, headers, body, init.signal)));
   noteServerBuild(response.headers.get(BUILD_HEADER));
   return { response, ticket };
+}
+
+function fetchInit(method: string, headers: Record<string, string>, body: string | undefined, signal: AbortSignal | undefined): RequestInit {
+  return {
+    method,
+    headers,
+    body,
+    credentials: "same-origin",
+    // fetch can't follow a login proxy's redirect to another address; see onLoginRedirect.
+    redirect: "manual",
+    cache: "no-store",
+    signal,
+  };
+}
+
+/**
+ * The first load is done (main.tsx): the reads src/early.ts started that it didn't take are
+ * dropped, and Chromium's preloaded reads it never made are used up, their answers thrown away
+ * (lib/earlyReads.ts). So no later request, after an error or a navigation, gets an old answer.
+ * Using up a preload sends nothing: the browser already has its answer.
+ */
+export function endFirstLoad(deps: ApiDeps = browserDeps()): void {
+  dropEarlyReads();
+  for (const url of unusedPreloads()) {
+    // Exactly the app's own read (send), or the browser wouldn't match it to the preload.
+    deps.fetch(url, fetchInit("GET", { Accept: "application/json" }, undefined, undefined)).then(
+      (response) => void response.body?.cancel().catch(() => undefined),
+      () => undefined,
+    );
+  }
 }
 
 async function readResponse<T>({ response, ticket }: Sent, method: string, init: ApiRequestInit, deps: ApiDeps): Promise<T> {
@@ -236,12 +262,34 @@ async function readResponse<T>({ response, ticket }: Sent, method: string, init:
     );
   }
   if (!response.ok) throw handleError(await toApiError(response), ticket);
-  const data = response.status === 204 ? undefined : await response.json();
+  const data = response.status === 204 ? undefined : await readJson(response);
   // The server took this tab's login. A request sent before the login ended can still answer
   // afterwards, but its ticket is older than the 401's, so it changes nothing (auth.ts).
   noteSignedIn(ticket);
   init.onTicket?.(ticket);
   return data as T;
+}
+
+/**
+ * The body's JSON. A 200 that isn't JSON comes from something in front of Act-CI (a proxy's login
+ * or error page) or was cut off: say so in plain words, never the parser's message.
+ */
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (failure) {
+    // WebKit throws a DOMException named SyntaxError, the others a SyntaxError. Anything else (the
+    // connection broke, an abort) stays as it is.
+    if ((failure as { name?: unknown } | null)?.name !== "SyntaxError") throw failure;
+    const page = (response.headers.get("Content-Type") ?? "").toLowerCase().includes("text/html");
+    throw new ApiError(
+      response.status,
+      page
+        ? "Act-CI's address answered with a web page instead of Act-CI's data, often a proxy's login page. Reload the page to sign in again, then try again."
+        : "Act-CI's answer couldn't be read: it may have been cut off on the way. Try again.",
+      NOT_JSON,
+    );
+  }
 }
 
 /**
