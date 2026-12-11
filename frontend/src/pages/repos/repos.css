@@ -173,23 +173,6 @@
   align-items: center;
 }
 
-/* Tables scroll inside their own box, never the page (390 px). Keyboard users reach it too. */
-.act-rp-scroll {
-  position: relative;
-  overflow-x: auto;
-  max-width: 100%;
-}
-
-.act-rp-scroll:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.act-rp-table td,
-.act-rp-table th {
-  vertical-align: middle;
-}
-
 .act-rp-nowrap {
   white-space: nowrap;
 }
@@ -213,13 +196,57 @@
   overflow-wrap: anywhere;
 }
 
-.act-rp-table .act-rp-url {
-  max-width: 280px;
+.act-rp-image {
+  max-width: 11rem;
 }
 
-.act-rp-image {
-  max-width: 230px;
+/* Under a repository's name: its credential, then its clone URL (cut with an ellipsis). */
+.act-rp-cred-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.act-rp-cred-line > .om-mark {
+  flex: none;
+}
+
+.act-rp-cred-line > .act-rp-url {
+  min-width: 0;
+}
+
+/* "2 key(s) · 1 default branch only" on two lines rather than one wide column. */
+/* A schedule's last run: its id cut with an ellipsis, and what came of it on a few lines. */
+.act-rp-last {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.act-rp-last-run {
+  max-width: 9rem;
+  min-width: 0;
+}
+
+.act-rp-result {
+  max-width: 13rem;
+}
+
+.act-rp-secrets {
+  display: inline-block;
+  width: 8rem;
   white-space: normal;
+}
+
+/* Repositories' five row actions: two lines in the table, so its other columns fit. */
+@container act-tw (min-width: 640px) {
+  .act-rp-acts {
+    flex-wrap: wrap;
+    width: 15.5rem;
+  }
 }
 
 .act-rp-right {
@@ -262,8 +289,18 @@
 }
 
 .act-rp-proj {
+  max-width: 100%;
   font-weight: 500;
   color: var(--ink);
+}
+
+/* Its square keeps its size beside a long name, which is cut with an ellipsis. */
+.act-rp-proj::before {
+  flex: none;
+}
+
+.act-rp-proj > .act-clip {
+  min-width: 0;
 }
 
 .act-rp-proj-sky {
@@ -278,20 +315,17 @@
   --p: var(--project-amber);
 }
 
+/* Schedules' fields in the table (the workflow takes the room left). */
 .act-rp-fld-cron {
-  min-width: 9em;
+  min-width: 8.5em;
 }
 
 .act-rp-fld-ref {
-  min-width: 7em;
-}
-
-.act-rp-fld-wf {
-  min-width: 10em;
+  min-width: 6.5em;
 }
 
 .act-rp-fld-event {
-  min-width: 5em;
+  min-width: 6em;
 }
 
 .act-rp-focus:focus {

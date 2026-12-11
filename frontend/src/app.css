@@ -402,18 +402,6 @@ body {
   white-space: nowrap;
   vertical-align: bottom;
 }
-/* A table's last column (its row actions) stays in view while the rest scrolls sideways under it.
-   Not on phones, where it would take most of the box. */
-@media (min-width: 641px) {
-  .om-table .act-end {
-    position: sticky;
-    right: 0;
-    z-index: 1;
-    background: var(--surface);
-    box-shadow: inset 1px 0 0 var(--line-soft);
-  }
-}
-
 /* HoldAction's question after a plain click. */
 .act-hold-q {
   margin: 0;

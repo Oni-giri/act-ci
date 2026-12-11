@@ -100,10 +100,6 @@
   color: var(--ink);
 }
 
-.act-adm-token-name {
-  max-width: 220px;
-}
-
 .act-adm-actions {
   display: flex;
   justify-content: flex-end;
@@ -111,22 +107,34 @@
   flex-wrap: wrap;
 }
 
-/* A table scrolls inside its own box, never the page. Relative, so visually hidden labels
-   (position: absolute) stay inside it instead of widening the page. */
-.act-adm-scroll {
-  position: relative;
-  overflow-x: auto;
-  max-width: 100%;
-  -webkit-overflow-scrolling: touch;
+/* Cut with an ellipsis in their tables (the whole in a title). */
+.act-adm-from {
+  max-width: 11rem;
 }
 
-.act-adm-scroll:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+.act-adm-gh {
+  max-width: 13rem;
 }
 
-.act-adm .om-table .act-adm-right {
-  text-align: right;
+.act-adm-audit-token {
+  max-width: 9rem;
+}
+
+.act-adm-approver-name {
+  max-width: 8rem;
+}
+
+/* A row's form on a phone card: its field takes the line, the button wraps under it if need be. */
+@container act-tw (max-width: 639px) {
+  .act-tw .act-adm-inline-form {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .act-tw .act-adm-approver {
+    flex: 1 1 8rem;
+    width: auto;
+  }
 }
 
 .act-adm-mono-sm {

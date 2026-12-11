@@ -3,7 +3,8 @@
 
 import { useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { AdminHeader, AdminPage, RoleLabel, TableScroll } from "../../components/AdminParts";
+import { AdminHeader, AdminPage, RoleLabel } from "../../components/AdminParts";
+import { TableBox } from "../../components/TableBox";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import {
@@ -19,7 +20,7 @@ import {
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
 import { usePageTitle } from "../../lib/page";
-import { EmptyState, RatioBar, Segmented, StatTile } from "../../omakase";
+import { cx, EmptyState, RatioBar, Segmented, StatTile } from "../../omakase";
 
 const OUTCOME_CLASS: Record<ActivityEntry["outcome"], string> = {
   allowed: "om-st om-st-ok",
@@ -115,15 +116,28 @@ function Totals({ data }: { data: ActivityPage }) {
   );
 }
 
-function Target({ entry }: { entry: ActivityEntry }) {
+/** The run (a link) or repository a call was about; `clip` cuts it with an ellipsis, whole in its title. */
+function Target({ entry, clip = false }: { entry: ActivityEntry; clip?: boolean }) {
   if (entry.run_id) {
     return (
-      <AppLink className="om-link" href={`/runs/${encodeURIComponent(entry.run_id)}`}>
+      <AppLink
+        className={cx("om-link", clip && "act-clip")}
+        href={`/runs/${encodeURIComponent(entry.run_id)}`}
+        title={clip ? entry.run_id : undefined}
+      >
         {entry.run_id}
       </AppLink>
     );
   }
-  if (entry.repo_name) return <>{entry.repo_name}</>;
+  if (entry.repo_name) {
+    return clip ? (
+      <span className="act-clip" title={entry.repo_name}>
+        {entry.repo_name}
+      </span>
+    ) : (
+      <>{entry.repo_name}</>
+    );
+  }
   return <span className="act-adm-muted">—</span>;
 }
 
@@ -133,47 +147,66 @@ function AuditTable({ entries }: { entries: ActivityEntry[] }) {
   return (
     <section className="om-card act-adm-flush" aria-label="Audit table">
       {entries.length ? (
-        <TableScroll label="Audit log entries">
-          <table className="om-table">
-            <thead>
-              <tr>
-                <th scope="col">Event</th>
-                <th scope="col">Surface</th>
-                <th scope="col">Token</th>
-                <th scope="col">Role</th>
-                <th scope="col">Action</th>
-                <th scope="col">Target</th>
-                <th scope="col">Outcome</th>
-                <th scope="col">Time (UTC)</th>
+        <TableBox label="Audit log entries">
+          <thead>
+            <tr>
+              <th scope="col" className="act-c-opt">
+                Event
+              </th>
+              <th scope="col" className="act-c-opt">
+                Surface
+              </th>
+              <th scope="col">Token</th>
+              <th scope="col" className="act-c-opt">
+                Role
+              </th>
+              <th scope="col">Action</th>
+              <th scope="col" className="act-c-fill">
+                Target
+              </th>
+              <th scope="col">Outcome</th>
+              <th scope="col">Time (UTC)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.map((row) => (
+              <tr key={row.id}>
+                <td className="act-adm-time act-c-opt" data-label="Event">
+                  #{row.id}
+                </td>
+                <td className="act-c-opt" data-label="Surface">
+                  <span className={row.source === "mcp" ? "om-mark om-l-feat" : "om-mark om-m-all"}>{row.source}</span>
+                </td>
+                <td className="act-adm-mono-sm" data-label="Token">
+                  <span className="act-clip act-adm-audit-token" title={row.token_name}>
+                    {row.token_name}
+                  </span>
+                </td>
+                <td className="act-c-opt" data-label="Role">
+                  <RoleLabel role={row.role ?? ""} />
+                </td>
+                <td className="act-adm-mono-sm" data-label="Action">
+                  {row.action}
+                </td>
+                <td className="act-adm-mono-sm act-c-fill" data-label="Target">
+                  <Target entry={row} clip />
+                </td>
+                <td data-label="Outcome">
+                  <span className={OUTCOME_CLASS[row.outcome]}>
+                    <span className="act-adm-mono-sm">{row.result}</span>
+                    <span className="om-sr"> ({row.outcome})</span>
+                  </span>
+                </td>
+                <td className="act-adm-time" data-label="Time (UTC)">
+                  {/* To the second; the exact time is in the title. */}
+                  <time dateTime={row.created_at} title={row.created_at}>
+                    {row.created_at.replace("T", " ").slice(0, 19)}
+                  </time>
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {entries.map((row) => (
-                <tr key={row.id}>
-                  <td className="act-adm-time">#{row.id}</td>
-                  <td>
-                    <span className={row.source === "mcp" ? "om-mark om-l-feat" : "om-mark om-m-all"}>{row.source}</span>
-                  </td>
-                  <td className="act-adm-mono-sm">{row.token_name}</td>
-                  <td>
-                    <RoleLabel role={row.role ?? ""} />
-                  </td>
-                  <td className="act-adm-mono-sm">{row.action}</td>
-                  <td className="act-adm-mono-sm">
-                    <Target entry={row} />
-                  </td>
-                  <td>
-                    <span className={OUTCOME_CLASS[row.outcome]}>
-                      <span className="act-adm-mono-sm">{row.result}</span>
-                      <span className="om-sr"> ({row.outcome})</span>
-                    </span>
-                  </td>
-                  <td className="act-adm-time">{row.created_at}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableScroll>
+            ))}
+          </tbody>
+        </TableBox>
       ) : (
         <div className="act-adm-padded">
           <EmptyState>{EMPTY}</EmptyState>

@@ -22,18 +22,6 @@ export function AdminPage({ wide, children }: { wide?: boolean; children: ReactN
   return <div className={cx("act-adm", wide && "act-adm-wide")}>{children}</div>;
 }
 
-/**
- * A table that scrolls sideways inside its own box, never the page (no sideways page scroll at
- * 390 px). It's focusable so keyboard users can scroll it too.
- */
-export function TableScroll({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="act-adm-scroll" role="region" aria-label={label} tabIndex={0}>
-      {children}
-    </div>
-  );
-}
-
 export function RoleLabel({ role }: { role: string }) {
   if (role === "operator") {
     return (

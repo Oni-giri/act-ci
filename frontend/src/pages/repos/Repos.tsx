@@ -9,7 +9,8 @@ import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { HoldAction } from "../../components/HoldAction";
-import { PageHead, ScrollTable } from "../../components/repos/RepoParts";
+import { PageHead } from "../../components/repos/RepoParts";
+import { TableBox } from "../../components/TableBox";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
@@ -782,45 +783,51 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
         <span className="om-hint act-rp-meta">{data.repos.length} configured</span>
       </div>
       {data.repos.length ? (
-        <ScrollTable label="Configured repositories table">
+        <TableBox label="Configured repositories table" className="act-rp-table">
           <thead>
             <tr>
-              <th>Repository</th>
-              <th>Credential</th>
-              <th>Runner image</th>
-              <th>Timeout</th>
-              <th>Queue</th>
-              <th>Secrets</th>
-              <th className="act-rp-right act-end">Actions</th>
+              <th className="act-c-fill">Repository</th>
+              <th>Runner</th>
+              <th className="act-c-opt">Queue</th>
+              <th className="act-c-opt">Secrets</th>
+              <th className="act-c-act">Actions</th>
             </tr>
           </thead>
           <tbody>
             {data.repos.map((r) => (
               <tr key={r.id}>
-                <td>
-                  {/* The clone URL under the name keeps the actions in view at 1280 px. */}
+                <td className="act-c-fill">
+                  {/* The name, cut with an ellipsis when long (whole in its title), over its credential
+                      and clone URL. */}
                   <span className="act-stack">
-                    <span className={`om-proj act-rp-proj act-rp-proj-${r.color}`}>{r.name}</span>
-                    <span className="om-mono act-rp-url act-clip" title={r.git_url}>
-                      {r.git_url}
+                    <span className={`om-proj act-rp-proj act-rp-proj-${r.color}`}>
+                      <span className="act-clip" title={r.name}>
+                        {r.name}
+                      </span>
+                    </span>
+                    <span className="act-rp-cred-line">
+                      <CredentialMark repo={r} connected={data.git_connection.configured} />
+                      <span className="om-mono act-rp-url act-clip" title={r.git_url}>
+                        {r.git_url}
+                      </span>
                     </span>
                   </span>
                 </td>
-                <td>
-                  <CredentialMark repo={r} connected={data.git_connection.configured} />
-                </td>
-                <td className="om-mono act-rp-xsmall">
-                  <span className="act-rp-cell-marks act-rp-image">
-                    <span className="act-clip" title={r.default_image}>
+                <td data-label="Runner">
+                  {/* The image over its timeout and options. */}
+                  <span className="act-stack">
+                    <span className="om-mono act-rp-xsmall act-rp-image act-clip" title={r.default_image}>
                       {r.default_image}
                     </span>
-                    {allowDind && r.allow_dind ? <Mark kind="feature">dind</Mark> : null}
-                    {r.reuse_max_age_hours ? <Mark kind="all">reuse {r.reuse_max_age_hours}h</Mark> : null}
-                    {r.runner_build !== "off" ? <Mark kind="feature">builds image</Mark> : null}
+                    <span className="act-rp-cell-marks act-line-2">
+                      <span className="om-mono act-rp-num">{r.timeout_seconds} s timeout</span>
+                      {allowDind && r.allow_dind ? <Mark kind="feature">dind</Mark> : null}
+                      {r.reuse_max_age_hours ? <Mark kind="all">reuse {r.reuse_max_age_hours}h</Mark> : null}
+                      {r.runner_build !== "off" ? <Mark kind="feature">builds image</Mark> : null}
+                    </span>
                   </span>
                 </td>
-                <td className="om-mono act-rp-small act-rp-num act-rp-nowrap">{r.timeout_seconds} s</td>
-                <td className="act-rp-small act-rp-nowrap">
+                <td className="act-c-opt act-rp-small" data-label="Queue">
                   <span className="act-rp-cell-marks">
                     {r.max_active_runs == null && !r.queue_priority && !r.cancel_outdated_branches ? (
                       <span className="act-rp-subtle">default</span>
@@ -832,18 +839,18 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                     {r.cancel_outdated_branches ? <Mark kind="feature">cancels outdated</Mark> : null}
                   </span>
                 </td>
-                <td className="act-rp-num act-rp-nowrap">
+                <td className="act-c-opt act-rp-num" data-label="Secrets">
                   {r.secret_keys.length ? (
-                    <>
+                    <span className="act-rp-secrets">
                       {r.secret_keys.length} key(s)
                       {r.default_branch_secret_keys.length ? ` · ${r.default_branch_secret_keys.length} default branch only` : ""}
-                    </>
+                    </span>
                   ) : (
                     <span className="act-rp-subtle">0 keys</span>
                   )}
                 </td>
-                <td className="act-rp-right act-end">
-                  <span className="act-rp-row-actions">
+                <td className="act-c-act">
+                  <span className="act-acts act-rp-acts">
                     <ActionButton size="sm" off={runHead.pending} onClick={() => onRun(r)} aria-label={`Run HEAD of ${r.name}`}>
                       {runHead.pending && runHead.running === r.id ? "Starting…" : "Run HEAD"}
                     </ActionButton>
@@ -879,7 +886,7 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
               </tr>
             ))}
           </tbody>
-        </ScrollTable>
+        </TableBox>
       ) : (
         <div className="act-rp-pad-top">
           <div className="om-empty">No repositories configured yet. Fill in the form above to register your first Git repository.</div>

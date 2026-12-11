@@ -5,7 +5,8 @@ import { type FormEvent, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { ActionButton } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
-import { AdminCard, AdminHeader, AdminPage, TableScroll } from "../../components/AdminParts";
+import { AdminCard, AdminHeader, AdminPage } from "../../components/AdminParts";
+import { TableBox } from "../../components/TableBox";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import {
@@ -113,9 +114,8 @@ function Capacity({ data }: { data: ImpactPage }) {
           Queue and capacity
         </h2>
       </div>
-      <TableScroll label="Queue and capacity table">
-        <table className="om-table">
-          <tbody>
+      <TableBox label="Queue and capacity table">
+        <tbody>
             {rows.map(([label, value], i) => (
               <tr key={i}>
                 <th scope="row" className="act-adm-row-head">
@@ -124,9 +124,8 @@ function Capacity({ data }: { data: ImpactPage }) {
                 <td className="om-mono">{value}</td>
               </tr>
             ))}
-          </tbody>
-        </table>
-      </TableScroll>
+        </tbody>
+      </TableBox>
     </section>
   );
 }
@@ -143,30 +142,42 @@ function Cost({ data }: { data: ImpactPage }) {
             {formatRate(cost.rate_per_minute)} per minute.
           </p>
           {cost.repos.length ? (
-            <TableScroll label="Estimate by repository table">
-              <table className="om-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Repository</th>
-                    <th scope="col">Runs</th>
-                    <th scope="col">Jobs</th>
-                    <th scope="col">Minutes</th>
-                    <th scope="col">Estimate</th>
+            <TableBox label="Estimate by repository table">
+              <thead>
+                <tr>
+                  <th scope="col" className="act-c-fill">
+                    Repository
+                  </th>
+                  <th scope="col">Runs</th>
+                  <th scope="col">Jobs</th>
+                  <th scope="col">Minutes</th>
+                  <th scope="col">Estimate</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cost.repos.map((r) => (
+                  <tr key={r.repo}>
+                    <td className="act-c-fill">
+                      <span className="act-clip" title={r.repo}>
+                        {r.repo}
+                      </span>
+                    </td>
+                    <td className="om-mono" data-label="Runs">
+                      {r.runs}
+                    </td>
+                    <td className="om-mono" data-label="Jobs">
+                      {r.jobs}
+                    </td>
+                    <td className="om-mono" data-label="Minutes">
+                      {r.minutes}
+                    </td>
+                    <td className="om-mono" data-label="Estimate">
+                      {r.cost === null ? "" : formatDollars(r.cost)}
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {cost.repos.map((r) => (
-                    <tr key={r.repo}>
-                      <td>{r.repo}</td>
-                      <td className="om-mono">{r.runs}</td>
-                      <td className="om-mono">{r.jobs}</td>
-                      <td className="om-mono">{r.minutes}</td>
-                      <td className="om-mono">{r.cost === null ? "" : formatDollars(r.cost)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableScroll>
+                ))}
+              </tbody>
+            </TableBox>
           ) : null}
         </>
       ) : (

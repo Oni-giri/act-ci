@@ -80,13 +80,6 @@
   overflow-x: auto;
 }
 
-/* A little tighter than Omakase's 14 px, so the whole table fits 1280 px screens. */
-.act-runs-table th,
-.act-runs-table td {
-  padding-left: 12px;
-  padding-right: 12px;
-}
-
 .act-runs-table .act-row-link {
   cursor: pointer;
 }
@@ -103,18 +96,24 @@
 }
 
 .act-run-cell {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
-/* The repository and its marks, over the run's id: they wrap rather than widen the table. */
+.act-run-cell > .om-pri {
+  flex: none;
+}
+
+/* The repository (cut with an ellipsis when long) and its marks, over the run's id: they wrap
+   rather than widen the table. */
 .act-run-line {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
-  max-width: 200px;
+  max-width: 100%;
   white-space: normal;
 }
 
@@ -134,12 +133,9 @@
   gap: 4px;
 }
 
-.act-runs-table .act-ref {
-  max-width: 190px;
-}
-
+.act-runs-table .act-ref,
 .act-runs-table .act-line-2.act-clip {
-  max-width: 190px;
+  max-width: 150px;
 }
 
 .act-run-id {
@@ -188,10 +184,6 @@
   font-size: 12.5px;
   color: var(--ink-subtle);
   font-variant-numeric: tabular-nums;
-}
-
-.act-runs-table .act-end {
-  text-align: right;
 }
 
 .act-ratio-84 {

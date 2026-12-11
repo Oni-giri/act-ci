@@ -5,6 +5,7 @@ import { useSearchParams } from "react-router";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { PageLoading } from "../../components/Loading";
+import { TableBox } from "../../components/TableBox";
 import { UtcTime } from "../../components/UtcTime";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
@@ -197,6 +198,7 @@ function RunsCard({ data, repo, status, loading }: { data: RunsList; repo: strin
   ];
   const pendingRepo = repo;
   const pendingStatus = status;
+  const stoppable = data.runs.some((run) => isActive(run.status));
 
   return (
     <section className="om-card act-runs-card" aria-label="Runs list" aria-busy={loading}>
@@ -263,27 +265,32 @@ function RunsCard({ data, repo, status, loading }: { data: RunsList; repo: strin
       </div>
 
       {data.runs.length > 0 ? (
-        <div className="act-table-scroll">
-          <table className={cx("om-table", "act-runs-table", loading && "act-dim")}>
-            <thead>
-              <tr>
-                <th scope="col">Run</th>
-                <th scope="col">Status</th>
-                <th scope="col">Steps</th>
-                <th scope="col">Ref</th>
-                <th scope="col">Started</th>
-                <th scope="col" className="act-end">
+        <TableBox label="Workflow runs table" className={cx("act-runs-table", loading && "act-dim")}>
+          <thead>
+            <tr>
+              <th scope="col" className="act-c-fill">
+                Run
+              </th>
+              <th scope="col">Status</th>
+              <th scope="col" className="act-c-opt">
+                Steps
+              </th>
+              <th scope="col">Ref</th>
+              <th scope="col">Started</th>
+              {/* Only while a run can be stopped: no empty column otherwise. */}
+              {stoppable ? (
+                <th scope="col" className="act-c-act">
                   <span className="om-sr">Actions</span>
                 </th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.runs.map((run) => (
-                <RunRow key={run.id} run={run} steps={data.step_summaries[run.id]} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+              ) : null}
+            </tr>
+          </thead>
+          <tbody>
+            {data.runs.map((run) => (
+              <RunRow key={run.id} run={run} steps={data.step_summaries[run.id]} stoppable={stoppable} />
+            ))}
+          </tbody>
+        </TableBox>
       ) : (
         <div className="act-empty-wrap">
           <div className="om-empty">
@@ -335,7 +342,16 @@ function useRowOpen(href: string) {
   };
 }
 
-function RunRow({ run, steps }: { run: Run; steps: RunsList["step_summaries"][string] | undefined }) {
+function RunRow({
+  run,
+  steps,
+  stoppable,
+}: {
+  run: Run;
+  steps: RunsList["step_summaries"][string] | undefined;
+  /** The table has a column for Stop buttons. */
+  stoppable: boolean;
+}) {
   const href = runHref(run.id);
   const open = useRowOpen(href);
   const s = steps ?? { passed: 0, failed: 0, total: 0 };
@@ -344,7 +360,7 @@ function RunRow({ run, steps }: { run: Run; steps: RunsList["step_summaries"][st
   useFocusStaysInList(row);
   return (
     <tr ref={row} className="act-row-link" onClick={open.onClick} onAuxClick={open.onAuxClick}>
-      <td>
+      <td className="act-c-fill">
         <div className="act-run-cell">
           <span
             className={cx("om-pri", failedLike ? "om-pri-urgent" : run.status === "running" ? "om-pri-high" : "om-pri-low")}
@@ -353,18 +369,20 @@ function RunRow({ run, steps }: { run: Run; steps: RunsList["step_summaries"][st
           />
           <div className="act-stack">
             <span className="act-run-line">
-              <span className="act-run-repo">{run.repo}</span>
+              <span className="act-run-repo act-clip" title={run.repo}>
+                {run.repo}
+              </span>
               {run.group ? <span className="om-mark om-m-all om-mono">{run.group}</span> : null}
               {run.private ? <span className="om-mark om-m-sealed">Private</span> : null}
               {run.has_overlay ? <span className="om-mark om-l-feat">overlay</span> : null}
             </span>
-            <AppLink href={href} className="om-mono act-run-id">
+            <AppLink href={href} className="om-mono act-run-id act-clip" title={run.id}>
               {run.id}
             </AppLink>
           </div>
         </div>
       </td>
-      <td className="act-status-cell">
+      <td className="act-status-cell" data-label="Status">
         <span className={`om-st om-st-${glyphClass(run.status)}`}>{statusLabel(run.status)}</span>
         {run.partial ? (
           <span
@@ -383,21 +401,24 @@ function RunRow({ run, steps }: { run: Run; steps: RunsList["step_summaries"][st
           <div className="act-wait">{run.wait_reason}</div>
         ) : null}
       </td>
-      <td className="act-steps-cell">
+      <td className="act-steps-cell act-c-opt" data-label="Steps">
         <StepRatio passed={s.passed} failed={s.failed} total={s.total} />
       </td>
-      <td>
+      <td data-label="Ref">
         <div className="act-stack">
           <span className="om-mono act-cell-mono act-ref act-clip" title={run.ref}>
             {run.ref}
           </span>
-          <span className="act-line-2 act-clip" title={`Triggered by ${triggeredBy(run.triggered_by)}`}>
+          <span
+            className="act-line-2 act-clip"
+            title={`${run.commit_sha ? `${run.commit_sha.slice(0, 8)} · ` : ""}by ${triggeredBy(run.triggered_by)}`}
+          >
             {run.commit_sha ? <span className="om-mono">{run.commit_sha.slice(0, 8)} · </span> : null}
             by <span className="om-mono">{triggeredBy(run.triggered_by)}</span>
           </span>
         </div>
       </td>
-      <td className="act-started">
+      <td className="act-started" data-label="Started">
         <div className="act-stack">
           <UtcTime iso={run.started_at || run.created_at} empty="—" />
           <span className="act-line-2 act-num">
@@ -405,7 +426,7 @@ function RunRow({ run, steps }: { run: Run; steps: RunsList["step_summaries"][st
           </span>
         </div>
       </td>
-      <td className="act-end">{isActive(run.status) ? <StopButton runId={run.id} /> : null}</td>
+      {stoppable ? <td className="act-c-act">{isActive(run.status) ? <StopButton runId={run.id} /> : null}</td> : null}
     </tr>
   );
 }
@@ -446,7 +467,7 @@ export function StepRatio({ passed, failed, total }: { passed: number; failed: n
 function focusAfterStop(row: Element | null, next: Element | null, previous: Element | null): HTMLElement | null {
   const inRow = (r: Element | null, stop: boolean) =>
     r?.isConnected
-      ? ((stop ? r.querySelector<HTMLElement>(".act-end button") : null) ?? r.querySelector<HTMLElement>("a.act-run-id"))
+      ? ((stop ? r.querySelector<HTMLElement>(".act-c-act button") : null) ?? r.querySelector<HTMLElement>("a.act-run-id"))
       : null;
   return inRow(row, false) ?? inRow(next, true) ?? inRow(previous, true) ?? document.getElementById(RUNS_TITLE);
 }
