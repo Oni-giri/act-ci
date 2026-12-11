@@ -2,12 +2,15 @@
 // next run in UTC and the last run, and Add schedule.
 
 import { useId, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { useParams } from "react-router";
 import { ActionError } from "../../components/ActionError";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
-import { BackToRepos, PageHead, RepoNotFound, ScrollTable } from "../../components/repos/RepoParts";
+import { BackToRepos, PageHead, RepoNotFound } from "../../components/repos/RepoParts";
+import { TableBox } from "../TableBox";
+import { FieldError, focusFirstInvalid, hasProblems, invalidProps, onlyProblems, type FieldProblems } from "../fieldErrors";
 import { UtcTime as SharedUtcTime } from "../../components/UtcTime";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
@@ -133,17 +136,16 @@ function ScheduleList({ data, repoId }: { data: RepoSchedules; repoId: string })
         </span>
       </div>
       {data.schedules.length ? (
-        <ScrollTable label="Schedules table">
+        <TableBox label="Schedules table" className="act-rp-sched">
           <thead>
             <tr>
               <th>Cron (UTC)</th>
               <th>Ref</th>
-              <th>Workflow</th>
+              <th className="act-c-fill">Workflow</th>
               <th>Event</th>
               <th>On</th>
-              <th>Next run</th>
-              <th>Last run</th>
-              <th className="act-rp-right">Actions</th>
+              <th className="act-c-opt">Runs</th>
+              <th className="act-c-act">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -158,7 +160,7 @@ function ScheduleList({ data, repoId }: { data: RepoSchedules; repoId: string })
               />
             ))}
           </tbody>
-        </ScrollTable>
+        </TableBox>
       ) : (
         <div className="act-rp-pad">
           <div className="om-empty">No schedules yet.</div>
@@ -192,13 +194,31 @@ function ScheduleRow({
     setBase(saved);
     if (!dirty) setFields(saved);
   }
-  const set = <K extends keyof ScheduleFields>(key: K, value: ScheduleFields[K]) => setFields((old) => ({ ...old, [key]: value }));
+  // Each field's problem, shown under the row and linked to its field; changing it clears it.
+  const [problems, setProblems] = useState<FieldProblems<RowField>>({});
+  const set = <K extends keyof ScheduleFields>(key: K, value: ScheduleFields[K]) => {
+    setFields((old) => ({ ...old, [key]: value }));
+    setProblems((old) => {
+      if (!(key in old)) return old;
+      const next = { ...old };
+      delete next[key as RowField];
+      return next;
+    });
+  };
   const formId = `sched-${repoId}-${schedule.id}`;
   const n = schedule.id;
+  const check = (field: RowField) => invalidProps(problems[field], `${formId}-${field}-e`);
 
-  const submit = (event: FormEvent) => {
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (save.pending) return;
+    const form = event.currentTarget;
+    const found = scheduleProblems(fields);
+    flushSync(() => setProblems(found));
+    if (hasProblems(found)) {
+      focusFirstInvalid(form);
+      return;
+    }
     save.run(
       { id: schedule.id, body: scheduleBody(fields) },
       {
@@ -213,59 +233,78 @@ function ScheduleRow({
   };
 
   return (
-    <tr>
-      <td>
-        <input form={formId} className="om-fld om-mono act-rp-fld-cron" required value={fields.cron}
-          onChange={(e) => set("cron", e.target.value)} aria-label={`Cron expression for schedule #${n}`} spellCheck={false} />
-      </td>
-      <td>
-        <input form={formId} className="om-fld om-mono act-rp-fld-ref" required value={fields.ref}
-          onChange={(e) => set("ref", e.target.value)} aria-label={`Ref for schedule #${n}`} spellCheck={false} />
-      </td>
-      <td>
-        <input form={formId} className="om-fld om-mono act-rp-fld-wf" value={fields.workflow} placeholder="All workflows"
-          onChange={(e) => set("workflow", e.target.value)} aria-label={`Workflow for schedule #${n}`} spellCheck={false} />
-      </td>
-      <td>
-        <input form={formId} className="om-fld om-mono act-rp-fld-event" value={fields.event} placeholder="push"
-          onChange={(e) => set("event", e.target.value)} aria-label={`Event for schedule #${n}`} spellCheck={false} />
-      </td>
-      <td>
-        <input form={formId} type="checkbox" className="om-chk" checked={fields.enabled}
-          onChange={(e) => set("enabled", e.target.checked)} aria-label={`Schedule #${n} is on`} />
-      </td>
-      <td className="om-mono act-rp-small act-rp-nowrap">
-        {schedule.enabled ? <UtcTime iso={schedule.next_run_at} /> : <span className="act-rp-subtle">off</span>}
-      </td>
-      <td className="act-rp-small">
-        {schedule.last_run_id ? (
-          <>
-            <AppLink href={`/runs/${encodeURIComponent(schedule.last_run_id)}`} className="om-link om-mono">
-              {schedule.last_run_id}
-            </AppLink>
-            <div className="om-hint">
-              <UtcTime iso={schedule.last_run_at} />
-            </div>
-          </>
-        ) : null}
-        {schedule.last_result ? <div className="om-hint act-rp-hint-wrap">{schedule.last_result}</div> : null}
-        {!schedule.last_run_id && !schedule.last_result ? <span className="act-rp-subtle">-</span> : null}
-      </td>
-      <td className="act-rp-right">
-        <span className="act-rp-row-actions">
-          <span className="om-hint">#{n}</span>
-          <form id={formId} onSubmit={submit} noValidate>
-            <ActionButton type="submit" size="sm" off={save.pending} aria-label={`Save schedule #${n}`}>
-              {save.pending ? "Saving…" : "Save"}
+    <>
+      <tr>
+        <td data-label="Cron (UTC)">
+          <input form={formId} className="om-fld om-mono act-rp-fld-cron" required value={fields.cron}
+            onChange={(e) => set("cron", e.target.value)} aria-label={`Cron expression for schedule #${n}`} spellCheck={false}
+            {...check("cron")} />
+        </td>
+        <td data-label="Ref">
+          <input form={formId} className="om-fld om-mono act-rp-fld-ref" required value={fields.ref}
+            onChange={(e) => set("ref", e.target.value)} aria-label={`Ref for schedule #${n}`} spellCheck={false}
+            {...check("ref")} />
+        </td>
+        <td className="act-c-fill" data-label="Workflow">
+          <input form={formId} className="om-fld om-mono" value={fields.workflow} placeholder="All workflows"
+            onChange={(e) => set("workflow", e.target.value)} aria-label={`Workflow for schedule #${n}`} spellCheck={false} />
+          {/* The Runs column's, while it's gone. */}
+          <span className="act-alt act-rp-alt">
+            <ScheduleRuns schedule={schedule} />
+          </span>
+        </td>
+        <td data-label="Event">
+          <input form={formId} className="om-fld om-mono act-rp-fld-event" value={fields.event} placeholder="push"
+            onChange={(e) => set("event", e.target.value)} aria-label={`Event for schedule #${n}`} spellCheck={false} />
+        </td>
+        <td data-label="On">
+          <input form={formId} type="checkbox" className="om-chk" checked={fields.enabled}
+            onChange={(e) => set("enabled", e.target.checked)} aria-label={`Schedule #${n} is on`} />
+        </td>
+        <td className="act-rp-small act-c-opt" data-label="Runs">
+          <ScheduleRuns schedule={schedule} />
+        </td>
+        <td className="act-c-act">
+          <span className="act-acts">
+            <span className="om-hint">#{n}</span>
+            <form id={formId} onSubmit={submit} noValidate>
+              <ActionButton type="submit" size="sm" off={save.pending} aria-label={`Save schedule #${n}`}>
+                {save.pending ? "Saving…" : "Save"}
+              </ActionButton>
+            </form>
+            <ActionButton variant="danger" size="sm" off={removeBusy} onClick={onRemove} aria-label={`Remove schedule #${n}`}>
+              {removing ? "Removing…" : "Remove"}
             </ActionButton>
-          </form>
-          <ActionButton variant="danger" size="sm" off={removeBusy} onClick={onRemove} aria-label={`Remove schedule #${n}`}>
-            {removing ? "Removing…" : "Remove"}
-          </ActionButton>
-        </span>
-      </td>
-    </tr>
+          </span>
+        </td>
+      </tr>
+      {hasProblems(problems) ? (
+        <tr>
+          <td colSpan={7} className="act-rp-error-cell">
+            <FieldError id={`${formId}-cron-e`} problem={problems.cron} />
+            <FieldError id={`${formId}-ref-e`} problem={problems.ref} />
+          </td>
+        </tr>
+      ) : null}
+    </>
   );
+}
+
+type RowField = "cron" | "ref";
+
+/** What's wrong with a schedule's cron and ref before it's sent (the server checks the rest). */
+export function scheduleProblems(fields: ScheduleFields): FieldProblems<RowField> {
+  const cron = fields.cron.trim().split(/\s+/).filter(Boolean);
+  return onlyProblems({
+    cron: !cron.length
+      ? "Enter a cron expression, for example 0 3 * * *"
+      : cron.length === 1 && cron[0]!.startsWith("@")
+        ? null
+        : cron.length !== 5
+          ? `Use 5 fields: minute hour day-of-month month day-of-week (got ${cron.length}), for example 0 3 * * *`
+          : null,
+    ref: fields.ref.trim() ? null : "Enter a branch, tag or commit to run, for example main",
+  });
 }
 
 function AddSchedule({ data, repoId }: { data: RepoSchedules; repoId: string }) {
@@ -366,5 +405,40 @@ function AddSchedule({ data, repoId }: { data: RepoSchedules; repoId: string }) 
         </div>
       </div>
     </form>
+  );
+}
+
+/** A schedule's next run over its last one (and what that last one did). */
+function ScheduleRuns({ schedule }: { schedule: Schedule }) {
+  return (
+    <span className="act-stack">
+      <span>
+        {schedule.enabled ? (
+          <>
+            Next <UtcTime iso={schedule.next_run_at} />
+          </>
+        ) : (
+          <span className="act-rp-subtle">off</span>
+        )}
+      </span>
+      {schedule.last_run_id ? (
+        <>
+          <span className="act-line-2 act-rp-last">
+            Last{" "}
+            <AppLink
+              href={`/runs/${encodeURIComponent(schedule.last_run_id)}`}
+              className="om-link om-mono act-clip act-rp-last-run"
+              title={schedule.last_run_id}
+            >
+              {schedule.last_run_id}
+            </AppLink>
+          </span>
+          <span className="act-line-2">
+            <UtcTime iso={schedule.last_run_at} />
+          </span>
+        </>
+      ) : null}
+      {schedule.last_result ? <span className="om-hint act-rp-hint-wrap act-rp-result">{schedule.last_result}</span> : null}
+    </span>
   );
 }

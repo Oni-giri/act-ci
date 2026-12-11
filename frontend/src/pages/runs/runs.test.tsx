@@ -315,6 +315,8 @@ describe("Runs: Stop run", () => {
     expect(active().tagName).toBe("A");
     expect(active().textContent).toBe("run_a");
     expect(toasts()).toEqual(["success: Run run_a stopped"]);
+    // No run left to stop: no empty actions column either.
+    expect(document.querySelectorAll("th.act-c-act, td.act-c-act")).toHaveLength(0);
   });
 
   it("keeps the focus on the button after a failure", async () => {

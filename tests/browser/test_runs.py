@@ -649,7 +649,7 @@ def test_runs_table_fits_with_its_stop_buttons_at_desktop_widths(site: Seeded, o
     page, _ = open_page(f"{site.url}/runs", viewport={"width": width, "height": 900}, wait="Workflow runs")
     table = page.locator("table.act-runs-table")
     table.locator("tbody tr").first.wait_for()
-    assert table.locator(".act-end button").count() > 0
+    assert table.locator(".act-c-act button").count() > 0
     assert _actions_out_of_view(table) == []
     assert table.evaluate("t => t.parentElement.scrollWidth <= t.parentElement.clientWidth"), "the table scrolls"
     _no_sideways_scroll(page)

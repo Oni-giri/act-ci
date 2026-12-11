@@ -14,6 +14,7 @@ import pytest
 from tests.browser.conftest import start_live_app
 from tests.browser.test_runs import Seeded, _lines, _poll, _step, _toggle, expect, open_page  # noqa: F401
 from tests.browser.test_shell import PHONE, _no_sideways_scroll, grant_clipboard
+from tests.browser.test_tables import _CHECK_JS
 
 pytestmark = pytest.mark.browser
 
@@ -110,6 +111,8 @@ def test_the_pager_fits_and_its_links_can_be_clicked_at_every_width(site: Seeded
             _visible_and_clickable(page, pager.get_by_role("link", name=name))
         # Below the table.
         assert pager.evaluate("n => n.getBoundingClientRect().top >= document.querySelector('table.act-runs-table').getBoundingClientRect().bottom - 1")
+        # And the table keeps the table pattern's promises (cards on a phone, whole controls).
+        assert page.evaluate(_CHECK_JS) == [], width
 
 
 def _box_state(box: Any) -> dict[str, float]:

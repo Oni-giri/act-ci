@@ -7,7 +7,8 @@ import { ActionError } from "../../components/ActionError";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
-import { BackToRepos, PageHead, RepoNotFound, ScrollTable } from "../../components/repos/RepoParts";
+import { BackToRepos, PageHead, RepoNotFound } from "../../components/repos/RepoParts";
+import { TableBox } from "../TableBox";
 import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import {
@@ -277,26 +278,30 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
         <span className="om-hint act-rp-meta">{workflows.length} set</span>
       </div>
       {workflows.length ? (
-        <ScrollTable label="Workflow limits table">
+        <TableBox label="Workflow limits table">
           <thead>
             <tr>
-              <th>Workflow</th>
+              <th className="act-c-fill">Workflow</th>
               <th>RAM</th>
               <th>CPUs</th>
-              <th className="act-rp-right">Actions</th>
+              <th className="act-c-act">Actions</th>
             </tr>
           </thead>
           <tbody>
             {workflows.map((w) => (
               <tr key={w.workflow}>
-                <td className="om-mono act-rp-small">{w.workflow}</td>
-                <td className="om-mono act-rp-small act-rp-nowrap">
+                <td className="om-mono act-rp-small act-c-fill">
+                  <span className="act-clip" title={w.workflow}>
+                    {w.workflow}
+                  </span>
+                </td>
+                <td className="om-mono act-rp-small act-rp-nowrap" data-label="RAM">
                   <RamText value={w.ram_mb} />
                 </td>
-                <td className="om-mono act-rp-small act-rp-nowrap">
+                <td className="om-mono act-rp-small act-rp-nowrap" data-label="CPUs">
                   <CpuText value={w.cpus} />
                 </td>
-                <td className="act-rp-right">
+                <td className="act-c-act">
                   <ActionButton size="sm" off={clear.pending} onClick={() => onClear(w.workflow)} aria-label={`Clear ${w.workflow}`}>
                     {clear.pending && clear.running?.workflow === w.workflow ? "Clearing…" : "Clear"}
                   </ActionButton>
@@ -304,7 +309,7 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
               </tr>
             ))}
           </tbody>
-        </ScrollTable>
+        </TableBox>
       ) : null}
       <form onSubmit={submit} noValidate>
         <div className="om-card-b act-rp-body">
@@ -414,36 +419,55 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
         </p>
       </div>
       {data.suggestions.length ? (
-        <ScrollTable label="Suggested RAM limits table">
+        <TableBox label="Suggested RAM limits table">
           <thead>
             <tr>
-              <th>Workflow</th>
+              <th className="act-c-fill">Workflow</th>
               <th>Event</th>
-              <th>Measured runs</th>
-              <th>Highest peak</th>
+              <th className="act-c-opt">Measured runs</th>
+              <th className="act-c-opt">Highest peak</th>
               <th>Now</th>
               <th>Suggested</th>
-              <th className="act-rp-right">Actions</th>
+              <th className="act-c-act">Actions</th>
             </tr>
           </thead>
           <tbody>
             {data.suggestions.map((sg) => (
               <tr key={`${sg.workflow ?? ""}\u0000${sg.event}`}>
-                <td className="om-mono act-rp-small">
-                  {sg.workflow ? sg.workflow : <span className="act-rp-subtle">all workflows (repository default)</span>}
+                <td className="om-mono act-rp-small act-c-fill">
+                  {sg.workflow ? (
+                    <span className="act-clip" title={sg.workflow}>
+                      {sg.workflow}
+                    </span>
+                  ) : (
+                    <span className="act-rp-subtle act-clip" title="all workflows (repository default)">
+                      all workflows (repository default)
+                    </span>
+                  )}
+                  {/* The Measured runs and Highest peak columns', while they're gone. */}
+                  <span className="act-line-2 act-alt">
+                    <span className="act-rp-cell-marks">
+                      {sg.runs} measured run(s), peak {sg.peak_mb ? `${sg.peak_mb} MB` : "-"}
+                      {sg.oom_runs ? <Mark kind="blocking">{sg.oom_runs} out of memory</Mark> : null}
+                    </span>
+                  </span>
                 </td>
-                <td className="om-mono act-rp-small">{sg.event}</td>
-                <td className="act-rp-num">
+                <td className="om-mono act-rp-small" data-label="Event">
+                  {sg.event}
+                </td>
+                <td className="act-rp-num act-c-opt" data-label="Measured runs">
                   <span className="act-rp-cell-marks">
                     {sg.runs}
                     {sg.oom_runs ? <Mark kind="blocking">{sg.oom_runs} out of memory</Mark> : null}
                   </span>
                 </td>
-                <td className="om-mono act-rp-small act-rp-nowrap">{sg.peak_mb ? `${sg.peak_mb} MB` : "-"}</td>
-                <td className="om-mono act-rp-small act-rp-nowrap">
+                <td className="om-mono act-rp-small act-rp-nowrap act-c-opt" data-label="Highest peak">
+                  {sg.peak_mb ? `${sg.peak_mb} MB` : "-"}
+                </td>
+                <td className="om-mono act-rp-small act-rp-nowrap" data-label="Now">
                   {sg.current_ram_mb != null ? `${sg.current_ram_mb} MB (${sg.current_source})` : "none"}
                 </td>
-                <td className="om-mono act-rp-small">
+                <td className="om-mono act-rp-small" data-label="Suggested">
                   {sg.ready ? `${sg.suggested_ram_mb} MB` : <span className="act-rp-subtle">needs {sg.runs_needed} more</span>}
                   {sg.oom_warning ? (
                     <div className="om-hint act-rp-hint-wrap">
@@ -454,7 +478,7 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
                     <div className="om-hint act-rp-hint-wrap">More than the server's RAM budget, so it can't be saved.</div>
                   ) : null}
                 </td>
-                <td className="act-rp-right">
+                <td className="act-c-act">
                   {sg.ready && !sg.over_budget && !sg.same_as_current ? (
                     <ActionButton
                       size="sm"
@@ -471,7 +495,7 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
               </tr>
             ))}
           </tbody>
-        </ScrollTable>
+        </TableBox>
       ) : (
         <div className="act-rp-pad">
           <div className="om-empty">No measured runs yet.</div>

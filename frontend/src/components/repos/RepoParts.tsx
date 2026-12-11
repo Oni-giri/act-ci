@@ -24,18 +24,6 @@ export function BackToRepos() {
   );
 }
 
-/**
- * A table that scrolls sideways inside its own box (never the page, at 390 px). It can take
- * focus, so keyboard users can scroll it too.
- */
-export function ScrollTable({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="act-rp-scroll" role="region" aria-label={label} tabIndex={0}>
-      <table className="om-table act-rp-table">{children}</table>
-    </div>
-  );
-}
-
 /** The repository id in the address can't be one, or the server doesn't know it. */
 export function RepoNotFound() {
   return (

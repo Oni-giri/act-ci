@@ -295,10 +295,10 @@ def test_hold_to_revoke_asks_on_a_click_and_a_mouse_hold_does_not(admin_app: Liv
     question = page.get_by_role("dialog", name="Revoke token click-op?")
     question.wait_for()
     assert "It stops working at once" in question.inner_text()
-    # Above the table: its Revoke button is what shows there, and no row's sticky action button
-    # shows above the backdrop.
+    # Above the table: its Revoke button is what shows there, and no row's action button shows
+    # above the backdrop.
     assert page.evaluate(_PAINTED_JS, list(_centre(question.get_by_role("button", name="Revoke")))) == "dialog:Revoke"
-    for other in page.locator("td.act-end button.om-hold").all():
+    for other in page.locator("td.act-c-act button.om-hold").all():
         assert not page.evaluate(_PAINTED_JS, list(_centre(other))).startswith("BUTTON:")
     assert question.locator(".act-hold-q").evaluate("el => el.scrollWidth <= el.clientWidth")
     wait_js(page, "document.activeElement && document.activeElement.textContent === 'Cancel'")
@@ -341,14 +341,14 @@ def test_token_and_fork_commit_actions_are_in_view_at_desktop_widths(admin_app: 
     _no_sideways_scroll(page)
 
 
-def test_tokens_table_scrolls_inside_its_box_at_390px(admin_app: LiveApp, open_page: Any) -> None:
+def test_tokens_table_is_cards_at_390px(admin_app: LiveApp, open_page: Any) -> None:
+    """On a phone each token is a card: nothing to scroll sideways, its action in view."""
     page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens", viewport=PHONE)
     box = page.get_by_role("region", name="Issued tokens table")
     box.wait_for()
-    assert box.evaluate("el => el.scrollWidth > el.clientWidth")  # the table is wider: it scrolls
-    _no_sideways_scroll(page)
-    box.focus()
-    page.keyboard.press("ArrowRight")
+    assert box.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert box.locator("tbody tr").first.evaluate("tr => getComputedStyle(tr).display") == "block"
+    assert _actions_out_of_view(box.locator("table")) == []
     _no_sideways_scroll(page)
 
 

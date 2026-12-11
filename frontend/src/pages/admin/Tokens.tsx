@@ -6,7 +6,8 @@ import { flushSync } from "react-dom";
 import { useNavigation } from "react-router";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
-import { AdminHeader, AdminPage, RoleLabel, TableScroll } from "../../components/AdminParts";
+import { AdminHeader, AdminPage, RoleLabel } from "../../components/AdminParts";
+import { TableBox } from "../TableBox";
 import { HoldAction } from "../../components/HoldAction";
 import { UtcTime } from "../../components/UtcTime";
 import { PageLoading } from "../../components/Loading";
@@ -317,27 +318,29 @@ function IssuedTokens({ data }: { data: AdminTokens }) {
         <span className="om-hint act-adm-header-end">{data.tokens.length} total</span>
       </div>
       {data.tokens.length ? (
-        <TableScroll label="Issued tokens table">
-          <table className="om-table">
-            <thead>
-              <tr>
-                <th scope="col">Token</th>
-                <th scope="col">Role</th>
-                <th scope="col">Status</th>
-                <th scope="col">Queue limits</th>
-                <th scope="col">Last used</th>
-                <th scope="col" className="act-adm-right act-end">
-                  Action
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.tokens.map((token) => (
-                <TokenRow key={token.id} token={token} limits={data.limits} />
-              ))}
-            </tbody>
-          </table>
-        </TableScroll>
+        <TableBox label="Issued tokens table">
+          <thead>
+            <tr>
+              <th scope="col" className="act-c-fill">
+                Token
+              </th>
+              <th scope="col">Role</th>
+              <th scope="col">Status</th>
+              <th scope="col">Queue limits</th>
+              <th scope="col" className="act-c-opt">
+                Last used
+              </th>
+              <th scope="col" className="act-c-act">
+                Action
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.tokens.map((token) => (
+              <TokenRow key={token.id} token={token} limits={data.limits} />
+            ))}
+          </tbody>
+        </TableBox>
       ) : (
         <div className="act-adm-padded">
           <EmptyState>
@@ -420,24 +423,28 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
   return (
     <>
       <tr>
-        <td>
-          {/* Its prefix under the name, so the action stays in view at 1280 px. */}
+        <td className="act-c-fill">
+          {/* The name, cut with an ellipsis when long (whole in its title), over its prefix. */}
           <span className="act-stack">
-            <span className="om-mono act-adm-strong act-clip act-adm-token-name" title={token.name}>
+            <span className="om-mono act-adm-strong act-clip" title={token.name}>
               {token.name}
             </span>
             <span className="act-adm-mono-sm act-adm-muted act-line-2">{token.token_prefix}…</span>
+            {/* The Last used column's, while it's gone. */}
+            <span className="act-line-2 act-alt">
+              Last used <UtcTime iso={token.last_used_at} empty="never" /> · created <UtcTime iso={token.created_at} date />
+            </span>
           </span>
         </td>
-        <td>
+        <td data-label="Role">
           <RoleLabel role={token.role} />
         </td>
-        <td>
+        <td data-label="Status">
           <span ref={status} tabIndex={-1} className={active ? "om-st om-st-ok" : "om-st om-st-open"}>
             {active ? "Active" : "Revoked"}
           </span>
         </td>
-        <td>
+        <td data-label="Queue limits">
           {token.role === "operator" && active ? (
             <form className="act-adm-inline-form" onSubmit={saveLimits} noValidate>
               <label className="om-sr" htmlFor={`${id}-max`}>
@@ -481,8 +488,8 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
             <span className="act-adm-muted">-</span>
           )}
         </td>
-        <td className="act-adm-time">
-          {/* Created under it, so the action stays in view at 1280 px. */}
+        <td className="act-adm-time act-c-opt" data-label="Last used">
+          {/* Created under it. */}
           <span className="act-stack">
             <UtcTime iso={token.last_used_at} empty="Never" />
             <span className="act-line-2">
@@ -490,7 +497,7 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
             </span>
           </span>
         </td>
-        <td className="act-adm-right act-end">
+        <td className="act-c-act">
           {active ? (
             // One button throughout, never disabled, so focus stays on it while the server answers.
             <HoldAction

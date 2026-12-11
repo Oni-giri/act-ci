@@ -72,6 +72,28 @@ Rules the unit tests enforce (`src/structure.test.ts`):
   appears), never on background refreshes or a change of filters. A "Skip to content" link
   comes first.
 
+## Tables
+
+Every data table uses `TableBox` (`src/pages/TableBox.tsx`, styles in
+`src/pages/table.css`), so tables behave the same everywhere:
+
+- One column (`act-c-fill`, usually the name) takes the room left and cuts its text with an
+  ellipsis (`act-clip`, the whole text in a `title`). Other columns are as wide as their content.
+- The row actions (`act-c-act`) are the last column, always whole. No sticky columns: they hid the
+  columns under them.
+- Under 940 px of box, columns marked `act-c-opt` go, and what they held shows in the row
+  instead, in an `act-alt` line (usually under the name): data never just vanishes. Under 640 px
+  (phones), each row is a card of "label value" lines, the labels from each cell's `data-label`
+  (drawn, not read: the hidden headings still name each cell), and values wrap instead of being
+  cut.
+- Any cell holding user or API text (names, refs, groups, images) must cut it (`act-clip` with a
+  `title`) or let it wrap: long unbroken strings must never widen a table.
+- The box scrolls sideways only if a table still can't fit, and never at 1024 px and up. Only
+  then can it take the focus (so keyboard users can scroll it).
+
+`tests/browser/test_tables.py` checks every table at 360 to 1920 px, light and dark, and sweeps
+the widths for any sideways scrolling.
+
 ## Commands
 
 ```bash

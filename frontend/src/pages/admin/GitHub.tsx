@@ -6,7 +6,9 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
-import { AdminCard, AdminHeader, AdminPage, TableScroll } from "../../components/AdminParts";
+import { AdminCard, AdminHeader, AdminPage } from "../../components/AdminParts";
+import { TableBox } from "../TableBox";
+import { UtcTime } from "../../components/UtcTime";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import {
@@ -78,26 +80,24 @@ function Waiting({ commits }: { commits: PrCommit[] }) {
         a new approval.
       </p>
       {commits.length ? (
-        <TableScroll label="Waiting commits table">
-          <table className="om-table">
-            <thead>
-              <tr>
-                <th scope="col">Repository</th>
-                <th scope="col">Pull request</th>
-                <th scope="col">From</th>
-                <th scope="col">Commit</th>
-                <th scope="col" className="act-adm-right act-end">
-                  Approve
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {commits.map((c) => (
-                <WaitingRow key={c.id} commit={c} />
-              ))}
-            </tbody>
-          </table>
-        </TableScroll>
+        <TableBox label="Waiting commits table">
+          <thead>
+            <tr>
+              <th scope="col" className="act-c-fill">
+                Repository
+              </th>
+              <th scope="col">Pull request</th>
+              <th scope="col" className="act-c-act">
+                Approve
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {commits.map((c) => (
+              <WaitingRow key={c.id} commit={c} />
+            ))}
+          </tbody>
+        </TableBox>
       ) : (
         <EmptyState>Nothing waiting.</EmptyState>
       )}
@@ -105,12 +105,27 @@ function Waiting({ commits }: { commits: PrCommit[] }) {
   );
 }
 
+/** Where a commit comes from, whole (never cut: whoever approves a fork's commit must be able to
+ * read where it comes from, on touch screens too), under the repository's name, where the row has
+ * the most room. */
 function From({ commit }: { commit: PrCommit }) {
   return (
-    <>
-      {commit.head_repo || "(deleted fork)"}
-      {commit.head_ref ? `:${commit.head_ref}` : ""}
-    </>
+    <span className="act-adm-from">
+      from{" "}
+      <span className="act-adm-mono-sm">
+        {commit.head_repo || "(deleted fork)"}
+        {commit.head_ref ? `:${commit.head_ref}` : ""}
+      </span>
+    </span>
+  );
+}
+
+function Commit({ sha }: { sha: string }) {
+  return (
+    <span className="act-adm-mono-sm act-line-2">
+      <span className="om-sr">commit </span>
+      <span title={sha}>{sha.slice(0, 12)}</span>
+    </span>
   );
 }
 
@@ -146,15 +161,22 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
   return (
     <>
       <tr ref={row}>
-        <td>{commit.repo_name}</td>
-        <td className="om-mono">#{commit.pr_number}</td>
-        <td className="act-adm-mono-sm">
-          <From commit={commit} />
+        <td className="act-c-fill">
+          <span className="act-stack">
+            <span className="act-clip" title={commit.repo_name}>
+              {commit.repo_name}
+            </span>
+            <From commit={commit} />
+          </span>
         </td>
-        <td className="act-adm-mono-sm">
-          <span title={commit.head_sha}>{commit.head_sha.slice(0, 12)}</span>
+        <td className="om-mono" data-label="Pull request">
+          {/* The commit being approved, always beside its button. */}
+          <span className="act-stack">
+            #{commit.pr_number}
+            <Commit sha={commit.head_sha} />
+          </span>
         </td>
-        <td className="act-adm-right act-end">
+        <td className="act-c-act">
           <form className="act-adm-inline-form" onSubmit={submit} noValidate>
             <label className="om-sr" htmlFor={`${id}-name`}>
               Your name, to approve {commit.head_sha.slice(0, 12)} of pull request #{commit.pr_number}
@@ -180,7 +202,7 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
       </tr>
       {approve.error || problem ? (
         <tr>
-          <td colSpan={5} className="act-adm-error-cell">
+          <td colSpan={3} className="act-adm-error-cell">
             <FieldError id={problemId} problem={problem} />
             <ActionError error={approve.error} />
           </td>
@@ -202,26 +224,26 @@ function Repositories({ data }: { data: GitHubPage }) {
         result on its commit in GitHub.
       </p>
       {data.repos.length ? (
-        <TableScroll label="Repositories table">
-          <table className="om-table">
-            <thead>
-              <tr>
-                <th scope="col">Repository</th>
-                <th scope="col">GitHub</th>
-                <th scope="col">Run new PR commits</th>
-                <th scope="col">Post results</th>
-                <th scope="col" className="act-adm-right">
-                  <span className="om-sr">Save</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.repos.map((repo) => (
-                <RepoRow key={repo.id} repo={repo} />
-              ))}
-            </tbody>
-          </table>
-        </TableScroll>
+        <TableBox label="Repositories table">
+          <thead>
+            <tr>
+              <th scope="col" className="act-c-fill">
+                Repository
+              </th>
+              <th scope="col">GitHub</th>
+              <th scope="col">Run new PR commits</th>
+              <th scope="col">Post results</th>
+              <th scope="col" className="act-c-act">
+                <span className="om-sr">Save</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.repos.map((repo) => (
+              <RepoRow key={repo.id} repo={repo} />
+            ))}
+          </tbody>
+        </TableBox>
       ) : (
         <EmptyState>Add a repository first.</EmptyState>
       )}
@@ -255,9 +277,21 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
   return (
     <>
       <tr>
-        <td>{repo.name}</td>
-        <td className="act-adm-mono-sm">{repo.github_repo ?? "Not a github.com URL"}</td>
-        <td>
+        <td className="act-c-fill">
+          <span className="act-clip" title={repo.name}>
+            {repo.name}
+          </span>
+        </td>
+        <td className="act-adm-mono-sm" data-label="GitHub">
+          {repo.github_repo ? (
+            <span className="act-clip act-adm-gh" title={repo.github_repo}>
+              {repo.github_repo}
+            </span>
+          ) : (
+            "Not a github.com URL"
+          )}
+        </td>
+        <td data-label="Run new PR commits">
           <input
             type="checkbox"
             aria-label={`Run new PR commits for ${repo.name}`}
@@ -266,7 +300,7 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
             onChange={(e) => autoRun.set(e.target.checked)}
           />
         </td>
-        <td>
+        <td data-label="Post results">
           <input
             type="checkbox"
             aria-label={`Post results for ${repo.name}`}
@@ -275,7 +309,7 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
             onChange={(e) => statuses.set(e.target.checked)}
           />
         </td>
-        <td className="act-adm-right">
+        <td className="act-c-act">
           <ActionButton
             size="sm"
             off={!usable || save.pending}
@@ -527,52 +561,74 @@ function Recent({ commits }: { commits: PrCommit[] }) {
         </h2>
       </div>
       {commits.length ? (
-        <TableScroll label="Recent commits table">
-          <table className="om-table">
-            <thead>
-              <tr>
-                <th scope="col">Repository</th>
-                <th scope="col">PR</th>
-                <th scope="col">Commit</th>
-                <th scope="col">From</th>
-                <th scope="col">State</th>
-                <th scope="col">Approved by</th>
-                <th scope="col">Run</th>
-              </tr>
-            </thead>
-            <tbody>
-              {commits.map((c) => (
-                <tr key={c.id}>
-                  <td>{c.repo_name}</td>
-                  <td className="om-mono">#{c.pr_number}</td>
-                  <td className="act-adm-mono-sm">{c.head_sha.slice(0, 12)}</td>
-                  <td>
-                    {c.is_fork ? (
-                      <span className="om-mark om-m-block">fork</span>
-                    ) : (
-                      <span className="om-mark om-m-all">same repository</span>
-                    )}
-                  </td>
-                  <td>{c.state.replace(/_/g, " ")}</td>
-                  <td>
+        <TableBox label="Recent commits table">
+          <thead>
+            <tr>
+              <th scope="col" className="act-c-fill">
+                Repository
+              </th>
+              <th scope="col">PR</th>
+              <th scope="col">From</th>
+              <th scope="col">State</th>
+              <th scope="col" className="act-c-opt">
+                Approved by
+              </th>
+              <th scope="col">Run</th>
+            </tr>
+          </thead>
+          <tbody>
+            {commits.map((c) => (
+              <tr key={c.id}>
+                <td className="act-c-fill">
+                  <span className="act-stack">
+                    <span className="act-clip" title={c.repo_name}>
+                      {c.repo_name}
+                    </span>
+                    {/* The Approved by column's, while it's gone. */}
                     {c.approved_by ? (
-                      <>
-                        {c.approved_by} <span className="om-hint">{c.approved_at}</span>
-                      </>
+                      <span className="act-line-2 act-alt">
+                        Approved by {c.approved_by} · <UtcTime iso={c.approved_at} date />
+                      </span>
                     ) : null}
-                  </td>
-                  <td>
-                    {c.run_id ? (
-                      <AppLink className="om-link om-mono" href={`/runs/${encodeURIComponent(c.run_id)}`}>
-                        {c.run_id}
-                      </AppLink>
-                    ) : null}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableScroll>
+                  </span>
+                </td>
+                <td className="om-mono" data-label="PR">
+                  <span className="act-stack">
+                    #{c.pr_number}
+                    <Commit sha={c.head_sha} />
+                  </span>
+                </td>
+                <td data-label="From">
+                  {c.is_fork ? (
+                    <span className="om-mark om-m-block">fork</span>
+                  ) : (
+                    <span className="om-mark om-m-all">same repository</span>
+                  )}
+                </td>
+                <td data-label="State">{c.state.replace(/_/g, " ")}</td>
+                <td className="act-c-opt" data-label="Approved by">
+                  {c.approved_by ? (
+                    <span className="act-stack">
+                      <span className="act-clip act-adm-approver-name" title={c.approved_by}>
+                        {c.approved_by}
+                      </span>
+                      <span className="act-line-2">
+                        <UtcTime iso={c.approved_at} date />
+                      </span>
+                    </span>
+                  ) : null}
+                </td>
+                <td data-label="Run">
+                  {c.run_id ? (
+                    <AppLink className="om-link om-mono" href={`/runs/${encodeURIComponent(c.run_id)}`}>
+                      {c.run_id}
+                    </AppLink>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </TableBox>
       ) : (
         <div className="act-adm-padded">
           <EmptyState>No pull request commits yet.</EmptyState>

@@ -175,20 +175,16 @@ def test_repositories_page(repo_app: LiveApp, open_page: Any) -> None:
 @pytest.mark.parametrize("width", [1280, 1440])
 def test_repository_actions_and_names_are_in_view_at_desktop_widths(repo_app: LiveApp, open_page: Any,
                                                                     width: int) -> None:
-    """The actions column stays in view (the columns between scroll under it), and each row's name
-    and clone URL show beside it."""
+    """The whole table fits its box (nothing to scroll to, nothing under the actions), and each
+    row's name and clone URL show beside its actions."""
     page, _ = open_page(f"{repo_app.url}/repos", viewport={"width": width, "height": 900}, wait="Add repository")
     table = page.get_by_role("region", name="Configured repositories table").locator("table")
     table.get_by_role("button", name="Run HEAD of pier").wait_for()
     assert _actions_out_of_view(table) == []
-    end = table.locator("td.act-end").first.bounding_box()
+    assert table.evaluate("t => t.parentElement.scrollWidth <= t.parentElement.clientWidth"), "the table scrolls"
+    end = table.locator("td.act-c-act").first.bounding_box()
     name = table.locator("tbody tr").first.locator("td").first.bounding_box()
     assert end and name and name["x"] + name["width"] <= end["x"]
-    # Scrolled to its end, the actions don't move.
-    before = end["x"]
-    table.evaluate("t => { t.parentElement.scrollLeft = t.parentElement.scrollWidth; }")
-    after = table.locator("td.act-end").first.bounding_box()
-    assert after and abs(after["x"] - before) < 1
     _no_sideways_scroll(page)
 
 
@@ -197,9 +193,10 @@ def test_repositories_at_390px(repo_app: LiveApp, open_page: Any, theme: str) ->
     page, _ = open_page(f"{repo_app.url}/repos?edit={_ids(repo_app)['pier']}", viewport=PHONE, theme=theme,
                         wait="Edit repository · pier")
     _no_sideways_scroll(page)
-    # The table scrolls inside its own box.
+    # Each repository is a card: nothing to scroll sideways.
     region = page.get_by_role("region", name="Configured repositories table")
-    assert region.evaluate("el => el.scrollWidth > el.clientWidth")
+    assert region.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert region.locator("tbody tr").first.evaluate("tr => getComputedStyle(tr).display") == "block"
     assert _axe(page) == []
     _shot(page, f"repos-phone-{theme}")
 
