@@ -4,6 +4,7 @@ import {
   apiRequest,
   LOGIN_RELOAD_INTERVAL_MS,
   LOGIN_RELOAD_KEY,
+  NOT_JSON,
   reloadForLoginRedirect,
   resetCsrfState,
   setCsrfToken,
@@ -74,6 +75,22 @@ describe("apiRequest", () => {
   it("keeps a generic message when the error isn't JSON", async () => {
     const d = deps(new Response("<html>", { status: 502 }));
     await expect(apiRequest("/shell", {}, d)).rejects.toMatchObject({ status: 502, code: null });
+  });
+
+  it("turns a 200 that isn't JSON (a proxy's web page) into a plain-words ApiError", async () => {
+    const d = deps(new Response("<html><body>Proxy Login</body></html>", { status: 200, headers: { "Content-Type": "text/html" } }));
+    const error = await apiRequest("/tokens", {}, d).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 200, code: NOT_JSON });
+    expect((error as Error).message).not.toMatch(/JSON|Unexpected token|SyntaxError/);
+    expect((error as Error).message).toMatch(/web page/);
+  });
+
+  it("says plainly when a 200 answer is cut off or unreadable", async () => {
+    const d = deps(new Response('{"runs": [', { status: 200, headers: { "Content-Type": "application/json" } }));
+    const error = await apiRequest("/runs", {}, d).catch((e: unknown) => e);
+    expect(error).toMatchObject({ status: 200, code: NOT_JSON });
+    expect((error as Error).message).not.toMatch(/JSON|Unexpected|SyntaxError/);
   });
 
   it("reloads the page when a login proxy redirects", async () => {
