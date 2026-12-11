@@ -236,6 +236,11 @@ body {
 }
 
 @media (max-width: 860px) {
+  /* A control scrolled to (Tab, a form's first problem) stops above the bottom bar, never under it. */
+  html {
+    scroll-padding-bottom: calc(72px + env(safe-area-inset-bottom));
+  }
+
   .om-shell {
     flex-direction: column;
   }

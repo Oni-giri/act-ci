@@ -86,6 +86,15 @@ describe("apiRequest", () => {
     expect((error as Error).message).toMatch(/web page/);
   });
 
+  it("the same for WebKit's parse error (a DOMException), but a broken connection stays a network error", async () => {
+    const webkit = new Response("<html>", { status: 200, headers: { "Content-Type": "text/html" } });
+    vi.spyOn(webkit, "json").mockRejectedValue(new DOMException("The string did not match the expected pattern.", "SyntaxError"));
+    await expect(apiRequest("/tokens", {}, deps(webkit))).rejects.toMatchObject({ code: NOT_JSON });
+    const broken = new Response("{", { status: 200, headers: { "Content-Type": "application/json" } });
+    vi.spyOn(broken, "json").mockRejectedValue(new TypeError("Load failed"));
+    await expect(apiRequest("/tokens", {}, deps(broken))).rejects.toBeInstanceOf(TypeError);
+  });
+
   it("says plainly when a 200 answer is cut off or unreadable", async () => {
     const d = deps(new Response('{"runs": [', { status: 200, headers: { "Content-Type": "application/json" } }));
     const error = await apiRequest("/runs", {}, d).catch((e: unknown) => e);

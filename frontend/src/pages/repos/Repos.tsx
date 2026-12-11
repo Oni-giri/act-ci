@@ -320,6 +320,14 @@ function RepoForm({
     });
     if (saveProblem?.field === field) save.reset();
   };
+  // The server's answer is about one field: once it shows there, take the user to it.
+  const focusedFor = useRef<unknown>(null);
+  const aboutAField = saveProblem !== null;
+  useEffect(() => {
+    if (!aboutAField || focusedFor.current === save.error) return;
+    focusedFor.current = save.error;
+    focusFirstInvalid(formEl.current);
+  }, [save.error, aboutAField]);
   /** A field's problem linked to it (aria-invalid, aria-describedby), with its hint if it has one. */
   const check = (field: RepoField, fieldId: string, hint = true) => invalidProps(shown[field], `${fieldId}-e`, hint ? `${fieldId}-h` : undefined);
   const allowDind = data.defaults.allow_dind_jobs;
@@ -365,10 +373,6 @@ function RepoForm({
             toast.success("Repository saved");
             onAdded();
           }
-        },
-        // A problem with one field: show it there, and take the user to it.
-        onError: (error) => {
-          if (repoServerProblem(error)) requestAnimationFrame(() => focusFirstInvalid(formEl.current));
         },
       },
     );

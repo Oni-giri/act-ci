@@ -71,9 +71,9 @@ export function RouteError() {
   }, [navigate, location]);
   const phase: ChunkPhase | null = chunkError ? (decision !== null && decision.error === error ? decision.phase : "checking") : null;
 
-  // Back online: try again by itself.
+  // Back online: try again by itself (also while checking, in case it came back meanwhile).
   useEffect(() => {
-    if (phase !== "offline") return;
+    if (phase !== "offline" && phase !== "checking") return;
     window.addEventListener("online", retry);
     return () => window.removeEventListener("online", retry);
   }, [phase, retry]);

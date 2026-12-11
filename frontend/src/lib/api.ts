@@ -278,7 +278,9 @@ async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
   } catch (failure) {
-    if (!(failure instanceof SyntaxError)) throw failure; // The connection broke: "can't reach".
+    // WebKit throws a DOMException named SyntaxError, the others a SyntaxError. Anything else (the
+    // connection broke, an abort) stays as it is.
+    if ((failure as { name?: unknown } | null)?.name !== "SyntaxError") throw failure;
     const page = (response.headers.get("Content-Type") ?? "").toLowerCase().includes("text/html");
     throw new ApiError(
       response.status,
