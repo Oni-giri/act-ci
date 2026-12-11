@@ -417,6 +417,8 @@ body {
 /* HoldAction's question after a plain click. */
 .act-hold-q {
   margin: 0;
+  white-space: normal;
+  text-align: left;
   font-size: 13.5px;
   color: var(--ink-2);
 }

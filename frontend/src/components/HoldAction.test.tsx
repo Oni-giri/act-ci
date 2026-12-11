@@ -47,6 +47,9 @@ describe("HoldAction", () => {
     const button = await render({ onConfirm });
     await click(button);
     expect(dialog()).not.toBeNull();
+    // Drawn at the end of the body, not inside the button's (table) cell.
+    expect(container!.contains(dialog())).toBe(false);
+    expect(dialog()!.closest(".om-overlay")!.parentElement).toBe(document.body);
     expect(dialog()!.textContent).toContain("Revoke token ci-bot?");
     expect(dialog()!.textContent).toContain("It stops working at once.");
     await click(dialogButton("Cancel"));

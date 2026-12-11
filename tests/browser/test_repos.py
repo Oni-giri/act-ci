@@ -21,8 +21,10 @@ from tests.browser.test_shell import (  # noqa: F401 - open_page is a fixture
     wait_js,
     DESKTOP,
     PHONE,
+    _PAINTED_JS,
     _actions_out_of_view,
     _axe,
+    _centre,
     _no_sideways_scroll,
     _shot,
     browser_name_of,
@@ -458,3 +460,88 @@ def test_unknown_repository_pages(repo_app: LiveApp, open_page: Any) -> None:
         page.get_by_text("This repository doesn't exist, or was removed.").wait_for()
         assert _axe(page) == []
         _expect_refusals(watch, 404)
+
+
+@pytest.mark.parametrize("width", [1280, 1440])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_hold_to_remove_question_is_above_the_tables_sticky_actions(repo_app: LiveApp, open_page: Any,
+                                                                     width: int, theme: str) -> None:
+    """The question a click on Hold to remove asks sits above everything: its Remove button is
+    what's painted where it shows, and a click on the backdrop over another row's (sticky) action
+    button reaches nothing below."""
+    svc, db = repo_app.app.state.service, repo_app.app.state.db
+    names = [f"zz-stack-{i}" for i in range(4)]
+    for name in names:
+        svc.create_repo_admin(name=name, git_url=f"https://example.invalid/{name}.git", credential_type="none")
+    try:
+        page, _ = open_page(f"{repo_app.url}/repos", viewport={"width": width, "height": 900}, theme=theme,
+                            wait="Add repository")
+        writes: list[str] = []
+
+        def refuse(route: Any) -> None:
+            if route.request.method != "GET":
+                writes.append(f"{route.request.method} {route.request.url}")
+                route.fulfill(status=500, content_type="application/json", body='{"detail":"refused","code":"test"}')
+            else:
+                route.continue_()
+
+        page.route("**/admin/api/**", refuse)
+        hold = page.get_by_role("button", name=f"Hold to remove {names[0]}", exact=True)
+        hold.evaluate("el => el.scrollIntoView({ block: 'center' })")
+        hold.click()
+        dialog = page.get_by_role("dialog", name=f"Remove {names[0]}?")
+        dialog.wait_for()
+        remove = dialog.get_by_role("button", name="Remove", exact=True)
+        assert page.evaluate(_PAINTED_JS, list(_centre(remove))) == "dialog:Remove"
+        # Every later row's action buttons: under the backdrop, never above it.
+        box = dialog.bounding_box()
+        assert box is not None
+        outside = None
+        for name in names[1:]:
+            for label in (f"Run HEAD of {name}", f"Hold to remove {name}"):
+                x, y = _centre(page.get_by_role("button", name=label, exact=True))
+                inside = box["x"] <= x <= box["x"] + box["width"] and box["y"] <= y <= box["y"] + box["height"]
+                painted = page.evaluate(_PAINTED_JS, [x, y])
+                assert not painted.startswith("BUTTON:"), f"{label} shows above the question: {painted}"
+                if not inside and outside is None:
+                    outside = (x, y)
+        assert outside is not None
+        question = dialog.locator(".act-hold-q")
+        assert question.evaluate("el => el.scrollWidth <= el.clientWidth"), "the question is cut off"
+        page.mouse.click(*outside)
+        page.wait_for_timeout(500)
+        assert writes == []
+        assert page.url == f"{repo_app.url}/repos"
+        assert all(db.get_repo_by_name(name) is not None for name in names)
+        page.unroute("**/admin/api/**")
+    finally:
+        for name in names:
+            repo = db.get_repo_by_name(name)
+            if repo is not None:
+                svc.delete_repo_admin(repo["id"])
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_hold_to_remove_question_fits_a_phone(repo_app: LiveApp, open_page: Any, theme: str) -> None:
+    svc, db = repo_app.app.state.service, repo_app.app.state.db
+    svc.create_repo_admin(name="zz-phone", git_url="https://example.invalid/zz-phone.git", credential_type="none")
+    try:
+        page, _ = open_page(f"{repo_app.url}/repos", viewport=PHONE, theme=theme, wait="Add repository")
+        hold = page.get_by_role("button", name="Hold to remove zz-phone", exact=True)
+        hold.evaluate("el => el.click()")
+        dialog = page.get_by_role("dialog", name="Remove zz-phone?")
+        dialog.wait_for()
+        question = dialog.locator(".act-hold-q")
+        assert question.evaluate("el => el.scrollWidth <= el.clientWidth"), "the question is cut off"
+        assert "This cannot be undone." in question.inner_text()
+        remove = dialog.get_by_role("button", name="Remove", exact=True)
+        assert page.evaluate(_PAINTED_JS, list(_centre(remove))) == "dialog:Remove"
+        _no_sideways_scroll(page)
+        assert _axe(page) == []
+        _shot(page, f"repos-hold-question-phone-{theme}")
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached")
+    finally:
+        repo = db.get_repo_by_name("zz-phone")
+        if repo is not None:
+            svc.delete_repo_admin(repo["id"])

@@ -19,7 +19,7 @@ import pytest
 
 from act_ci import github_store as store
 from tests.browser.conftest import LiveApp
-from tests.browser.test_shell import DESKTOP, PHONE, _actions_out_of_view, _axe, grant_clipboard, _no_sideways_scroll, _shot, open_page, wait_js  # noqa: F401
+from tests.browser.test_shell import DESKTOP, PHONE, _PAINTED_JS, _actions_out_of_view, _centre, _axe, grant_clipboard, _no_sideways_scroll, _shot, open_page, wait_js  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -242,6 +242,9 @@ def test_token_columns_queue_limits_and_hold_to_revoke(admin_app: LiveApp, open_
     # A bad value: the server's message, and the typed value stays.
     max_runs.fill("1001")
     max_runs.evaluate("el => el.form.noValidate = true")
+    # The toast sits above the page (bottom right, as it should): let it go first.
+    page.mouse.move(0, 0)
+    page.get_by_text(f"Queue settings saved for {LONG_NAME}").wait_for(state="detached", timeout=10_000)
     row.get_by_role("button", name=f"Save queue limits for {LONG_NAME}").click()
     page.get_by_role("alert").filter(has_text="Max active runs must be between 1 and 1000").wait_for()
     _expected_422(watch)
@@ -290,6 +293,12 @@ def test_hold_to_revoke_asks_on_a_click_and_a_mouse_hold_does_not(admin_app: Liv
     question = page.get_by_role("dialog", name="Revoke token click-op?")
     question.wait_for()
     assert "It stops working at once" in question.inner_text()
+    # Above the table: its Revoke button is what shows there, and no row's sticky action button
+    # shows above the backdrop.
+    assert page.evaluate(_PAINTED_JS, list(_centre(question.get_by_role("button", name="Revoke")))) == "dialog:Revoke"
+    for other in page.locator("td.act-end button.om-hold").all():
+        assert not page.evaluate(_PAINTED_JS, list(_centre(other))).startswith("BUTTON:")
+    assert question.locator(".act-hold-q").evaluate("el => el.scrollWidth <= el.clientWidth")
     wait_js(page, "document.activeElement && document.activeElement.textContent === 'Cancel'")
     assert _axe(page) == []
     question.get_by_role("button", name="Revoke").click()
@@ -299,6 +308,9 @@ def test_hold_to_revoke_asks_on_a_click_and_a_mouse_hold_does_not(admin_app: Liv
 
     mouse_row = page.get_by_role("row", name=re.compile("mouse-op"))
     mouse_hold = mouse_row.get_by_role("button", name="mouse-op: Hold to revoke", exact=True)
+    # The toast sits above the page (bottom right, as it should): let it go first.
+    page.mouse.move(0, 0)
+    page.get_by_text("Token click-op revoked").wait_for(state="detached", timeout=10_000)
     mouse_hold.scroll_into_view_if_needed()
     box = mouse_hold.bounding_box()
     assert box is not None

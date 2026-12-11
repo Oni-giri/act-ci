@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Button, Modal } from "../omakase";
 
 /** A click this soon after a finished hold is let go is the release's own click. */
@@ -21,7 +22,9 @@ export interface HoldConfirm {
  * Its description tells keyboard users how ("Press and hold Space or Enter"). A plain click
  * (a short press, or a screen reader's "activate", which is a click and can't be held) asks
  * instead, in a small dialog whose focus starts on Cancel; so does a key let go too soon. The
- * click that ends a finished hold asks nothing.
+ * click that ends a finished hold asks nothing. The dialog is drawn at the end of the page's
+ * body, not where the button is: inside a table's sticky actions cell, the next rows' cells
+ * would paint above it, and it would take the cell's nowrap and alignment.
  *
  * It stays one and the same element through every state, and is never `disabled` (only
  * `aria-disabled`), so the focus stays on it while and after the action runs. Omakase's
@@ -141,25 +144,28 @@ export function HoldAction({
       <span id={hintId} hidden>
         Press and hold Space or Enter
       </span>
-      <Modal
-        open={asking}
-        title={question.title}
-        onClose={() => answer(false)}
-        initialFocus={cancel}
-        width={440}
-        footer={
-          <>
-            <Button ref={cancel} onClick={() => answer(false)}>
-              Cancel
-            </Button>
-            <Button variant="danger" onClick={() => answer(true)}>
-              {question.action}
-            </Button>
-          </>
-        }
-      >
-        <p className="act-hold-q">{question.body}</p>
-      </Modal>
+      {createPortal(
+        <Modal
+          open={asking}
+          title={question.title}
+          onClose={() => answer(false)}
+          initialFocus={cancel}
+          width={440}
+          footer={
+            <>
+              <Button ref={cancel} onClick={() => answer(false)}>
+                Cancel
+              </Button>
+              <Button variant="danger" onClick={() => answer(true)}>
+                {question.action}
+              </Button>
+            </>
+          }
+        >
+          <p className="act-hold-q">{question.body}</p>
+        </Modal>,
+        document.body,
+      )}
     </>
   );
 }

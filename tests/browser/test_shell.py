@@ -230,6 +230,25 @@ def _actions_out_of_view(table: Any) -> list[str]:
     }""")
 
 
+# What's painted on top at a point, as "dialog:<button text>" inside a dialog, else
+# "<tag>:<accessible text>". The page behind a dialog is inert, which hit testing skips, so the
+# inert attributes go for the measure; the dialog code puts them back as soon as it sees them go
+# (putting them back here would make them the page's own, and they'd stay after the dialog).
+_PAINTED_JS = """([x, y]) => {
+  document.querySelectorAll('[inert]').forEach(e => e.removeAttribute('inert'));
+  const el = document.elementFromPoint(x, y);
+  if (!el) return 'none:';
+  const text = (el.closest('button')?.textContent || el.getAttribute('aria-label') || '').trim();
+  return (el.closest('[role=dialog]') ? 'dialog:' : el.tagName + ':') + text;
+}"""
+
+
+def _centre(locator: Any) -> tuple[float, float]:
+    box = locator.bounding_box()
+    assert box is not None
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
 # ---- Desktop ----
 
 
