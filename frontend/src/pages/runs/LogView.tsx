@@ -214,6 +214,10 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
   }, []);
 
   const onScroll = useCallback(() => {
+    // At once, not on the next frame: output arriving before it must still follow a reader who
+    // just scrolled to the bottom.
+    const el = box.current;
+    if (el) atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - LINE_PX * 2;
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;

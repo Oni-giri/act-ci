@@ -107,5 +107,7 @@ export function runElapsed(
   if (run.status !== "running" || !run.started_at) return null;
   const started = Date.parse(run.started_at);
   if (Number.isNaN(started)) return null;
-  return { text: formatStepDuration(Math.max(0, Math.floor((now - started) / 1000))), live: true };
+  // Whole seconds: it changes once a second.
+  const whole = Math.max(0, Math.floor((now - started) / 1000));
+  return { text: whole < 60 ? `${whole} s` : formatStepDuration(whole), live: true };
 }
