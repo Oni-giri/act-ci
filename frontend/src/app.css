@@ -181,7 +181,7 @@ body {
   color: var(--ink-muted);
 }
 
-/* ---- Form fields' problems (components/FieldError.tsx) ---- */
+/* ---- Form fields' problems (pages/fieldErrors.tsx) ---- */
 /* Omakase's Field uses the same colour; its border tells which field at a glance. */
 .act-field-error {
   color: var(--text-danger);

@@ -10,7 +10,7 @@ import { resetAppBlock } from "../../lib/auth";
 import { LinkProvider } from "../../lib/links";
 import { AppRoutesProvider } from "../../lib/nav";
 import { createQueryClient } from "../../lib/queryClient";
-import { followServer, initialRepoForm, repoFormBody, repoFormProblems, repoServerProblem } from "../../lib/repoForm";
+import { followServer, initialRepoForm, repoFormBody, repoFormProblems, repoServerProblem } from "./repoForm";
 import {
   formatBytes,
   formatCpus,

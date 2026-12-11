@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { ActionButton } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
-import { focusFirstInvalid } from "../../lib/fieldErrors";
+import { focusFirstInvalid } from "../fieldErrors";
 import { useGo } from "../../lib/nav";
 import { runHref, useTriggerRun, type TriggerRun } from "../../lib/runs";
 import { toast } from "../../lib/toasts";

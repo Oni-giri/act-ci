@@ -6,14 +6,13 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { flushSync } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router";
 import { ActionError } from "../../components/ActionError";
-import { FieldError } from "../../components/FieldError";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { HoldAction } from "../../components/HoldAction";
 import { PageHead, ScrollTable } from "../../components/repos/RepoParts";
 import { useRefreshError } from "../../lib/data";
-import { focusFirstInvalid, hasProblems, invalidProps, type FieldProblems } from "../../lib/fieldErrors";
+import { FieldError, focusFirstInvalid, hasProblems, invalidProps, type FieldProblems } from "../fieldErrors";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
 import { usePageTitle } from "../../lib/page";
@@ -41,7 +40,7 @@ import {
   sameRepoForm,
   type RepoField,
   type RepoFormState,
-} from "../../lib/repoForm";
+} from "./repoForm";
 import { toast } from "../../lib/toasts";
 import { Mark, Select, Switch, Textarea } from "../../omakase";
 import "./repos.css";

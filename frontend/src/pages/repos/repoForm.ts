@@ -1,9 +1,8 @@
 // The repository form's values and the body it sends (ACT-48), apart from the page so they can
 // be tested on their own.
 
-import { ApiError } from "./api";
-import { onlyProblems, wholeNumberProblem, type FieldProblems } from "./fieldErrors";
-import { parseWhole, splitNetworks, type CredentialType, type Repo, type RepoCreate, type Repos, type RepoUpdate, type RunnerBuildMode } from "./repos";
+import { onlyProblems, wholeNumberProblem, type FieldProblems } from "../fieldErrors";
+import { parseWhole, splitNetworks, type CredentialType, type Repo, type RepoCreate, type Repos, type RepoUpdate, type RunnerBuildMode } from "../../lib/repos";
 
 export interface RepoFormState {
   name: string;
@@ -287,10 +286,13 @@ const TOO_LONG: Partial<Record<RepoField, string>> = {
  * with the form as it is). The server's own wording is kept when it's already plain.
  */
 export function repoServerProblem(error: unknown): { field: RepoField; problem: string } | null {
-  if (!(error instanceof ApiError)) return null;
+  // An ApiError (lib/api.ts): its status, message and the 422's fields.
+  if (!(error instanceof Error) || !("status" in error) || typeof error.status !== "number") return null;
+  const { status, message } = error;
+  const fields = "fields" in error ? error.fields : undefined;
   // FastAPI's checks: "Invalid request" with the fields (admin_api.py validation_error_response).
-  if (error.status === 422 && Array.isArray(error.fields)) {
-    for (const item of error.fields as { loc?: unknown; msg?: unknown; type?: unknown }[]) {
+  if (status === 422 && Array.isArray(fields)) {
+    for (const item of fields as { loc?: unknown; msg?: unknown; type?: unknown }[]) {
       const loc = Array.isArray(item.loc) ? item.loc : [];
       const field = BODY_FIELDS[String(loc[loc.length - 1] ?? "")] ?? BODY_FIELDS[String(loc[1] ?? "")];
       if (!field) continue;
@@ -301,10 +303,10 @@ export function repoServerProblem(error: unknown): { field: RepoField; problem: 
     return null;
   }
   // Act-CI's own checks (ValidationApiError, 422) and conflicts.
-  if (error.status !== 422 && error.status !== 400 && error.status !== 409) return null;
+  if (status !== 422 && status !== 400 && status !== 409) return null;
   for (const [pattern, field, plain] of SERVER_MESSAGES) {
-    const match = pattern.exec(error.message);
-    if (match) return { field, problem: plain ? match[0].replace(pattern, plain) : error.message };
+    const match = pattern.exec(message);
+    if (match) return { field, problem: plain ? match[0].replace(pattern, plain) : message };
   }
   return null;
 }

@@ -6,7 +6,6 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
-import { FieldError } from "../../components/FieldError";
 import { AdminCard, AdminHeader, AdminPage, TableScroll } from "../../components/AdminParts";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
@@ -23,7 +22,7 @@ import {
   useDraft,
 } from "../../lib/admin";
 import { useRefreshError } from "../../lib/data";
-import { focusFirstInvalid, invalidProps } from "../../lib/fieldErrors";
+import { FieldError, focusFirstInvalid, invalidProps } from "../fieldErrors";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
 import { usePageTitle } from "../../lib/page";

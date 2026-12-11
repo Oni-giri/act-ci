@@ -5,7 +5,6 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
-import { FieldError } from "../../components/FieldError";
 import { AdminHeader, AdminPage, RoleLabel, TableScroll } from "../../components/AdminParts";
 import { HoldAction } from "../../components/HoldAction";
 import { UtcTime } from "../../components/UtcTime";
@@ -26,6 +25,7 @@ import {
 } from "../../lib/admin";
 import { useRefreshError } from "../../lib/data";
 import {
+  FieldError,
   focusFirstInvalid,
   hasProblems,
   invalidProps,
@@ -33,7 +33,7 @@ import {
   unreadableNumber,
   wholeNumberProblem,
   type FieldProblems,
-} from "../../lib/fieldErrors";
+} from "../fieldErrors";
 import { creatingToken, showNewTokenElsewhere } from "../../lib/newToken";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";

@@ -1,7 +1,7 @@
 // Every form checks what's typed itself (noValidate: never the browser's own pop-ups, which differ
 // between browsers, can't be read the same way, and sit over the page). A problem shows under its
-// field (components/FieldError.tsx), linked to it with aria-describedby and aria-invalid, and the
-// first field with one takes focus.
+// field (FieldError below), linked to it with aria-describedby and aria-invalid, and the first
+// field with one takes focus. Only pages use it, so it loads with them, not with the first load.
 
 /** A field's problem, or null. */
 export type FieldProblems<K extends string> = Partial<Record<K, string>>;
@@ -66,4 +66,14 @@ export function invalidProps(problem: string | null | undefined, errorId: string
     "aria-invalid": true as const,
     "aria-describedby": [errorId, describedBy].filter(Boolean).join(" "),
   };
+}
+
+/** A field's problem, under it. The field points to it (invalidProps), so a screen reader reads it with the field. */
+export function FieldError({ id, problem }: { id: string; problem: string | null | undefined }) {
+  if (!problem) return null;
+  return (
+    <span className="om-hint act-field-error" id={id}>
+      {problem}
+    </span>
+  );
 }
