@@ -18,6 +18,7 @@ One pattern for every table (``TableBox`` in ``pages/TableBox.tsx``):
 
 from __future__ import annotations
 
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Iterator
@@ -349,3 +350,27 @@ def test_a_fork_branch_to_approve_shows_whole(tables_app: LiveApp, open_page: An
         "(els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1"
         " || getComputedStyle(el).textOverflow === 'ellipsis').map((el) => el.outerHTML)")
     assert cut == []
+
+
+@pytest.mark.parametrize("width", [390, 1024, 1440])
+def test_a_rows_field_problems_show_whole_under_it(tables_app: LiveApp, open_page: Any, width: int) -> None:
+    """A row's form checks its fields before sending: each problem shows under the row, whole and
+    inside the table, as a card on a phone or a line across the table on a wider screen."""
+    page, _ = open_page(tables_app.url + "/tokens", wait=None)
+    page.set_viewport_size({"width": width, "height": 900})
+    for path in ("/tokens", "/github"):
+        if path == "/tokens":
+            page.goto(tables_app.url + path)
+            page.get_by_label(f"Max active runs for {LONG_TOKEN}").fill("1001")
+            page.get_by_role("button", name=f"Save queue limits for {LONG_TOKEN}").click()
+            page.get_by_text(re.compile("^Max active runs must be a whole number")).wait_for()
+        else:
+            page.goto(tables_app.url + path)
+            page.get_by_role("region", name="Waiting commits table").get_by_role("button", name="Approve and run").click()
+            page.get_by_text("Enter your name to approve this commit.").wait_for()
+        assert page.evaluate(_CHECK_JS) == [], path
+        spills = page.evaluate("""() => [...document.querySelectorAll('.act-field-error')].filter((el) => {
+          const r = el.getBoundingClientRect(), box = el.closest('.act-tw').getBoundingClientRect();
+          return r.left < box.left - 1 || r.right > box.right + 1 || el.scrollWidth > el.clientWidth + 1;
+        }).map((el) => el.textContent)""")
+        assert spills == [], path
