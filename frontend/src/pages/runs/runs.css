@@ -387,6 +387,11 @@
   padding-bottom: 8px;
 }
 
+/* The run ID wraps rather than running under the timestamp on phones. */
+.act-slot .om-mono {
+  overflow-wrap: anywhere;
+}
+
 /* Steps: a disclosure button per step (open steps load their logs). */
 
 .act-steps {
@@ -533,6 +538,39 @@
 .act-log-line {
   height: 18px;
   white-space: pre;
+}
+
+/* Find in log: the field, its "3 of 41", Previous and Next. */
+.act-log-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.act-log-find-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 360px;
+}
+
+.act-log-find-status {
+  min-width: 6em;
+}
+
+.act-log-mark {
+  background: Mark;
+  color: MarkText;
+  border-radius: 2px;
+}
+
+.act-log-now {
+  background: var(--accent-tint);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.act-log-now .act-log-mark {
+  outline: 2px solid var(--accent);
 }
 
 /* Properties: a column beside the page, under it on narrow screens. */

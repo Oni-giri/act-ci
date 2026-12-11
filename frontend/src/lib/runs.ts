@@ -13,7 +13,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useAction } from "./action";
-import { apiRequest, type ApiBody, type ApiOk, type ApiSchema } from "./api";
+import { API_BASE, apiRequest, type ApiBody, type ApiOk, type ApiSchema } from "./api";
 import { isSignedOut, subscribeAuth, whenSignedIn } from "./auth";
 import { getQuery, isLoginRequired, polling, whileSignedIn } from "./data";
 import { stepKey, type StepKey, type StepMeta } from "./logMerge";
@@ -304,6 +304,12 @@ export function rerunCommitBody(run: Run): TriggerRun {
 }
 
 // ---- Live logs ----
+
+/** "Open as text": one step's whole log, or the run's combined log, as text/plain. */
+export function runLogTextHref(runId: string, step?: { jobId: string; stepId: string }): string {
+  const base = `${API_BASE}/runs/${encodeURIComponent(runId)}/log.txt`;
+  return step ? `${base}?${new URLSearchParams({ job_id: step.jobId, step_id: step.stepId }).toString()}` : base;
+}
 
 const fetchLogs: LogFetcher = (runId, steps, signal) =>
   apiRequest<LogsResponse>(
