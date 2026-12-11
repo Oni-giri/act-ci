@@ -104,7 +104,7 @@ def shell_summary(db: Database) -> ShellSummary:
             """,
             (SIDEBAR_RUN_LIMIT,),
         ).fetchall()
-        # From idx_runs_repo_created alone (a covering index), without reading the runs.
+        # From idx_runs_repo_newest alone (a covering index), without reading the runs.
         count_rows = conn.execute(
             "SELECT repo_name, COUNT(*) FROM runs GROUP BY repo_name"
         ).fetchall()

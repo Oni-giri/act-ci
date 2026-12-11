@@ -205,17 +205,18 @@ def _add_bare_runs(app: FastAPI, n: int, repo: str = "alpha", ref: str = "main",
 
 
 def _pages(api: TestClient, **params: str) -> tuple[list[str], list[dict[str, Any]]]:
-    """Every page of a filter, following Older until the last."""
+    """Every page of a filter, following Older (the last run shown) until the last."""
     ids: list[str] = []
     pages = []
-    offset = 0
+    cursor: dict[str, str] = {}
     while True:
-        page = api.get("/admin/api/runs", params={**params, "offset": str(offset)}).json()
+        page = api.get("/admin/api/runs", params={**params, **cursor}).json()
         pages.append(page)
         ids += [r["id"] for r in page["runs"]]
-        offset = page["offset"] + len(page["runs"])
-        if not page["runs"] or offset >= page["total"]:
+        if not page["runs"] or page["offset"] + len(page["runs"]) >= page["total"]:
             return ids, pages
+        cursor = {"before": page["runs"][-1]["id"]}
+        assert len(pages) < 20, "Older never ends"
 
 
 def test_runs_list_pages_reach_every_run_its_tab_counts(api: TestClient, app: FastAPI) -> None:
@@ -227,17 +228,44 @@ def test_runs_list_pages_reach_every_run_its_tab_counts(api: TestClient, app: Fa
     assert first["tab_counts"]["queued"] == 230 and first["tab_counts"]["passed"] == 20
     ids, pages = _pages(api)
     assert ids == made[::-1] and [len(p["runs"]) for p in pages] == [100, 100, 50]
+    assert [p["offset"] for p in pages] == [0, 100, 200]
     # A status tab and a repo filter page the same way.
     queued, _ = _pages(api, status="queued")
     assert queued == made[:230][::-1]
     beta, beta_pages = _pages(api, repo="beta")
     assert beta == made[230:][::-1] and beta_pages[0]["total"] == beta_pages[0]["tab_total"] == 20
-    # Past the end: no runs, the same counts.
-    past = api.get("/admin/api/runs", params={"offset": 900}).json()
-    assert past["runs"] == [] and past["total"] == 250 and past["offset"] == 900
+    # After the oldest run: nothing, the same counts.
+    past = api.get("/admin/api/runs", params={"before": made[0]}).json()
+    assert past["runs"] == [] and past["total"] == 250 and past["offset"] == 250
     # The shared view gives the same pages.
-    view = runs_list(app.state.service, ADMIN_PRINCIPAL, None, None, 100)
+    view = runs_list(app.state.service, ADMIN_PRINCIPAL, None, None, before=pages[0]["runs"][-1]["id"])
     assert [r.id for r in view.runs] == [r["id"] for r in pages[1]["runs"]]
+
+
+def test_an_older_page_keeps_its_runs_as_new_runs_come(api: TestClient, app: FastAPI) -> None:
+    made = _add_bare_runs(app, 250)
+    _, pages = _pages(api)
+    second = pages[1]
+    newer = _add_bare_runs(app, 7)
+    again = api.get("/admin/api/runs", params={"before": pages[0]["runs"][-1]["id"]}).json()
+    # The same runs, in the same order; only its position among them all moved.
+    assert [r["id"] for r in again["runs"]] == [r["id"] for r in second["runs"]]
+    assert (again["offset"], again["total"]) == (107, 257)
+    assert newer and made
+
+
+def test_newer_goes_back_a_page_and_the_first_page_from_near_the_top(api: TestClient, app: FastAPI) -> None:
+    made = _add_bare_runs(app, 250)[::-1]  # newest first
+    third = api.get("/admin/api/runs", params={"before": made[199]}).json()
+    assert [r["id"] for r in third["runs"]] == made[200:]
+    back = api.get("/admin/api/runs", params={"after": made[200]}).json()
+    assert [r["id"] for r in back["runs"]] == made[100:200] and back["offset"] == 100
+    # Fewer than a page newer: the first page.
+    top = api.get("/admin/api/runs", params={"after": made[40]}).json()
+    assert [r["id"] for r in top["runs"]] == made[:100] and top["offset"] == 0
+    # A run that's gone: the first page.
+    gone = api.get("/admin/api/runs", params={"before": "run_missing"}).json()
+    assert [r["id"] for r in gone["runs"]] == made[:100] and gone["offset"] == 0
 
 
 def test_needs_you_pages_and_matches_its_count(api: TestClient, app: FastAPI) -> None:
@@ -245,14 +273,16 @@ def test_needs_you_pages_and_matches_its_count(api: TestClient, app: FastAPI) ->
     made = [_add_bare_runs(app, 1, ref=f"r{i}", status="failed")[0] for i in range(120)]
     first = api.get("/admin/api/runs", params={"status": "attention"}).json()
     assert first["attention_count"] == first["total"] == 120 and len(first["runs"]) == 100
-    ids, _ = _pages(api, status="attention")
-    assert ids == made[::-1]
+    ids, pages = _pages(api, status="attention")
+    assert ids == made[::-1] and pages[1]["offset"] == 100
+    back = api.get("/admin/api/runs", params={"status": "attention", "after": ids[100]}).json()
+    assert [r["id"] for r in back["runs"]] == ids[:100]
     # The other tabs count Needs you the same way.
     assert api.get("/admin/api/runs").json()["attention_count"] == 120
 
 
-def test_runs_list_refuses_a_negative_offset(api: TestClient) -> None:
-    assert api.get("/admin/api/runs", params={"offset": -1}).status_code == 422
+def test_runs_list_refuses_a_long_cursor(api: TestClient) -> None:
+    assert api.get("/admin/api/runs", params={"before": "r" * 200}).status_code == 422
 
 
 def test_long_filters_are_refused_without_echoing_them(api: TestClient) -> None:

@@ -89,29 +89,65 @@ def runs_list(
     principal: Principal,
     repo: str | None,
     status: str | None,
-    offset: int = 0,
+    *,
+    before: str | None = None,
+    after: str | None = None,
 ) -> RunsList:
+    """One page of runs. Pages after the first start from a run (Older: ``before`` the last run
+    shown; Newer: ``after`` the first), so new runs never move a page's rows, and it can refresh
+    in place. A run that's gone, or Newer within a page of the top, gives the first page."""
     clean_repo, selected_status = clean_filters(repo, status)
-    offset = max(0, offset)
     repo_names = [r.name for r in svc.list_repos(principal)]
     tab_counts, tab_total = count_runs(svc.db, clean_repo)
+    cursor_id = before or after
+    place = svc.db.run_place(cursor_id) if cursor_id else None
+    older = before is not None
     runs: list[RunPublicView]
     if selected_status == ATTENTION:
         attention: list[Any] = filter_attention_runs(
             svc.list_runs(principal, repo=clean_repo, limit=ATTENTION_WINDOW)
         )
-        runs = attention[offset : offset + RUNS_PAGE_SIZE]
         total = len(attention)
+        offset = 0
+        if place is not None:
+            # Where the cursor's run is in the list, or would be (it may have left it).
+            at = next((i for i, r in enumerate(attention) if r.id == cursor_id), None)
+            if older:
+                offset = (
+                    at + 1
+                    if at is not None
+                    else next((i for i, r in enumerate(attention) if r.created_at < place[0]), total)
+                )
+            else:
+                if at is None:
+                    at = next((i for i, r in enumerate(attention) if r.created_at <= place[0]), total)
+                # Within a page of the top: the first page.
+                offset = at - RUNS_PAGE_SIZE if at > RUNS_PAGE_SIZE else 0
+        runs = attention[offset : offset + RUNS_PAGE_SIZE]
     else:
         attention = filter_attention_runs(attention_rows(svc.db, clean_repo))
-        runs = svc.list_runs(
-            principal,
-            repo=clean_repo,
-            status=selected_status or None,
-            limit=RUNS_PAGE_SIZE,
-            offset=offset,
-        )
+        filters = {"repo": clean_repo, "status": selected_status or None}
         total = tab_counts[selected_status] if selected_status else tab_total
+        runs = []
+        if place is not None:
+            runs = svc.list_runs(
+                principal,
+                **filters,
+                limit=RUNS_PAGE_SIZE,
+                **({"before": place} if older else {"after": place}),
+            )
+            if not older and len(runs) < RUNS_PAGE_SIZE:
+                place = None  # Within a page of the top: the first page.
+        if place is None:
+            runs = svc.list_runs(principal, **filters, limit=RUNS_PAGE_SIZE)
+            offset = 0
+        elif runs:
+            first = svc.db.run_place(runs[0].id)
+            offset = svc.db.count_runs_newer(
+                first or place, repo_name=clean_repo, status=selected_status or None
+            )
+        else:
+            offset = total  # Nothing older.
     counts = svc.db.count_run_steps_by_status([r.id for r in runs])
     summaries = {
         run_id: StepSummary(

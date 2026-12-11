@@ -36,7 +36,7 @@ class RunTabCounts(BaseModel):
 class AdminRunsList(BaseModel):
     runs: list[AdminRun] = Field(
         description="One page of the runs that match the filters, newest first: `limit` at most, "
-        "from `offset`."
+        "the newest before the run `before`, or the oldest after the run `after`."
     )
     repos: list[str] = Field(description="Every repository's name, for the filter and Run workflow.")
     selected_repo: str = Field(description="The repo filter as applied, or an empty string.")
@@ -52,7 +52,7 @@ class AdminRunsList(BaseModel):
         description="True when one of them failed or timed out: show the count, in red."
     )
     total: int = Field(description="How many runs match the filters: the selected tab's count.")
-    offset: int = Field(description="Where this page starts among them.")
+    offset: int = Field(description="How many of them are newer than this page's first run.")
     limit: int = Field(description="The most runs a page has.")
     step_summaries: dict[str, RunStepSummary] = Field(description="By run ID: step results.")
     queue: QueueStatusView
