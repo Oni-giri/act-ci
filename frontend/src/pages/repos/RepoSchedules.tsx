@@ -134,7 +134,7 @@ function ScheduleList({ data, repoId }: { data: RepoSchedules; repoId: string })
         </span>
       </div>
       {data.schedules.length ? (
-        <TableBox label="Schedules table" className="act-rp-table">
+        <TableBox label="Schedules table">
           <thead>
             <tr>
               <th>Cron (UTC)</th>
@@ -223,7 +223,7 @@ function ScheduleRow({
           onChange={(e) => set("ref", e.target.value)} aria-label={`Ref for schedule #${n}`} spellCheck={false} />
       </td>
       <td className="act-c-fill" data-label="Workflow">
-        <input form={formId} className="om-fld om-mono act-rp-fld-wf" value={fields.workflow} placeholder="All workflows"
+        <input form={formId} className="om-fld om-mono" value={fields.workflow} placeholder="All workflows"
           onChange={(e) => set("workflow", e.target.value)} aria-label={`Workflow for schedule #${n}`} spellCheck={false} />
       </td>
       <td data-label="Event">

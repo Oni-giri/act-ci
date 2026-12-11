@@ -8,6 +8,7 @@ One pattern for every table (``TableBox`` in ``components/TableBox.tsx``):
 - No cell's content spills out of it; text cut short ends with an ellipsis and keeps the whole of
   it in a title.
 - Rows are cards of label and value lines on phones, and table rows from 1024 px.
+- The box takes the focus (to scroll by keyboard) only when it scrolls.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ LONG_REPO = "a-very-long-repository-name-that-keeps-going-and-going-to-test-wrap
 LONG_TOKEN = "token-24-" + "x" * 72
 LONG_REF = "feature/a-very-long-branch-name-that-would-widen-the-table-0123456789"
 LONG_WF = ".github/workflows/a-very-long-workflow-file-name-for-nightly-integration.yml"
-WIDTHS = (360, 390, 768, 1024, 1280, 1440, 1920)
+WIDTHS = (360, 390, 768, 960, 1024, 1280, 1440, 1920)
 
 
 def _seed(app: Any) -> dict[str, Any]:
@@ -122,9 +123,10 @@ _CHECK_JS = r"""() => {
     const display = getComputedStyle(firstRow).display;
     if (innerWidth <= 390 && display === 'table-row') problems.push(`${name}: rows aren't cards on a phone`);
     if (innerWidth >= 1024 && display !== 'table-row') problems.push(`${name}: rows are cards at ${innerWidth} px`);
-    if (innerWidth >= 1024 && box.scrollWidth > box.clientWidth + 1) {
-      problems.push(`${name}: scrolls sideways (${box.scrollWidth} > ${box.clientWidth})`);
-    }
+    const scrolls = box.scrollWidth > box.clientWidth + 1;
+    if (innerWidth >= 1024 && scrolls) problems.push(`${name}: scrolls sideways (${box.scrollWidth} > ${box.clientWidth})`);
+    // Focusable only when it scrolls: keyboard users can scroll it, and it's no extra stop otherwise.
+    if (scrolls !== (box.getAttribute('tabindex') === '0')) problems.push(`${name}: scrolls ${scrolls}, tabindex ${box.getAttribute('tabindex')}`);
     if (display === 'table-row' && table.tHead) {
       const heads = [...table.querySelectorAll('thead th')].filter(shown).length;
       for (const tr of table.querySelectorAll('tbody tr')) {

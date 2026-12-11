@@ -74,8 +74,8 @@ Rules the unit tests enforce (`src/structure.test.ts`):
 
 ## Tables
 
-Every data table uses `TableBox` (`src/components/TableBox.tsx`, styles in `table.css`), so tables
-behave the same everywhere:
+Every data table uses `TableBox` (`src/components/TableBox.tsx`, styles in
+`src/pages/table.css`), so tables behave the same everywhere:
 
 - One column (`act-c-fill`, usually the name) takes the room left and cuts its text with an
   ellipsis (`act-clip`, the whole text in a `title`). Other columns are as wide as their content.
@@ -83,7 +83,8 @@ behave the same everywhere:
   columns under them.
 - Under 900 px of box, columns marked `act-c-opt` go. Under 640 px (phones), each row is a card
   of "label value" lines, the labels from each cell's `data-label`.
-- The box scrolls sideways only if a table still can't fit, and never at 1024 px and up.
+- The box scrolls sideways only if a table still can't fit, and never at 1024 px and up. Only
+  then can it take the focus (so keyboard users can scroll it).
 
 `tests/browser/test_tables.py` checks every table at 360 to 1920 px, light and dark.
 

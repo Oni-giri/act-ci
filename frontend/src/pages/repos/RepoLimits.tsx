@@ -278,7 +278,7 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
         <span className="om-hint act-rp-meta">{workflows.length} set</span>
       </div>
       {workflows.length ? (
-        <TableBox label="Workflow limits table" className="act-rp-table">
+        <TableBox label="Workflow limits table">
           <thead>
             <tr>
               <th className="act-c-fill">Workflow</th>
@@ -419,7 +419,7 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
         </p>
       </div>
       {data.suggestions.length ? (
-        <TableBox label="Suggested RAM limits table" className="act-rp-table">
+        <TableBox label="Suggested RAM limits table">
           <thead>
             <tr>
               <th className="act-c-fill">Workflow</th>
@@ -460,7 +460,7 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
                 <td className="om-mono act-rp-small act-rp-nowrap" data-label="Now">
                   {sg.current_ram_mb != null ? `${sg.current_ram_mb} MB (${sg.current_source})` : "none"}
                 </td>
-                <td className="om-mono act-rp-small act-rp-suggested" data-label="Suggested">
+                <td className="om-mono act-rp-small" data-label="Suggested">
                   {sg.ready ? `${sg.suggested_ram_mb} MB` : <span className="act-rp-subtle">needs {sg.runs_needed} more</span>}
                   {sg.oom_warning ? (
                     <div className="om-hint act-rp-hint-wrap">

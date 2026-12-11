@@ -1,9 +1,9 @@
 // The one pattern for every data table (Runs, Repositories, API tokens, GitHub, Schedules,
-// Limits, Activity log, Impact). See table.css for how it lays out at each width.
+// Limits, Activity log, Impact). See pages/table.css for how it lays out at each width.
 
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { cx } from "../omakase";
-import "./table.css";
+import "../pages/table.css";
 
 /**
  * A table that fits its box at every width, inside a named region. In its cells:
@@ -13,12 +13,31 @@ import "./table.css";
  * - `act-c-opt` on less important columns, which go when the box is under 900 px;
  * - `data-label` on every other cell: its name on a phone, where each row is a card of
  *   "label value" lines.
- * The region can take focus, so keyboard users can scroll it in the rare case it must scroll.
+ * In the rare case the box must scroll sideways, it takes the focus too, so keyboard users can
+ * scroll it; otherwise it's no extra stop on the way to the rows.
  */
 export function TableBox({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const scrolls = useScrolls(box);
   return (
-    <div className="act-tw" role="region" aria-label={label} tabIndex={0}>
+    <div ref={box} className="act-tw" role="region" aria-label={label} tabIndex={scrolls ? 0 : undefined}>
       <table className={cx("om-table", className)}>{children}</table>
     </div>
   );
+}
+
+/** Whether the box is narrower than its table, as the box or the table change size. */
+function useScrolls(box: RefObject<HTMLDivElement | null>): boolean {
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const check = () => setScrolls(el.scrollWidth > el.clientWidth + 1);
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    check();
+    return () => observer.disconnect();
+  }, [box]);
+  return scrolls;
 }

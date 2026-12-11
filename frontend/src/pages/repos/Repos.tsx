@@ -783,7 +783,7 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
         <span className="om-hint act-rp-meta">{data.repos.length} configured</span>
       </div>
       {data.repos.length ? (
-        <TableBox label="Configured repositories table" className="act-rp-table">
+        <TableBox label="Configured repositories table">
           <thead>
             <tr>
               <th className="act-c-fill">Repository</th>
