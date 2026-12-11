@@ -10,7 +10,7 @@ import { AdminHeader, AdminPage, RoleLabel, TableScroll } from "../../components
 import { HoldAction } from "../../components/HoldAction";
 import { UtcTime } from "../../components/UtcTime";
 import { PageLoading } from "../../components/Loading";
-import { TokenIdentity, TokenValue, useForgetOnPageHide } from "../../components/NewToken";
+import { useForgetOnPageHide } from "../../components/NewToken";
 import { PageError, RefreshNote } from "../../components/PageError";
 import {
   useCreateToken,
@@ -37,6 +37,7 @@ import {
   type FieldProblems,
 } from "../fieldErrors";
 import { creatingToken, showNewTokenElsewhere } from "../../lib/newToken";
+import { TokenIdentity, TokenValue } from "./NewTokenDialog";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";
 import { EmptyState, IconRoleImplementer, IconRoleReviewer } from "../../omakase";

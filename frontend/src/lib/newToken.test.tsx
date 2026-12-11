@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { NewTokenElsewhere } from "../components/NewToken";
 import type { CreatedToken } from "./admin";
 import { doneWithNewToken, forgetNewTokens, showNewTokenElsewhere } from "./newToken";
@@ -10,6 +10,18 @@ import { doneWithNewToken, forgetNewTokens, showNewTokenElsewhere } from "./newT
 
 const made = (id: number, name: string): CreatedToken =>
   ({ token: { id, name, role: "viewer" }, value: `actci_${name}` }) as unknown as CreatedToken;
+
+// As in the app: the Tokens page, where tokens are made, has already loaded the dialog.
+beforeAll(async () => {
+  await import("../pages/admin/NewTokenDialog");
+});
+
+/** Shows a token, and lets the dialog (already loaded) render. */
+const show = (created: CreatedToken) =>
+  act(async () => {
+    showNewTokenElsewhere(created);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 
 let root: Root | null = null;
 let container: HTMLElement | null = null;
@@ -34,8 +46,8 @@ describe("tokens created after leaving the API tokens page", () => {
   it("each shows in turn, oldest first: none replaces another", async () => {
     await host();
     expect(shown()).toBeNull();
-    await act(async () => showNewTokenElsewhere(made(1, "first")));
-    await act(async () => showNewTokenElsewhere(made(2, "second")));
+    await show(made(1, "first"));
+    await show(made(2, "second"));
     expect(shown()).toBe("actci_first");
     await act(async () => doneWithNewToken());
     expect(shown()).toBe("actci_second");
@@ -45,8 +57,8 @@ describe("tokens created after leaving the API tokens page", () => {
 
   it("leaving the page forgets them all", async () => {
     await host();
-    await act(async () => showNewTokenElsewhere(made(1, "first")));
-    await act(async () => showNewTokenElsewhere(made(2, "second")));
+    await show(made(1, "first"));
+    await show(made(2, "second"));
     await act(async () => window.dispatchEvent(new Event("pagehide")));
     expect(shown()).toBeNull();
     await act(async () => doneWithNewToken());
