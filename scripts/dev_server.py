@@ -22,6 +22,7 @@ from pathlib import Path
 import uvicorn
 
 from act_ci.app import create_app
+from act_ci.cli import KEEP_ALIVE_SECONDS
 from act_ci.config import Settings
 from act_ci.models import TriggerRunRequest
 
@@ -107,8 +108,10 @@ def main() -> None:
             app.state.spa.dist_dir = args.ui_dist.resolve()
         seed(app)
         print(f"Act-CI dev server on http://127.0.0.1:{args.port} (data in {td})")
-        # proxy_headers=False, as in cli.py: keep each connection's real address.
-        uvicorn.run(app, host="127.0.0.1", port=args.port, proxy_headers=False, log_level="info")
+        # proxy_headers=False and the keep-alive, as in cli.py: keep each connection's real address,
+        # and keep idle connections open past every poll.
+        uvicorn.run(app, host="127.0.0.1", port=args.port, proxy_headers=False, log_level="info",
+                    timeout_keep_alive=KEEP_ALIVE_SECONDS)
 
 
 if __name__ == "__main__":
