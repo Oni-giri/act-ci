@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { LogView, VIRTUAL_LINES } from "./LogView";
+import { contentTop, LINE_PX, LogView, MAX_SPACE_PX, scrollTopFor, spaceHeight, VIRTUAL_LINES } from "./LogView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -48,13 +48,36 @@ async function key(input: HTMLInputElement, init: KeyboardEventInit) {
 const bigLog = () => Array.from({ length: VIRTUAL_LINES + 3_000 }, (_, i) => (i % 1_000 === 7 ? `line ${i} ERROR <b>bold</b>` : `line ${i} ok`));
 
 describe("LogView: Find in log", () => {
+  it("announces the count when the term or the match shown changes, not when new lines arrive", async () => {
+    const lines = bigLog();
+    const el = await render(lines);
+    const input = el.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const live = () => [...el.querySelectorAll('[role="status"]')].map((n) => n.textContent).filter(Boolean);
+    const shown = () => el.querySelector(".act-log-find-status")!.textContent;
+    await type(input, "error");
+    expect(shown()).toBe("1 of 5");
+    expect(live()).toEqual(["1 of 5"]);
+    // A running step gets another matching line: the count shown changes, nothing is announced.
+    const more = [...lines, "late ERROR"];
+    await act(async () => {
+      root!.render(<LogView lines={more} text={() => more.join("\n")} chars={more.join("\n").length} label="Log of Build / Test" />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 400));
+    });
+    expect(shown()).toBe("1 of 6");
+    expect(el.querySelector(".act-log-find-status")!.getAttribute("role")).toBe(null);
+    expect(live()).toEqual(["1 of 5"]);
+    await key(input, { key: "Enter" });
+    expect(live()).toEqual(["2 of 6"]);
+  });
+
   it("counts matches in every line, not only those rendered, and Enter or Shift+Enter moves between them", async () => {
     const el = await render(bigLog(), "/admin/api/runs/run_1/log.txt?job_id=build&step_id=2");
     expect(el.querySelectorAll(".act-log-line").length).toBeLessThan(200);
     const input = el.querySelector<HTMLInputElement>('input[type="search"]')!;
     expect(el.querySelector(`label[for="${input.id}"]`)!.textContent).toBe("Find in log");
-    const status = () => el.querySelector(`[id="${input.id}-status"]`)!;
-    expect(status().getAttribute("role")).toBe("status");
+    const status = () => el.querySelector(".act-log-find-status")!;
 
     await type(input, "error");
     expect(status().textContent).toBe("1 of 5");
@@ -90,5 +113,29 @@ describe("LogView: Find in log", () => {
     const el = await render(["one", "two"], "/x");
     expect(el.querySelector("pre")!.textContent).toBe("one\ntwo");
     expect(el.querySelector('input[type="search"]')).toBe(null);
+  });
+});
+
+describe("LogView: logs taller than a browser's largest box", () => {
+  it("keeps the scroll space under the cap and maps scroll positions to lines across the whole log", () => {
+    // Firefox can't make a box taller than about 17.9M px: 1,040,040 lines are 18.7M px.
+    const count = 1_040_040;
+    const height = 600;
+    expect(spaceHeight(count)).toBe(MAX_SPACE_PX);
+    expect(MAX_SPACE_PX).toBeLessThan(17_000_000);
+    expect(contentTop(0, height, count)).toBe(0);
+    // Scrolled to the end: the last lines fill the view.
+    expect(contentTop(MAX_SPACE_PX - height, height, count)).toBeCloseTo(count * LINE_PX - height, 3);
+    // Every line can be reached, and the mapping goes both ways.
+    const line = 1_040_000;
+    const top = scrollTopFor(line * LINE_PX, height, count);
+    expect(top).toBeLessThanOrEqual(MAX_SPACE_PX - height);
+    expect(contentTop(top, height, count)).toBeCloseTo(line * LINE_PX, 3);
+  });
+
+  it("changes nothing for logs that fit", () => {
+    expect(spaceHeight(10_000)).toBe(10_000 * LINE_PX);
+    expect(contentTop(1234, 600, 10_000)).toBe(1234);
+    expect(scrollTopFor(1234, 600, 10_000)).toBe(1234);
   });
 });

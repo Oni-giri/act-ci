@@ -33,6 +33,32 @@ export function growPieces(prev: { text: string; pieces: readonly string[] }, te
   return text === "" ? [] : [text];
 }
 
+/**
+ * The tallest scroll space a long log gets. Firefox can't make a box taller than about 17.9M px
+ * (about 994,000 lines); past this, scroll positions are scaled to reach every line.
+ */
+export const MAX_SPACE_PX = 15_000_000;
+
+export function spaceHeight(count: number): number {
+  return Math.min(count * LINE_PX, MAX_SPACE_PX);
+}
+
+/** How far the content is scrolled for a box's scrollTop: the same, unless the space is scaled. */
+export function contentTop(scrollTop: number, height: number, count: number): number {
+  const total = count * LINE_PX;
+  const space = spaceHeight(count);
+  if (total <= space || space <= height) return scrollTop;
+  return (scrollTop * (total - height)) / (space - height);
+}
+
+/** The box's scrollTop that shows the content from `top` (contentTop's inverse). */
+export function scrollTopFor(top: number, height: number, count: number): number {
+  const total = count * LINE_PX;
+  const space = spaceHeight(count);
+  if (total <= space || space <= height) return top;
+  return (Math.min(top, total - height) * (space - height)) / (total - height);
+}
+
 /** The rows in view, with some extra above and below. */
 export function visibleRange(scrollTop: number, height: number, count: number): { start: number; end: number } {
   const first = Math.floor(Math.max(0, scrollTop) / LINE_PX);
@@ -106,6 +132,11 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
   const [current, setCurrent] = useState(-1);
   /** Bumped on each jump, so the match is scrolled into view sideways too once it's rendered. */
   const [jumped, setJumped] = useState(0);
+  /**
+   * What screen readers hear: the count, when the term or the match shown changes. Not when new
+   * lines arrive (logs aren't live regions), though the count shown follows them.
+   */
+  const [announce, setAnnounce] = useState("");
   const lastFound = useRef<{ term: string; matches: number[] | null }>({ term: "", matches: [] });
 
   const measure = useCallback(() => {
@@ -144,16 +175,18 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
   }, [count]);
 
   const jumpTo = useCallback(
-    (line: number) => {
+    (line: number, all: readonly number[]) => {
       setCurrent(line);
       setJumped((n) => n + 1);
+      setAnnounce(countText(all, line));
       const el = box.current;
       if (!el || line < 0) return;
       atBottom.current = false;
-      el.scrollTop = Math.max(0, line * LINE_PX - Math.max(0, el.clientHeight - LINE_PX) / 2);
+      const top = Math.max(0, line * LINE_PX - Math.max(0, el.clientHeight - LINE_PX) / 2);
+      el.scrollTop = scrollTopFor(top, el.clientHeight, count);
       measure();
     },
-    [measure],
+    [measure, count],
   );
 
   // New matches: for a new term, go to the first at or after the top line in view; after a log
@@ -165,20 +198,23 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
     const all = found.matches;
     if (all.length === 0) {
       setCurrent(-1);
+      if (fresh) setAnnounce(found.term === "" ? "" : "No matches");
       return;
     }
     if (fresh) {
       const el = box.current;
-      const top = el ? Math.floor(el.scrollTop / LINE_PX) : 0;
+      const top = el ? Math.floor(contentTop(el.scrollTop, el.clientHeight, count) / LINE_PX) : 0;
       const at = firstAtOrAfter(all, top);
-      jumpTo(all[at === -1 ? 0 : at]!);
+      jumpTo(all[at === -1 ? 0 : at]!, all);
     } else {
       setCurrent((line) => {
         const at = firstAtOrAfter(all, Math.max(0, line));
         return all[at === -1 ? all.length - 1 : at]!;
       });
     }
-  }, [found, jumpTo]);
+    // Only a new result: `count` changing alone doesn't move the match.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [found]);
 
   // A match in a long line: scroll the box sideways to it.
   useLayoutEffect(() => {
@@ -198,22 +234,15 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
     }
     if (event.key !== "Enter") return;
     event.preventDefault();
-    if (matches && matches.length > 0) jumpTo(stepMatch(matches, current, event.shiftKey));
+    if (matches && matches.length > 0) jumpTo(stepMatch(matches, current, event.shiftKey), matches);
   };
   const step = (back: boolean) => {
-    if (matches && matches.length > 0) jumpTo(stepMatch(matches, current, back));
+    if (matches && matches.length > 0) jumpTo(stepMatch(matches, current, back), matches);
   };
-  const position = matches && current >= 0 ? firstAtOrAfter(matches, current) : -1;
-  const findStatus =
-    term === ""
-      ? ""
-      : matches === null
-        ? "Searching…"
-        : matches.length === 0
-          ? "No matches"
-          : `${position >= 0 && matches[position] === current ? (position + 1).toLocaleString("en") : "–"} of ${matches.length.toLocaleString("en")}`;
+  const findStatus = term === "" ? "" : matches === null ? "Searching…" : countText(matches, current);
 
-  const { start, end } = visibleRange(view.top, view.height, count);
+  const top = contentTop(view.top, view.height, count);
+  const { start, end } = visibleRange(top, view.height, count);
   const rows: string[] = [];
   for (let i = start; i < end; i++) rows.push(lines[i]!);
 
@@ -264,8 +293,11 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
           onChange={(e) => setTerm(e.target.value)}
           onKeyDown={onFindKey}
         />
-        <span className="om-hint act-log-find-status" id={`${findId}-status`} role="status">
+        <span className="om-hint act-log-find-status" id={`${findId}-status`}>
           {findStatus}
+        </span>
+        <span className="om-sr" role="status">
+          {announce}
         </span>
         <button type="button" className="om-btn om-btn-g om-btn-sm" disabled={!matches?.length} onClick={() => step(true)}>
           Previous
@@ -275,8 +307,8 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
         </button>
       </div>
       <div ref={box} className="om-log-pre act-log-box" tabIndex={0} role="region" aria-label={label} onScroll={onScroll}>
-        <div className="act-log-space" style={{ height: count * LINE_PX }}>
-          <div className="act-log-rows" style={{ transform: `translateY(${start * LINE_PX}px)` }}>
+        <div className="act-log-space" style={{ height: spaceHeight(count) }}>
+          <div className="act-log-rows" style={{ transform: `translateY(${view.top + start * LINE_PX - top}px)` }}>
             {rows.map((line, i) => (
               <LogLine key={start + i} line={line} term={matches?.length ? term : ""} now={start + i === current} />
             ))}
@@ -285,6 +317,14 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
       </div>
     </div>
   );
+}
+
+/** "3 of 41" for the match on `line`, "– of 41" when it isn't one, or "No matches". */
+function countText(matches: readonly number[], line: number): string {
+  if (matches.length === 0) return "No matches";
+  const at = line >= 0 ? firstAtOrAfter(matches, line) : -1;
+  const position = at >= 0 && matches[at] === line ? (at + 1).toLocaleString("en") : "–";
+  return `${position} of ${matches.length.toLocaleString("en")}`;
 }
 
 /** One rendered line of a long log, with the find term's matches marked (text, never HTML). */
