@@ -12,6 +12,8 @@ import { FocusGuard, stopClick, useDialog, useScrimClose } from "../omakase/comp
 import { NAV_ICONS, SidebarNav } from "./Sidebar";
 
 const BAR: readonly NavKey[] = ["runs", "attention", "repos"];
+/** The phone layout (app.css): the sidebar is hidden and this bar shows. */
+export const PHONE_LAYOUT = "(max-width: 860px)";
 
 export function MobileNav() {
   const location = useLocation();
@@ -25,6 +27,19 @@ export function MobileNav() {
     if (shown.current !== here) setMenu(false);
     shown.current = here;
   }, [here]);
+
+  // The window grew past the phone layout: the sidebar is back and this bar is hidden, so the menu
+  // closes rather than cover the page.
+  useEffect(() => {
+    if (!menu || typeof window.matchMedia !== "function") return;
+    const phone = window.matchMedia(PHONE_LAYOUT);
+    const check = () => {
+      if (!phone.matches) setMenu(false);
+    };
+    check();
+    phone.addEventListener("change", check);
+    return () => phone.removeEventListener("change", check);
+  }, [menu]);
 
   return (
     <>

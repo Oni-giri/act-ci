@@ -520,7 +520,7 @@ describe("copying a new token", () => {
     const { el } = await mount("/tokens", TokensPage);
     type(field(el, "#tok-name"), "ci-bot");
     await submit(el.querySelector("form"));
-    const status = el.querySelector('.act-adm-token [role="status"]')!;
+    const status = el.querySelector('.act-token [role="status"]')!;
     expect(status.textContent).toBe("");
     await act(async () => (el.querySelector(".om-code-b") as HTMLButtonElement).click());
     await flush();

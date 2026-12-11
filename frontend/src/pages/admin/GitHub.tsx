@@ -3,6 +3,7 @@
 // blank, cleared from the form once saved), and recent pull request commits.
 
 import { useId, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminCard, AdminHeader, AdminPage } from "../../components/AdminParts";
@@ -23,6 +24,7 @@ import {
   useDraft,
 } from "../../lib/admin";
 import { useRefreshError } from "../../lib/data";
+import { FieldError, focusFirstInvalid, invalidProps } from "../fieldErrors";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
 import { usePageTitle } from "../../lib/page";
@@ -133,14 +135,26 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
   // Approved here, it opens the run; approved elsewhere (or replaced), its row goes on refresh.
   const row = useRef<HTMLTableRowElement>(null);
   useFocusAfterRemoval(row, "waiting-title");
-  const submit = async (event: FormEvent) => {
+  const [problem, setProblem] = useState<string | null>(null);
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const result = await approve.run(name);
-    if (result) {
-      toast.success(`Approved ${commit.head_sha.slice(0, 12)}: run queued`);
-      go(`/runs/${encodeURIComponent(result.run_id)}`);
+    const form = event.currentTarget;
+    const found = name.trim() ? null : "Enter your name to approve this commit.";
+    flushSync(() => setProblem(found));
+    if (found) {
+      approve.reset();
+      focusFirstInvalid(form);
+      return;
     }
+    // Only while this page is shown: an answer after the user left never takes them to the run.
+    void approve.run(name, {
+      onSuccess: (result) => {
+        toast.success(`Approved ${commit.head_sha.slice(0, 12)}: run queued`);
+        go(`/runs/${encodeURIComponent(result.run_id)}`);
+      },
+    });
   };
+  const problemId = `${id}-problem`;
   return (
     <>
       <tr ref={row}>
@@ -160,7 +174,7 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
           <From commit={commit} />
         </td>
         <td className="act-c-act">
-          <form className="act-adm-inline-form" onSubmit={(e) => void submit(e)}>
+          <form className="act-adm-inline-form" onSubmit={submit} noValidate>
             <label className="om-sr" htmlFor={`${id}-name`}>
               Your name, to approve {commit.head_sha.slice(0, 12)} of pull request #{commit.pr_number}
             </label>
@@ -175,6 +189,7 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
               autoComplete="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
+              {...invalidProps(problem, problemId)}
             />
             <ActionButton type="submit" variant="primary" size="sm" off={approve.pending}>
               {approve.pending ? "Approving…" : "Approve and run"}
@@ -182,9 +197,10 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
           </form>
         </td>
       </tr>
-      {approve.error ? (
+      {approve.error || problem ? (
         <tr>
           <td colSpan={4} className="act-adm-error-cell">
+            <FieldError id={problemId} problem={problem} />
             <ActionError error={approve.error} />
           </td>
         </tr>
@@ -239,17 +255,21 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
   const autoRun = useDraft(repo.pr_auto_run);
   const statuses = useDraft(repo.post_statuses);
   const usable = repo.github_repo !== null;
-  const submit = async () => {
+  const submit = () => {
     const sent = [autoRun.edit, statuses.edit] as const;
-    const result = await save.run({
-      ...(autoRun.dirty ? { pr_auto_run: autoRun.value } : {}),
-      ...(statuses.dirty ? { post_statuses: statuses.value } : {}),
-    });
-    if (result) {
-      autoRun.settle(sent[0]);
-      statuses.settle(sent[1]);
-      toast.success(`Saved ${repo.name}'s GitHub options`);
-    }
+    void save.run(
+      {
+        ...(autoRun.dirty ? { pr_auto_run: autoRun.value } : {}),
+        ...(statuses.dirty ? { post_statuses: statuses.value } : {}),
+      },
+      {
+        onSuccess: () => {
+          autoRun.settle(sent[0]);
+          statuses.settle(sent[1]);
+          toast.success(`Saved ${repo.name}'s GitHub options`);
+        },
+      },
+    );
   };
   return (
     <>
@@ -320,24 +340,28 @@ function TokensForm({ settings }: { settings: GitHubSettings }) {
   const [clearStatus, setClearStatus] = useState(false);
   // The server's link until edited; sent only when edited, so a save never undoes a newer one.
   const baseUrl = useDraft(settings.public_base_url);
-  const submit = async (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault();
     const sent = baseUrl.edit;
-    const result = await save.run({
-      read_token: readToken,
-      clear_read_token: clearRead,
-      status_token: statusToken,
-      clear_status_token: clearStatus,
-      ...(baseUrl.dirty ? { public_base_url: baseUrl.value } : {}),
-    });
-    if (result) {
-      setReadToken("");
-      setStatusToken("");
-      setClearRead(false);
-      setClearStatus(false);
-      baseUrl.settle(sent);
-      toast.success("GitHub settings saved");
-    }
+    void save.run(
+      {
+        read_token: readToken,
+        clear_read_token: clearRead,
+        status_token: statusToken,
+        clear_status_token: clearStatus,
+        ...(baseUrl.dirty ? { public_base_url: baseUrl.value } : {}),
+      },
+      {
+        onSuccess: () => {
+          setReadToken("");
+          setStatusToken("");
+          setClearRead(false);
+          setClearStatus(false);
+          baseUrl.settle(sent);
+          toast.success("GitHub settings saved");
+        },
+      },
+    );
   };
   return (
     <section className="om-card" aria-labelledby="gh-tokens-title">
@@ -346,7 +370,7 @@ function TokensForm({ settings }: { settings: GitHubSettings }) {
           GitHub tokens
         </h2>
       </div>
-      <form onSubmit={(e) => void submit(e)} autoComplete="off">
+      <form onSubmit={submit} autoComplete="off" noValidate>
         <div className="om-card-b act-adm-body">
           <p>
             Two separate fine-grained tokens. Both are encrypted at rest, never shown again, never given to workflows,
@@ -446,15 +470,19 @@ function WebhookForm({ settings }: { settings: GitHubSettings }) {
   const [secret, setSecret] = useState("");
   // The server's state until ticked or unticked; sent only then.
   const enabled = useDraft(settings.webhook_enabled);
-  const submit = async (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault();
     const sent = enabled.edit;
-    const result = await save.run({ ...(enabled.dirty ? { enabled: enabled.value } : {}), secret });
-    if (result) {
-      setSecret("");
-      enabled.settle(sent);
-      toast.success("Webhook settings saved");
-    }
+    void save.run(
+      { ...(enabled.dirty ? { enabled: enabled.value } : {}), secret },
+      {
+        onSuccess: () => {
+          setSecret("");
+          enabled.settle(sent);
+          toast.success("Webhook settings saved");
+        },
+      },
+    );
   };
   return (
     <section className="om-card" aria-labelledby="gh-webhook-title">
@@ -468,7 +496,7 @@ function WebhookForm({ settings }: { settings: GitHubSettings }) {
           <span className="om-st om-st-open">Off</span>
         )}
       </div>
-      <form onSubmit={(e) => void submit(e)} autoComplete="off">
+      <form onSubmit={submit} autoComplete="off" noValidate>
         <div className="om-card-b act-adm-body">
           <p className="act-adm-wrap">
             Only if GitHub can reach this server. Starts PR runs as soon as GitHub sends an event, instead of waiting for

@@ -708,7 +708,7 @@
   margin-left: auto;
 }
 
-/* Terminal colours in logs (lib/ansi.ts), readable on the log's background in both themes. */
+/* Terminal colours in logs (ansi.ts), readable on the log's background in both themes. */
 .act-log-pre,
 .act-log-box {
   --act-ansi-0: #27272a;

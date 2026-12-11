@@ -182,18 +182,6 @@
   padding: 18px;
 }
 
-.act-adm-token {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.act-adm-token-value {
-  user-select: all;
-  word-break: break-all;
-  white-space: normal;
-}
-
 .act-adm-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -349,17 +337,6 @@
   overflow: hidden;
 }
 
-.om-code .act-adm-token-value {
-  white-space: normal;
-  word-break: break-all;
-  overflow-x: visible;
-}
-
-.om-code.act-adm-code {
-  flex-wrap: wrap;
-  padding: 8px 8px 8px 14px;
-}
-
 .act-adm-fieldset {
   border: 0;
   margin: 0;
@@ -376,6 +353,14 @@
   white-space: normal;
   height: auto;
   padding: 8px 14px;
+}
+
+/* A row's field problems, one per line above its action error. */
+.act-adm-error-cell .act-field-error {
+  display: block;
+}
+.act-adm-error-cell .act-field-error + .om-alert {
+  margin-top: 6px;
 }
 
 .act-adm .om-table td.act-adm-cell-wrap {

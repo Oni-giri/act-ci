@@ -2,14 +2,14 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as ansi from "../../lib/ansi";
+import * as ansi from "./ansi";
 import { contentTop, LINE_PX, LogView, MAX_SPACE_PX, MAX_STYLED_CHARS, scrollTopFor, spaceHeight, VIRTUAL_LINES } from "./LogView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // Counts how often lines are parsed for colours (the module's own behaviour is kept).
-vi.mock("../../lib/ansi", async (original) => {
-  const real = await original<typeof import("../../lib/ansi")>();
+vi.mock("./ansi", async (original) => {
+  const real = await original<typeof import("./ansi")>();
   return { ...real, ansiSegments: vi.fn(real.ansiSegments) };
 });
 
