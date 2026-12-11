@@ -80,6 +80,8 @@ def run_details(svc: CiService, signer: LogCursorSigner, run_id: str) -> dict[st
                 "job_id": s["job_id"],
                 "job_name": job_name,
                 "step_id": s["step_id"],
+                # The order steps started in, across jobs (Plain output follows it).
+                "seq": int(s["seq"]),
                 "step_name": masker.mask(s["step_name"]),
                 "stage": s["stage"],
                 "status": s["status"],

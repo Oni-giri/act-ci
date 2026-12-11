@@ -97,6 +97,7 @@ class AdminRunStep(BaseModel):
     job_id: str
     job_name: str
     step_id: str
+    seq: int = Field(description="The order steps started in, across the run's jobs")
     step_name: str
     stage: str
     status: StepStatus

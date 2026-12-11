@@ -164,6 +164,7 @@ describe("Run details: hostile text", () => {
             job_id: "build",
             job_name: `Build ${HOSTILE}`,
             step_id: "1",
+            seq: 1,
             step_name: `Test ${HOSTILE}`,
             stage: "Main",
             status: "failed",

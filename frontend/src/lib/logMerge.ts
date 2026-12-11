@@ -180,17 +180,28 @@ export function needsLoad(state: StepLog | undefined, meta: StepMeta, maskerTag:
   );
 }
 
-/** The combined text of Plain output: each step with text, headed. */
-export function plainOutput(
-  jobs: readonly { job_name: string; steps: readonly { job_id: string; step_id: string; step_name: string }[] }[],
-  logs: ReadonlyMap<StepKey, StepLog>,
-): string {
-  const chunks: string[] = [];
+type PlainJob = { job_name: string; steps: readonly { job_id: string; step_id: string; step_name: string; seq: number }[] };
+
+/** Every step with its job's name, in the order the steps started across jobs (`seq`). */
+function stepsInRunOrder(jobs: readonly PlainJob[]): { jobName: string; jobId: string; stepId: string; stepName: string }[] {
+  const out: { jobName: string; jobId: string; stepId: string; stepName: string; seq: number }[] = [];
   for (const job of jobs) {
     for (const step of job.steps) {
-      const log = logs.get(stepKey(step.job_id, step.step_id));
-      if (log && log.text) chunks.push(`=== [${job.job_name} / ${step.step_name}] ===\n${log.text}`);
+      out.push({ jobName: job.job_name, jobId: step.job_id, stepId: step.step_id, stepName: step.step_name, seq: step.seq });
     }
+  }
+  return out.sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * The combined text of Plain output: each step with text, headed, in the order the steps started
+ * (parallel jobs interleave, as they ran), like the Jinja page's combined log.
+ */
+export function plainOutput(jobs: readonly PlainJob[], logs: ReadonlyMap<StepKey, StepLog>): string {
+  const chunks: string[] = [];
+  for (const step of stepsInRunOrder(jobs)) {
+    const log = logs.get(stepKey(step.jobId, step.stepId));
+    if (log && log.text) chunks.push(`=== [${step.jobName} / ${step.stepName}] ===\n${log.text}`);
   }
   return chunks.join("\n");
 }
@@ -199,18 +210,13 @@ export function plainOutput(
  * Plain output's lines, the same as `plainOutput(...).split("\n")`, built from each step's lines
  * without joining megabytes of text.
  */
-export function plainLines(
-  jobs: readonly { job_name: string; steps: readonly { job_id: string; step_id: string; step_name: string }[] }[],
-  logs: ReadonlyMap<StepKey, StepLog>,
-): string[] {
+export function plainLines(jobs: readonly PlainJob[], logs: ReadonlyMap<StepKey, StepLog>): string[] {
   const out: string[] = [];
-  for (const job of jobs) {
-    for (const step of job.steps) {
-      const log = logs.get(stepKey(step.job_id, step.step_id));
-      if (!log || !log.text) continue;
-      out.push(`=== [${job.job_name} / ${step.step_name}] ===`);
-      for (const line of log.lines) out.push(line);
-    }
+  for (const step of stepsInRunOrder(jobs)) {
+    const log = logs.get(stepKey(step.jobId, step.stepId));
+    if (!log || !log.text) continue;
+    out.push(`=== [${step.jobName} / ${step.stepName}] ===`);
+    for (const line of log.lines) out.push(line);
   }
   return out;
 }

@@ -4137,6 +4137,11 @@
             "type": "string",
             "title": "Step Id"
           },
+          "seq": {
+            "type": "integer",
+            "title": "Seq",
+            "description": "The order steps started in, across the run's jobs"
+          },
           "step_name": {
             "type": "string",
             "title": "Step Name"
@@ -4210,6 +4215,7 @@
           "job_id",
           "job_name",
           "step_id",
+          "seq",
           "step_name",
           "stage",
           "status",

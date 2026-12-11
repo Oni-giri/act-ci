@@ -136,8 +136,8 @@ describe("needsLoad", () => {
 describe("plain output", () => {
   it("heads each step with text, and lines match the text", () => {
     const jobs = [
-      { job_name: "Build", steps: [{ job_id: "b", step_id: "1", step_name: "Checkout" }, { job_id: "b", step_id: "2", step_name: "Empty" }] },
-      { job_name: "Test", steps: [{ job_id: "t", step_id: "1", step_name: "Run" }] },
+      { job_name: "Build", steps: [{ job_id: "b", step_id: "1", step_name: "Checkout", seq: 1 }, { job_id: "b", step_id: "2", step_name: "Empty", seq: 2 }] },
+      { job_name: "Test", steps: [{ job_id: "t", step_id: "1", step_name: "Run", seq: 3 }] },
     ];
     const logs = new Map([
       [stepKey("b", "1"), { ...load("one\ntwo\n"), jobId: "b", stepId: "1" }],
@@ -146,6 +146,25 @@ describe("plain output", () => {
     ]);
     const text = plainOutput(jobs, logs);
     expect(text).toBe("=== [Build / Checkout] ===\none\ntwo\n\n=== [Test / Run] ===\nok");
+    expect(plainLines(jobs, logs)).toEqual(text.split("\n"));
+  });
+
+  it("follows the order steps started across jobs, not job by job", () => {
+    // Two jobs in parallel: build 1, test 1, build 2, test 2 (as run details group them by job).
+    const jobs = [
+      { job_name: "Build", steps: [{ job_id: "b", step_id: "1", step_name: "Compile", seq: 1 }, { job_id: "b", step_id: "2", step_name: "Package", seq: 3 }] },
+      { job_name: "Test", steps: [{ job_id: "t", step_id: "1", step_name: "Unit", seq: 2 }, { job_id: "t", step_id: "2", step_name: "E2E", seq: 4 }] },
+    ];
+    const logs = new Map([
+      [stepKey("b", "1"), { ...load("b1"), jobId: "b", stepId: "1" }],
+      [stepKey("b", "2"), { ...load("b2"), jobId: "b", stepId: "2" }],
+      [stepKey("t", "1"), { ...load("t1"), jobId: "t", stepId: "1" }],
+      [stepKey("t", "2"), { ...load("t2"), jobId: "t", stepId: "2" }],
+    ]);
+    const text = plainOutput(jobs, logs);
+    expect(text).toBe(
+      "=== [Build / Compile] ===\nb1\n=== [Test / Unit] ===\nt1\n=== [Build / Package] ===\nb2\n=== [Test / E2E] ===\nt2",
+    );
     expect(plainLines(jobs, logs)).toEqual(text.split("\n"));
   });
 });

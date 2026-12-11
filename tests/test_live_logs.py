@@ -732,6 +732,21 @@ def test_job_status_comes_from_step_metadata(client: TestClient) -> None:
     } == {"a": "running", "b": "failed", "c": "skipped", "d": "cancelled", "e": "passed"}
 
 
+def test_steps_carry_the_order_they_ran_in_across_jobs(client: TestClient) -> None:
+    """Plain output follows the order steps started, across jobs, as the Jinja page's combined
+    log did (``list_run_steps`` by ``seq``); run details group them by job, so each has its seq."""
+    run_id = _add_run(client.app)
+    order = [("a", "a1"), ("b", "b1"), ("a", "a2"), ("c", "c1"), ("b", "b2")]
+    for job, step in order:
+        _write(client.app, run_id, f"{step}\n", job=job, step=step, status="passed")
+    data = client.get(f"/admin/api/runs/{run_id}").json()
+    steps = [s for j in data["jobs"] for s in j["steps"]]
+    assert [s["step_id"] for s in steps] == ["a1", "a2", "b1", "b2", "c1"]
+    by_seq = sorted(steps, key=lambda s: s["seq"])
+    assert [(s["job_id"], s["step_id"]) for s in by_seq] == order
+    assert len({s["seq"] for s in steps}) == len(order)
+
+
 def test_report_has_failures_and_artifacts(client: TestClient) -> None:
     run_id = _add_run(client.app)
     _write(client.app, run_id, f"FAILED test_x - {SECRET}\n", status="failed")
