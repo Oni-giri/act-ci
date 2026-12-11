@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isRunsQuery, reportPhase, rerunCommitBody, runsHref, runsPollMs, type Run, type RunDetails, type RunsList } from "./runs";
+import { isRunsQuery, reportPhase, rerunCommitBody, runsHref, runsOffset, runsPollMs, type Run, type RunDetails, type RunsList } from "./runs";
 
 const run = (over: Partial<Run> = {}): Run => ({
   id: "run_1", repo: "app", ref: "main", commit_sha: "abc123", workflow: null, event: null, private: false,
@@ -11,6 +11,14 @@ describe("runs list", () => {
   it("puts filters in the URL, leaving blanks out", () => {
     expect(runsHref("", "")).toBe("/runs");
     expect(runsHref("my repo", "attention")).toBe("/runs?repo=my+repo&status=attention");
+    expect(runsHref("", "failed", 100)).toBe("/runs?status=failed&offset=100");
+    expect(runsHref("", "", 0)).toBe("/runs");
+  });
+  it("reads the page's offset from the URL, else the first page", () => {
+    const at = (query: string) => runsOffset(new URLSearchParams(query));
+    expect(at("offset=200")).toBe(200);
+    expect(at("")).toBe(0);
+    for (const bad of ["offset=-100", "offset=1e3", "offset=abc", "offset=1.5", "offset=9999999999999999"]) expect(at(bad)).toBe(0);
   });
   it("polls every 5 s while a run is active, else every 30 s", () => {
     const list = (active: number, queued: number, runs: Run[] = []) =>

@@ -37,18 +37,26 @@ export type RunsFilter = RunsList["selected_status"];
 export const RUNS_ACTIVE_POLL_MS = 5_000;
 export const RUNS_IDLE_POLL_MS = 30_000;
 
-/** The filters as they go in the URL and the request: blanks left out. */
-export function runsSearch(repo: string, status: string): string {
+/** The filters and the page as they go in the URL and the request: blanks and 0 left out. */
+export function runsSearch(repo: string, status: string, offset = 0): string {
   const params = new URLSearchParams();
   if (repo) params.set("repo", repo);
   if (status) params.set("status", status);
+  if (offset > 0) params.set("offset", String(offset));
   const text = params.toString();
   return text ? `?${text}` : "";
 }
 
-/** The Runs page's address for these filters. */
-export function runsHref(repo: string, status: string): string {
-  return `/runs${runsSearch(repo, status)}`;
+/** The Runs page's address for these filters, from its first page unless `offset` says. */
+export function runsHref(repo: string, status: string, offset = 0): string {
+  return `/runs${runsSearch(repo, status, offset)}`;
+}
+
+/** The address's `offset`: a whole number of runs to skip, else 0 (the first page). */
+export function runsOffset(params: URLSearchParams): number {
+  const raw = params.get("offset")?.trim() ?? "";
+  if (!/^\d{1,15}$/.test(raw)) return 0;
+  return Number(raw);
 }
 
 export function runHref(runId: string): string {
@@ -65,8 +73,8 @@ export function runsPollMs(data: RunsList | undefined): number {
   return runsAreActive(data) ? RUNS_ACTIVE_POLL_MS : RUNS_IDLE_POLL_MS;
 }
 
-export function runsQuery(repo: string, status: string) {
-  const path = `/runs${runsSearch(repo, status)}`;
+export function runsQuery(repo: string, status: string, offset = 0) {
+  const path = `/runs${runsSearch(repo, status, offset)}`;
   const base = queryOptions({
     queryKey: ["admin-api", path] as const,
     queryFn: whileSignedIn(({ signal }) => apiRequest<RunsList>(path, { signal })),
@@ -74,8 +82,8 @@ export function runsQuery(repo: string, status: string) {
   return queryOptions(polling(base, (data) => runsPollMs(data as RunsList | undefined)));
 }
 
-export function useRuns(repo: string, status: string) {
-  return useQuery({ ...runsQuery(repo, status), placeholderData: (previous) => previous });
+export function useRuns(repo: string, status: string, offset = 0) {
+  return useQuery({ ...runsQuery(repo, status, offset), placeholderData: (previous) => previous });
 }
 
 /** Cached run lists and run details; with `everything`, reports and actions too. */

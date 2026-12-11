@@ -116,6 +116,74 @@ describe("LogView: Find in log", () => {
   });
 });
 
+describe("LogView: Copy log and Open as text", () => {
+  const E = "\x1b";
+  async function copyWith(writeText: (text: string) => Promise<void>, lines: string[]) {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const el = await render(lines, "/admin/api/runs/run_1/log.txt");
+    const button = [...el.querySelectorAll("button")].find((b) => b.textContent === "Copy log")!;
+    await act(async () => button.click());
+    return { el, button };
+  }
+  const announced = (el: HTMLElement) => [...el.querySelectorAll('[role="status"]')].map((n) => n.textContent).filter(Boolean);
+
+  it("short logs have them too, with the line count", async () => {
+    const el = await render(["one", "two", ""], "/admin/api/runs/run_1/log.txt");
+    const bar = el.querySelector(".act-log-bar")!;
+    expect(bar.querySelector(".om-hint")!.textContent).toBe("2 lines");
+    expect([...bar.querySelectorAll("a, button")].map((n) => n.textContent)).toEqual(["Open as text", "Copy log"]);
+  });
+
+  it("counts one line as one", async () => {
+    expect((await render(["one"])).querySelector(".act-log-bar .om-hint")!.textContent).toBe("1 line");
+  });
+
+  it("says Copied on the button and to screen readers, then goes back; copies the text without escape codes", async () => {
+    const copied: string[] = [];
+    const { el, button } = await copyWith(async (t) => void copied.push(t), [`${E}[32m✓${E}[0m step`, "next"]);
+    expect(copied).toEqual(["✓ step\nnext"]);
+    expect(button.textContent).toBe("Copied");
+    expect(announced(el)).toEqual(["Log copied"]);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 2_100));
+    });
+    expect(button.textContent).toBe("Copy log");
+    expect(announced(el)).toEqual([]);
+  });
+
+  it("says when it couldn't copy", async () => {
+    const { el, button } = await copyWith(() => Promise.reject(new Error("denied")), bigLog());
+    expect(button.textContent).toBe("Couldn't copy");
+    expect(announced(el)).toEqual(["Couldn't copy the log"]);
+  });
+});
+
+describe("LogView: terminal colours", () => {
+  const E = "\x1b";
+  it("shows colours as classes in short logs, and no escape codes", async () => {
+    const el = await render([`${E}[32m✓${E}[0m step 5012481 finished`, `${E}[1;31mFAIL${E}[0m ${E}]0;title${E}\\x`]);
+    const pre = el.querySelector("pre")!;
+    expect(pre.textContent).toBe("✓ step 5012481 finished\nFAIL x");
+    expect(pre.textContent).not.toContain(E);
+    expect(pre.querySelector(".act-ansi-f2")!.textContent).toBe("✓");
+    expect(pre.querySelector(".act-ansi-f1.act-ansi-b")!.textContent).toBe("FAIL");
+    expect(pre.querySelector("[style]")).toBe(null);
+  });
+
+  it("in long logs too, where Find in log finds the text between the codes and marks it", async () => {
+    const lines = bigLog().map((l, i) => (i === 2_500 ? `${E}[32m✓${E}[0m step ${E}[1mdone${E}[0m` : l));
+    const el = await render(lines);
+    const input = el.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await type(input, "✓ step done");
+    expect(el.querySelector(".act-log-find-status")!.textContent).toBe("1 of 1");
+    const now = el.querySelector(".act-log-now")!;
+    expect(now.textContent).toBe("✓ step done");
+    expect([...now.querySelectorAll("mark")].map((m) => m.textContent).join("")).toBe("✓ step done");
+    expect(now.querySelector(".act-ansi-f2")!.textContent).toBe("✓");
+    expect(now.querySelector(".act-ansi-b")!.textContent).toBe("done");
+  });
+});
+
 describe("LogView: logs taller than a browser's largest box", () => {
   it("keeps the scroll space under the cap and maps scroll positions to lines across the whole log", () => {
     // Firefox can't make a box taller than about 17.9M px: 1,040,040 lines are 18.7M px.
