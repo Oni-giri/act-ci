@@ -100,6 +100,36 @@ def test_runs_of_one_repo_come_from_its_index(app_instance) -> None:
     assert "USE TEMP B-TREE FOR ORDER BY" not in plan, plan
 
 
+@pytest.mark.parametrize(
+    "sql,params",
+    [
+        # The Runs tabs of one repo: counted from the index alone, never the run rows.
+        ("SELECT status, COUNT(*) FROM runs WHERE repo_name = ? GROUP BY status", ("api",)),
+        # A repo and status page, however deep.
+        (f"SELECT * FROM runs WHERE repo_name = ? AND status = ? {_NEWEST} OFFSET ?",
+         ("api", "passed", 100, 250_000)),
+    ],
+)
+def test_repo_counts_and_repo_status_pages_use_the_repo_status_index(app_instance, sql: str,
+                                                                     params: tuple[Any, ...]) -> None:
+    plan = _plan(app_instance.state.db, sql, params)
+    assert plan[0].startswith("SEARCH runs USING") and "idx_runs_repo_status_created" in plan[0], plan
+    assert not any("TEMP B-TREE" in step for step in plan), plan
+    if "COUNT" in sql:
+        assert "COVERING INDEX" in plan[0], plan
+
+
+def test_existing_databases_get_the_repo_status_index(test_settings: Settings) -> None:
+    create_app(test_settings)
+    path = test_settings.data_dir / "act_ci.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_runs_repo_status_created")
+    create_app(test_settings)
+    with sqlite3.connect(path) as conn:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+    assert "idx_runs_repo_status_created" in names
+
+
 def test_existing_databases_get_the_newest_runs_index(test_settings: Settings) -> None:
     create_app(test_settings)
     path = test_settings.data_dir / "act_ci.db"

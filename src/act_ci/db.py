@@ -127,6 +127,10 @@ CREATE TABLE IF NOT EXISTS runs (
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_runs_repo_created ON runs(repo_name, created_at DESC);
+-- A repo's runs by status: the Runs tabs count them from this index alone, and a repo and status
+-- page reads it backwards (created_at DESC, rowid DESC) at any offset. Existing databases get it
+-- when they next start, as with every index here.
+CREATE INDEX IF NOT EXISTS idx_runs_repo_status_created ON runs(repo_name, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_runs_repo_id_created ON runs(repo_id, created_at);
 -- The newest runs (the sidebar, the runs list): read backwards, it gives created_at DESC,
 -- rowid DESC (the rowid ends every index) with no sort. A DESC index would sort the rowids.
