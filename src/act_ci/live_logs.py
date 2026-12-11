@@ -122,6 +122,11 @@ def step_log_text(svc: CiService, run_id: str, job_id: str, step_id: str) -> str
     return masker.mask(stored["log_text"])
 
 
+# Said in the text itself: once a stream has started, an error can't change its status.
+STEP_LOG_GONE = "[Act-CI: this step's log is no longer available]"
+LOG_CUT = "[Act-CI: the log could not be read past this point]"
+
+
 @dataclass(frozen=True)
 class RunLogText:
     """A run's combined log, as Plain output shows it, read and masked a step at a time (so a
@@ -138,7 +143,8 @@ class RunLogText:
         if not step["log_chars"]:
             return ""
         stored = self.svc.db.get_step_log(self.run_db_id, step["job_id"], step["step_id"])
-        text = self.masker.mask(stored["log_text"]) if stored is not None else ""
+        # Gone since the list was read (the run's logs cleared or the run deleted): say so.
+        text = self.masker.mask(stored["log_text"]) if stored is not None else STEP_LOG_GONE + "\n"
         if not text:
             return ""
         name = f"{self.masker.mask(step['job_name'])} / {self.masker.mask(step['step_name'])}"

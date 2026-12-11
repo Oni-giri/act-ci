@@ -805,6 +805,49 @@ def test_the_whole_run_as_text_is_streamed_one_step_at_a_time(client: TestClient
     assert peak < 4 * len(step_text), f"peak {peak} for steps of {len(step_text)}"
 
 
+def test_a_read_failing_partway_through_the_streamed_log_is_marked_and_logged(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Once the text is streaming, an error can't become a 500: the cut must show in the text
+    (the browser would show a dropped stream as the whole log), and the server logs it."""
+    run_id = _add_run(client.app)
+    for i in range(6):
+        _write(client.app, run_id, f"output of step {i}\n", step=f"s{i}", status="passed")
+    real = live_logs.RunLogText.piece
+
+    def piece(self: live_logs.RunLogText, step: dict[str, Any]) -> str:
+        if step["step_id"] == "s3":
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(self, step)
+
+    monkeypatch.setattr(live_logs.RunLogText, "piece", piece)
+    with caplog.at_level("ERROR"):
+        resp = client.get(f"/admin/api/runs/{run_id}/log.txt")
+    assert resp.status_code == 200
+    assert resp.text.endswith("output of step 2\n\n[Act-CI: the log could not be read past this point]\n")
+    assert "step 3" not in resp.text and "step 4" not in resp.text
+    assert any("disk I/O error" in r.getMessage() or (r.exc_info and "disk I/O error" in str(r.exc_info[1]))
+               for r in caplog.records), caplog.records
+
+
+def test_a_step_whose_log_is_gone_says_so(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's logs were cleared or deleted while the text was being sent."""
+    run_id = _add_run(client.app)
+    for i in range(3):
+        _write(client.app, run_id, f"output of step {i}\n", step=f"s{i}", status="passed")
+    db = client.app.state.service.db
+    real = db.get_step_log
+    monkeypatch.setattr(db, "get_step_log", lambda r, j, s: None if s == "s1" else real(r, j, s))
+    text = client.get(f"/admin/api/runs/{run_id}/log.txt").text
+    assert text == (
+        "=== [Build / Step s0] ===\noutput of step 0\n\n"
+        "=== [Build / Step s1] ===\n[Act-CI: this step's log is no longer available]\n\n"
+        "=== [Build / Step s2] ===\noutput of step 2\n"
+    )
+
+
 def test_report_has_failures_and_artifacts(client: TestClient) -> None:
     run_id = _add_run(client.app)
     _write(client.app, run_id, f"FAILED test_x - {SECRET}\n", status="failed")

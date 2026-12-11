@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import re
 import types
 from collections import abc
@@ -74,6 +75,8 @@ from act_ci.log_cursors import CURSOR_CHARS
 from act_ci.log_reads import json_response
 from act_ci.models import ApiError
 from act_ci.security import CsrfSigner
+
+logger = logging.getLogger(__name__)
 
 ADMIN_API_PREFIX = "/admin/api"
 
@@ -812,7 +815,13 @@ async def admin_run_log_text(
     async def body() -> abc.AsyncIterator[bytes]:
         first = True
         for step in plan.steps:
-            piece = await reads.run(plan.piece, step)
+            try:
+                piece = await reads.run(plan.piece, step)
+            except Exception:  # noqa: BLE001 - the status is sent: the text must show the cut
+                logger.exception("Couldn't read the log of run %s past step %s/%s",
+                                 run_id, step["job_id"], step["step_id"])
+                yield _encode_text(("" if first else "\n") + live_logs.LOG_CUT + "\n")
+                return
             if piece:
                 yield _encode_text(piece if first else "\n" + piece)
                 first = False
