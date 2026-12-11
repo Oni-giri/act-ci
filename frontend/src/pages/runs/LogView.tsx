@@ -8,7 +8,7 @@
 // the browser's own find finds everything in it. Terminal colours show as colours, and other
 // escape codes are left out of what's shown, found and copied (lib/ansi.ts).
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ansiSegments, hasEscapes, markSegments, pieceSegments, stripAnsi, type Segment } from "../../lib/ansi";
 import { firstAtOrAfter, markPieces, stepMatch, useLogFind } from "../../lib/logFind";
 import { visibleLineCount } from "../../lib/logMerge";
@@ -373,13 +373,20 @@ function countText(matches: readonly number[], line: number): string {
   return `${position} of ${formatCount(matches.length)}`;
 }
 
-/** One rendered line of a long log, in its colours, with the find term's matches marked (text, never HTML). */
-function LogLine({ line, term, now }: { line: string; term: string; now: boolean }) {
-  const segments = hasEscapes(line) ? ansiSegments(line) : null;
-  const plain = segments ? segments.map((seg) => seg.text).join("") : line;
+/** Longer lines show without colours: parsing and rendering thousands of styled pieces is slow. */
+export const MAX_STYLED_CHARS = 20_000;
+
+/**
+ * One rendered line of a long log, in its colours, with the find term's matches marked (text,
+ * never HTML). Memoised: a scroll or a log update re-renders only the rows that changed.
+ */
+const LogLine = memo(function LogLine({ line, term, now }: { line: string; term: string; now: boolean }) {
+  const escapes = hasEscapes(line);
+  const segments = escapes && line.length <= MAX_STYLED_CHARS ? ansiSegments(line) : null;
+  const plain = segments ? segments.map((seg) => seg.text).join("") : escapes ? stripAnsi(line) : line;
   const pieces = term === "" ? null : markPieces(plain, term);
   const hit = pieces !== null && pieces.some((p) => p.hit);
-  let content: ReactNode = segments ? <Styled segments={segments} /> : line;
+  let content: ReactNode = segments ? <Styled segments={segments} /> : plain;
   if (hit && !segments) {
     content = pieces.map((p, i) =>
       p.hit ? (
@@ -409,4 +416,4 @@ function LogLine({ line, term, now }: { line: string; term: string; now: boolean
     });
   }
   return <div className={now && hit ? "act-log-line act-log-now" : "act-log-line"}>{content}</div>;
-}
+});

@@ -229,6 +229,20 @@ describe("Runs: pages", () => {
     expect(link("Newer")!.getAttribute("href")).toBe("/runs");
   });
 
+  it("only the first page refreshes: older pages stay still while you read them", async () => {
+    server(() => undefined, { runs: () => ({ ...list(many(100, 100)), total: 300, offset: 100 }) });
+    await render("/runs?offset=100");
+    await settle(65_000);
+    expect(sent("GET", "/admin/api/runs?offset=100")).toHaveLength(1);
+    await act(async () => root!.unmount());
+    root = null;
+    container?.remove();
+    server(() => undefined, { runs: () => ({ ...list(many(100)), total: 300 }) });
+    await render("/runs");
+    await settle(65_000);
+    expect(sent("GET", "/admin/api/runs").length).toBeGreaterThan(1);
+  });
+
   it("past the last run, says so and links back", async () => {
     server(() => undefined, { runs: () => ({ ...list([]), total: 120, offset: 900 }) });
     await render("/runs?offset=900");

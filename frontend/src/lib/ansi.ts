@@ -37,11 +37,33 @@ interface Style {
 
 const PLAIN: Style = { fg: -1, bg: -1, bold: false, dim: false, italic: false, underline: false };
 
+/** A colour 0-15 from a 256-colour index (the first 16 are the basic ones), else -1 (not shown). */
+const basic = (n: number | undefined) => (n !== undefined && n >= 0 && n < 16 ? n : -1);
+
+function setColour(style: Style, code: number, colour: number): void {
+  if (colour < 0) return;
+  if (code === 38) style.fg = colour;
+  else if (code === 48) style.bg = colour;
+  // 58 is the underline's colour: not shown.
+}
+
 function applySgr(style: Style, params: string): Style {
-  const codes = params === "" ? [0] : params.split(/[;:]/).map((p) => (p === "" ? 0 : Number(p)));
   const next = { ...style };
-  for (let i = 0; i < codes.length; i++) {
-    const c = codes[i]!;
+  if (params === "") return { ...PLAIN };
+  const parts = params.split(";");
+  const num = (p: string | undefined) => (p === undefined ? undefined : p === "" ? 0 : Number(p));
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    if (part.includes(":")) {
+      // ITU sub-parameters, one parameter: 38:5:n, 38:2:[space]:r:g:b, 4:3 (curly underline).
+      const sub = part.split(":").map(num);
+      const c = sub[0];
+      if (c === 38 || c === 48 || c === 58) {
+        if (sub[1] === 5) setColour(next, c, basic(sub[2]));
+      } else if (c === 4) next.underline = sub[1] !== 0;
+      continue;
+    }
+    const c = num(part)!;
     if (c === 0) Object.assign(next, PLAIN);
     else if (c === 1) next.bold = true;
     else if (c === 2) next.dim = true;
@@ -56,18 +78,14 @@ function applySgr(style: Style, params: string): Style {
     else if (c === 49) next.bg = -1;
     else if (c >= 90 && c <= 97) next.fg = c - 90 + 8;
     else if (c >= 100 && c <= 107) next.bg = c - 100 + 8;
-    else if (c === 38 || c === 48) {
-      // 38;5;n (256 colours: the first 16 are the basic ones) or 38;2;r;g;b (not shown).
-      const mode = codes[i + 1];
+    else if (c === 38 || c === 48 || c === 58) {
+      // 38;5;n (256 colours) or 38;2;r;g;b (true colour, not shown); 58 the same for underlines.
+      const mode = num(parts[i + 1]);
       if (mode === 5) {
-        const n = codes[i + 2] ?? -1;
-        if (n >= 0 && n < 16) {
-          if (c === 38) next.fg = n;
-          else next.bg = n;
-        }
+        setColour(next, c, basic(num(parts[i + 2])));
         i += 2;
       } else if (mode === 2) i += 4;
-      else i = codes.length;
+      else i = parts.length;
     }
   }
   return next;

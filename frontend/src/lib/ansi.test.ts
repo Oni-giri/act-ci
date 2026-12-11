@@ -37,6 +37,17 @@ describe("ansiSegments", () => {
       { text: "c", cls: "act-ansi-f10 act-ansi-b" },
     ]);
   });
+  it("reads colon sub-parameters as one parameter, and skips underline colours", () => {
+    expect(ansiSegments(`${E}[38:2::255:0:1mX`)).toEqual([{ text: "X", cls: "" }]);
+    expect(ansiSegments(`${E}[1m${E}[38:2::255:0:0mX`)).toEqual([{ text: "X", cls: "act-ansi-b" }]);
+    expect(ansiSegments(`${E}[38:5:10mX`)).toEqual([{ text: "X", cls: "act-ansi-f10" }]);
+    expect(ansiSegments(`${E}[48:5:4mX`)).toEqual([{ text: "X", cls: "act-ansi-g4" }]);
+    expect(ansiSegments(`${E}[4:3mX`)).toEqual([{ text: "X", cls: "act-ansi-u" }]);
+    expect(ansiSegments(`${E}[4m${E}[4:0mX`)).toEqual([{ text: "X", cls: "" }]);
+    expect(ansiSegments(`${E}[1;58;2;255;0;0mX`)).toEqual([{ text: "X", cls: "act-ansi-b" }]);
+    expect(ansiSegments(`${E}[1;58;5;9;3mX`)).toEqual([{ text: "X", cls: "act-ansi-b act-ansi-i" }]);
+    expect(ansiSegments(`${E}[1;59mX`)).toEqual([{ text: "X", cls: "act-ansi-b" }]);
+  });
   it("ends a style at the line's end", () => {
     expect(ansiSegments(`${E}[31mred\nplain`)).toEqual([
       { text: "red", cls: "act-ansi-f1" },

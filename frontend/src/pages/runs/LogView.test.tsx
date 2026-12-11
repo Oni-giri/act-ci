@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
-import { contentTop, LINE_PX, LogView, MAX_SPACE_PX, scrollTopFor, spaceHeight, VIRTUAL_LINES } from "./LogView";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as ansi from "../../lib/ansi";
+import { contentTop, LINE_PX, LogView, MAX_SPACE_PX, MAX_STYLED_CHARS, scrollTopFor, spaceHeight, VIRTUAL_LINES } from "./LogView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Counts how often lines are parsed for colours (the module's own behaviour is kept).
+vi.mock("../../lib/ansi", async (original) => {
+  const real = await original<typeof import("../../lib/ansi")>();
+  return { ...real, ansiSegments: vi.fn(real.ansiSegments) };
+});
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -205,5 +212,31 @@ describe("LogView: logs taller than a browser's largest box", () => {
     expect(spaceHeight(10_000)).toBe(10_000 * LINE_PX);
     expect(contentTop(1234, 600, 10_000)).toBe(1234);
     expect(scrollTopFor(1234, 600, 10_000)).toBe(1234);
+  });
+});
+
+describe("LogView: rendering long logs", () => {
+  it("parses a coloured line once, not again when the log re-renders around it", async () => {
+    const E = "\x1b";
+    const lines = Array.from({ length: VIRTUAL_LINES + 500 }, (_, i) => `${E}[36mline ${i}${E}[0m`);
+    await render(lines);
+    const parse = vi.mocked(ansi.ansiSegments);
+    parse.mockClear();
+    const more = [...lines, `${E}[31mnew${E}[0m`];
+    await act(async () => {
+      root!.render(<LogView lines={more} text={() => more.join("\n")} chars={more.join("\n").length} label="Log of Build / Test" />);
+    });
+    // Only rows whose line changed are parsed again (none of those in view here).
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it("shows a very long coloured line without colours, and without its codes", async () => {
+    const E = "\x1b";
+    const long = `${E}[32mok${E}[0m `.repeat(MAX_STYLED_CHARS / 4);
+    const lines = [long, ...Array.from({ length: VIRTUAL_LINES + 10 }, (_, i) => `line ${i}`)];
+    const el = await render(lines);
+    const first = el.querySelector(".act-log-line")!;
+    expect(first.textContent).toBe("ok ".repeat(MAX_STYLED_CHARS / 4));
+    expect(first.querySelector("span")).toBe(null);
   });
 });

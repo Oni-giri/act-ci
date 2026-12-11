@@ -82,8 +82,18 @@ export function runsQuery(repo: string, status: string, offset = 0) {
   return queryOptions(polling(base, (data) => runsPollMs(data as RunsList | undefined)));
 }
 
+/**
+ * One page of runs. Only the first page refreshes: older pages are counted from the newest run,
+ * so each new run would move their rows under the reader. They stay still (as Activity's older
+ * pages do), and actions on them still refresh them.
+ */
 export function useRuns(repo: string, status: string, offset = 0) {
-  return useQuery({ ...runsQuery(repo, status, offset), placeholderData: (previous) => previous });
+  const query = runsQuery(repo, status, offset);
+  return useQuery({
+    ...query,
+    refetchInterval: offset === 0 ? query.refetchInterval : false,
+    placeholderData: (previous) => previous,
+  });
 }
 
 /** Cached run lists and run details; with `everything`, reports and actions too. */
