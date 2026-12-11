@@ -1,6 +1,6 @@
 // Runs (ACT-47): tabs, filters, columns, actions and messages.
 
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useSearchParams } from "react-router";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { PageError, RefreshNote } from "../../components/PageError";
@@ -48,8 +48,8 @@ export function Component() {
   const data = runs.data;
   const hasRepos = (data?.repos.length ?? 0) > 0;
 
-  // "r" opens Run workflow: not while typing or in a dialog.
-  useEffect(() => {
+  // "r" opens Run workflow: not while typing or in a dialog. From the paint that shows the page on.
+  useLayoutEffect(() => {
     if (!hasRepos) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "r" || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;

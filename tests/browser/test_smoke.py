@@ -84,8 +84,9 @@ def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
     # Hashed files: cached for a year and sent gzipped.
     assets = {u: r for u, r in responses.items() if "/ui-assets/app/assets/" in u}
     assert any(home_chunk.search(u) for u in assets)
-    vendor = [r for u, r in assets.items() if re.search(r"/vendor-[\w-]{8}\.js$", u)]
-    assert vendor, sorted(assets)
+    # The first load's library chunks (vite.config.ts, ACT-51).
+    for chunk in ("react", "libs"):
+        assert any(re.search(rf"/{chunk}-[\w-]{{8}}\.js$", u) for u in assets), (chunk, sorted(assets))
     for url, response in assets.items():
         h = response.all_headers()
         assert response.status == 200, url

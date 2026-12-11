@@ -14,6 +14,7 @@ import {
   computeBuildId,
   inlineScripts,
   pagePaths,
+  preloadMap,
   scriptHash,
 } from "./buildinfo.mjs";
 
@@ -31,9 +32,13 @@ const graph = chunkGraph(JSON.parse(readFileSync(viteManifestPath, "utf8")));
 // Plain data with no imports, loaded by Node itself (it strips the TypeScript types): no app code
 // runs, so the app may use window, document or Vite aliases at module level.
 const routePathsUrl = new URL("../src/routePaths.ts", import.meta.url).href;
-/** @type {{ routeTree: readonly import("./buildinfo.mjs").RouteLike[] }} */
-const { routeTree } = await import(routePathsUrl);
+/** @type {{ routeTree: readonly import("./buildinfo.mjs").PreloadRoute[], PARAM_PATTERNS: Record<string, string> }} */
+const { routeTree, PARAM_PATTERNS } = await import(routePathsUrl);
 const routes = pagePaths(routeTree);
+const preload = preloadMap(routeTree, graph.pages, PARAM_PATTERNS);
+if (JSON.stringify(Object.keys(preload)) !== JSON.stringify(routes)) {
+  throw new Error(`Preloads are for ${Object.keys(preload).join(", ")}, but the pages are ${routes.join(", ")}`);
+}
 rmSync(join(dist, ".vite"), { recursive: true, force: true });
 
 const indexPath = join(dist, "index.html");
@@ -68,11 +73,16 @@ const manifest = {
   theme_script_sha256: scriptHash(inlineScripts(html)[0] ?? ""),
   routes,
   entry: graph.entry,
+  // Started instead of the data preloads in Firefox and WebKit (src/early.ts, spa.py).
+  early: graph.early,
   first_load_js: graph.firstLoadJs,
   first_load_css: graph.firstLoadCss,
   lazy_js: graph.lazyJs,
   css: graph.css,
   pages: graph.pages,
+  // What index.html preloads for each page (spa.py), and the parameter values it preloads for.
+  preload,
+  param_patterns: PARAM_PATTERNS,
   files,
 };
 writeFileSync(join(dist, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`);

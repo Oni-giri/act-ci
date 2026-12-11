@@ -4,8 +4,12 @@ aren't run here."""
 
 from __future__ import annotations
 
+import http.client
 import json
+import os
+import platform
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -14,8 +18,9 @@ from fastapi.testclient import TestClient
 from act_ci import github_store, insights, schedules
 from act_ci.app import create_app
 from act_ci.db import MAX_STEP_LOG_CHARS
-from scripts.ui_bench.__main__ import parse_args
+from scripts.ui_bench.__main__ import parse_args, poll_patterns
 from scripts.ui_bench.baseline import BASELINE_FILE, compare, comparison_markdown, load_baseline
+from scripts.ui_bench.child import load_factory
 from scripts.ui_bench.pages import PAGES_DIR, load_pages
 from scripts.ui_bench.seed import (
     LIVE_STEP_MAX_CHARS,
@@ -24,7 +29,8 @@ from scripts.ui_bench.seed import (
     seed,
     step_chars,
 )
-from scripts.ui_bench.server import TimingMiddleware, bench_settings, find_build, serve_build
+from scripts.ui_bench.server import TimingMiddleware, bench_settings, find_build, idle_rss, serve_build
+from tests import spa_build
 from tests.spa_build import INDEX_MARKER, serve_fake_build
 from scripts.ui_bench.stats import markdown_report, percentile, summarize, summarize_samples
 
@@ -151,6 +157,8 @@ def test_react_page_urls_serve_the_app_in_the_seeded_app(seeded) -> None:
         assert resp.status_code == 200, p.name
         assert INDEX_MARKER in resp.text, p.name
     live = next(p for p in pages if p.name == "run-live")
+    run = result.ids["live_run"]
+    assert any(re.search(rx, f"/admin/api/runs/{run}") for rx in live.poll)
     assert any(re.search(rx, f"/admin/api{live.url}/logs") for rx in live.poll)
 
 
@@ -306,6 +314,119 @@ def test_cli_selects_pages_and_measures() -> None:
     assert parse_args([]).measures == ["first_load", "navigate", "revisit", "back", "live", "rss"]
     with pytest.raises(SystemExit):
         parse_args(["--measures", "nonsense"])
+
+
+def test_timing_middleware_keeps_only_matching_paths_and_a_bounded_number(tmp_path: Path) -> None:
+    app = create_app(bench_settings(tmp_path / "data"))
+    timed = TimingMiddleware(app, keep=[r"^/healthz$"], max_records=3)
+    with TestClient(timed) as client:
+        for _ in range(5):
+            client.get("/healthz")
+        resp = client.get("/login")
+    assert "server-timing" in resp.headers  # every response still gets the header
+    assert len(timed.records) == 3
+    assert {r.path for r in timed.records} == {"/healthz"}
+    assert timed.matching([r"^/healthz$"], since=timed.now()) == []
+
+
+def test_poll_patterns_are_read_from_the_page_files() -> None:
+    assert poll_patterns(PAGES_DIR / "react.json") == ["^/admin/api/runs/[^/]+$", "^/admin/api/runs/[^/]+/logs$"]
+
+
+def test_app_factory_loads_from_a_module_or_a_file(tmp_path: Path) -> None:
+    assert load_factory("act_ci.app:create_app") is create_app
+    factory = tmp_path / "factory.py"
+    factory.write_text("def make(settings):\n    return ('made', settings)\n", encoding="utf-8")
+    assert load_factory(f"{factory}:make")(1) == ("made", 1)
+    with pytest.raises(ValueError):
+        load_factory("act_ci.app")
+
+
+def test_idle_rss_asks_the_process_to_collect_then_reads_its_memory() -> None:
+    calls = []
+    result = idle_rss("self", lambda: calls.append(1) or True, settle_seconds=0, samples=2)
+    assert calls == [1] and result["malloc_trim"] is True
+    assert len(result["rss_mib_samples"]) == 2 and result["rss_mib_median"] > 10
+
+
+GLIBC = platform.libc_ver()[0] == "glibc"
+
+
+def test_server_process_serves_seeds_grows_and_reports_its_own_memory(tmp_path: Path) -> None:
+    """Act-CI in its own process: the harness drives it over the control pipe and reads its RSS."""
+    from scripts.ui_bench.process import ServerProcess
+
+    # A factory that prints to stdout must not break the control pipe.
+    factory = tmp_path / "noisy.py"
+    factory.write_text(
+        "from act_ci.app import create_app\n"
+        "def make(settings):\n    print('hello from the factory')\n    return create_app(settings)\n",
+        encoding="utf-8",
+    )
+    build = spa_build.write_build(tmp_path / "dist")
+    server = ServerProcess(app_factory=f"{factory}:make", runs=20, grow_chars=512,
+                           grow_interval=0.2, keep=[r"^/admin/api/runs/[^/]+$"], build=build)
+    try:
+        assert server.pid != os.getpid() and server.counts["runs"] == 20
+        # It serves the build it was given.
+        conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
+        conn.request("GET", "/runs", headers={"Accept": "text/html"})
+        page = conn.getresponse()
+        assert page.status == 200 and INDEX_MARKER in page.read().decode()
+        conn.close()
+        assert server.ids["live_run"] and len(server.live_steps) == 2
+        since = server.timing.now()
+        for path in ("/healthz", f"/admin/api/runs/{server.ids['live_run']}"):
+            conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            body = resp.read()
+            conn.close()
+            assert resp.status == 200, path
+        [record] = server.timing.matching([r"^/admin/api/runs/", r"^/healthz$"], since)
+        assert record.path.startswith("/admin/api/runs/") and record.body_bytes == len(body)
+        assert record.server_ms > 0
+
+        with pytest.raises(RuntimeError, match="unknown command"):
+            server.call("nonsense")
+        step = server.live_steps[1]
+        before = server.step_chars(step)  # still usable after an error
+        server.top_up(step, before + 10_000)
+        assert server.step_chars(step) >= before + 10_000
+        server.grower_start()
+        time.sleep(0.7)
+        server.grower_stop()
+        assert server.appended_chars > 0
+
+        rss = idle_rss(server.pid, server.collect, settle_seconds=0, samples=1)
+        assert rss["malloc_trim"] is GLIBC and rss["rss_mib_median"] > 10
+        data_dir = Path(server._tmp.name)
+        assert data_dir.is_dir()
+    finally:
+        server.stop()
+    assert server._proc.returncode == 0
+    assert not data_dir.exists()
+
+
+def test_server_process_exits_when_the_harness_goes_away() -> None:
+    from scripts.ui_bench.process import ServerProcess
+
+    server = ServerProcess(app_factory="act_ci.app:create_app", runs=20, grow_chars=512,
+                           grow_interval=1, keep=[])
+    try:
+        server._proc.stdin.close()
+        assert server._proc.wait(timeout=30) == 0
+    finally:
+        server.kill()
+
+
+def test_server_process_reports_a_factory_that_fails(tmp_path: Path) -> None:
+    from scripts.ui_bench.process import ServerProcess
+
+    factory = tmp_path / "broken.py"
+    factory.write_text("def make(settings):\n    raise RuntimeError('no app today')\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="no app today"):
+        ServerProcess(app_factory=f"{factory}:make", runs=20, grow_chars=512, grow_interval=1, keep=[])
 
 
 def test_cli_measures_react_against_the_jinja_baseline_by_default() -> None:

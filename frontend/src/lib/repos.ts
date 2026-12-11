@@ -8,6 +8,7 @@ import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query"
 import { useAction } from "./action";
 import { apiPath, apiRequest, type ApiBody, type ApiOk, type ApiPath, type ApiSchema } from "./api";
 import { getQuery, polling } from "./data";
+import { PARAM_PATTERNS } from "../routePaths";
 
 export type Repos = ApiSchema<"AdminRepos">;
 export type Repo = ApiSchema<"AdminRepo">;
@@ -38,8 +39,11 @@ export function useRepos() {
 }
 
 /** A repository id from the address, or null when it can't be one (the page shows "not found"). */
+const REPO_ID = new RegExp(`^(?:${PARAM_PATTERNS.repoId})$`);
+
+/** The route's repository ID, or null when it isn't one (then nothing is loaded). */
 export function repoIdParam(value: string | undefined): string | null {
-  return value && /^[1-9]\d{0,15}$/.test(value) ? value : null;
+  return value && REPO_ID.test(value) ? value : null;
 }
 
 export function repoLimitsQuery(repoId: string) {

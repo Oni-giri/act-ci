@@ -77,6 +77,10 @@ export function addBuildMeta(html, buildId) {
   return html.replace(charset, (m) => `${m}\n  ${tag}`);
 }
 
+/** The app's entry and the first-load reads script's, as keys of Vite's manifest. */
+export const INDEX_ENTRY = "index.html";
+export const EARLY_ENTRY = "src/early.ts";
+
 /**
  * What a first visit downloads (the entry and everything it imports statically, and their CSS),
  * the lazily loaded chunks, and for each lazily loaded page what opening it downloads on top of
@@ -85,9 +89,16 @@ export function addBuildMeta(html, buildId) {
  */
 export function chunkGraph(viteManifest) {
   const entries = Object.entries(viteManifest);
-  const entryKey = entries.find(([, chunk]) => chunk.isEntry)?.[0];
-  if (!entryKey) throw new Error("Vite's manifest has no entry");
+  const entryKey = viteManifest[INDEX_ENTRY]?.isEntry ? INDEX_ENTRY : undefined;
+  if (!entryKey) throw new Error("Vite's manifest has no index.html entry");
   const first = staticClosure(viteManifest, entryKey, { js: new Set(), css: new Set() });
+  // The first-load reads script (src/early.ts): part of the first load in Firefox and WebKit.
+  const early = viteManifest[EARLY_ENTRY];
+  if (!early?.isEntry) throw new Error(`Vite's manifest has no ${EARLY_ENTRY} entry`);
+  if (early.imports?.length || early.dynamicImports?.length || early.css?.length) {
+    throw new Error(`${EARLY_ENTRY} must be one file: it imports ${[...(early.imports ?? []), ...(early.dynamicImports ?? []), ...(early.css ?? [])].join(", ")}`);
+  }
+  first.js.add(early.file);
   /** @type {Set<string>} */
   const css = new Set();
   for (const [, chunk] of entries) for (const file of chunk.css ?? []) css.add(file);
@@ -103,6 +114,7 @@ export function chunkGraph(viteManifest) {
   }
   return {
     entry: /** @type {ViteChunk} */ (viteManifest[entryKey]).file,
+    early: early.file,
     firstLoadJs: [...first.js].sort(),
     firstLoadCss: [...first.css].sort(),
     lazyJs: [...new Set(lazy)].sort(),
@@ -174,6 +186,75 @@ function checkServable(path) {
     }
   }
   return path;
+}
+
+/**
+ * A route with what the first load needs (routePaths.ts): its page module and /admin/api reads.
+ * @typedef {{ readonly path?: string, readonly index?: boolean, readonly page?: string, readonly data?: readonly string[], readonly children?: readonly PreloadRoute[] }} PreloadRoute
+ */
+
+/**
+ * @typedef {{ js: string[], css: string[], data: string[], layout_data: string[] }} PagePreload
+ */
+
+// An /admin/api read the server may preload: a path after /admin/api, with plain text and ":name"
+// parts, and an optional fixed query string.
+const DATA_PATH = /^\/(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)(?:\/(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*))*(?:\?[A-Za-z0-9._~=&-]+)?$/;
+
+/**
+ * For each page URL (the same as pagePaths), what the server asks the browser to preload in
+ * index.html (src/act_ci/spa.py): the page module's files (from chunkGraph's `pages`, keyed by
+ * Vite's "src/<module>.tsx"), its own /admin/api reads, and its layouts' reads.
+ * @param {readonly PreloadRoute[]} routes
+ * @param {Record<string, { js: string[], css: string[] }>} pageFiles
+ * @param {Readonly<Record<string, string>>} paramPatterns
+ * @returns {Record<string, PagePreload>}
+ */
+export function preloadMap(routes, pageFiles, paramPatterns) {
+  /** @type {Record<string, PagePreload>} */
+  const out = {};
+  /**
+   * @param {readonly PreloadRoute[]} list
+   * @param {string} parent
+   * @param {string[]} layoutData
+   */
+  const walk = (list, parent, layoutData) => {
+    for (const route of list) {
+      if (route.path === "*") continue;
+      const path = route.index || route.path === undefined ? parent : joinPath(parent, route.path);
+      const data = [...(route.data ?? [])];
+      for (const item of data) checkDataPath(item, path, paramPatterns);
+      if (route.children?.length) {
+        if (route.page) throw new Error(`Route ${path} has children and a page module`);
+        // A layout's reads come with every page under it.
+        walk(route.children, path, [...layoutData, ...data]);
+        continue;
+      }
+      if (!route.page) throw new Error(`The page ${path} has no page module`);
+      const files = pageFiles[`src/${route.page}.tsx`];
+      if (!files) throw new Error(`The build has no chunk for ${route.page} (page ${path})`);
+      if (out[path]) throw new Error(`Two pages have the URL ${path}`);
+      out[path] = { js: [...files.js], css: [...files.css], data, layout_data: [...layoutData] };
+    }
+  };
+  walk(routes, "/", []);
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/**
+ * @param {string} item
+ * @param {string} path
+ * @param {Readonly<Record<string, string>>} paramPatterns
+ */
+function checkDataPath(item, path, paramPatterns) {
+  if (!DATA_PATH.test(item) || (item.split("?")[0] ?? "").split("/").some((p) => p === "." || p === "..")) {
+    throw new Error(`Bad /admin/api read ${JSON.stringify(item)} for ${path}`);
+  }
+  const routeParams = new Set(path.split("/").filter((p) => p.startsWith(":")).map((p) => p.slice(1)));
+  for (const name of (item.split("?")[0] ?? "").split("/").filter((p) => p.startsWith(":")).map((p) => p.slice(1))) {
+    if (!routeParams.has(name)) throw new Error(`${JSON.stringify(item)} uses :${name}, which ${path} doesn't have`);
+    if (!paramPatterns[name]) throw new Error(`:${name} has no PARAM_PATTERNS entry`);
+  }
 }
 
 /**

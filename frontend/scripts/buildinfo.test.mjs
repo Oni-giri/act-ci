@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { matchPath, matchRoutes } from "react-router";
 import { describe, expect, it } from "vitest";
-import { addBuildMeta, chunkGraph, computeBuildId, externalStylesheets, inlineScripts, pagePaths, scriptHash } from "./buildinfo.mjs";
+import { addBuildMeta, chunkGraph, computeBuildId, externalStylesheets, inlineScripts, pagePaths, preloadMap, scriptHash } from "./buildinfo.mjs";
 import { checkSizes, CHUNK_LIMIT, FIRST_LOAD_LIMIT, loadServerCss, PAGE_LIMIT } from "./check-size.mjs";
 
 describe("inlineScripts", () => {
@@ -48,12 +48,15 @@ describe("chunkGraph", () => {
     "src/pages/Runs.tsx": { file: "assets/Runs-1.js", isDynamicEntry: true, imports: ["_shared", "_table"], css: ["assets/Runs-1.css"], dynamicImports: ["src/pages/Home.tsx"] },
     _shared: { file: "assets/shared-1.js", css: ["assets/shared-1.css", "assets/index-1.css"] },
     _table: { file: "assets/table-1.js", imports: ["_shared", "_vendor"] },
+    "src/early.ts": { file: "assets/early-1.js", isEntry: true },
   };
 
   it("splits the first load from lazy chunks, and works out what each page adds", () => {
     expect(chunkGraph(manifest)).toEqual({
       entry: "assets/index-1.js",
-      firstLoadJs: ["assets/index-1.js", "assets/vendor-1.js"],
+      // Firefox and WebKit load it first (spa.py): it counts toward the first load.
+      early: "assets/early-1.js",
+      firstLoadJs: ["assets/early-1.js", "assets/index-1.js", "assets/vendor-1.js"],
       firstLoadCss: ["assets/index-1.css"],
       lazyJs: ["assets/Home-1.js", "assets/Runs-1.js", "assets/shared-1.js", "assets/table-1.js"],
       css: ["assets/Runs-1.css", "assets/index-1.css", "assets/shared-1.css"],
@@ -67,6 +70,17 @@ describe("chunkGraph", () => {
         },
       },
     });
+  });
+
+  it("needs the index.html entry and a one-file early script", () => {
+    const { "src/early.ts": _early, ...noEarly } = manifest;
+    expect(() => chunkGraph(noEarly)).toThrow("no src/early.ts entry");
+    const { "index.html": _index, ...noIndex } = manifest;
+    expect(() => chunkGraph(noIndex)).toThrow("no index.html entry");
+    for (const extra of [{ imports: ["_vendor"] }, { dynamicImports: ["src/pages/Home.tsx"] }, { css: ["assets/x.css"] }]) {
+      const early = { file: "assets/early-1.js", isEntry: true, ...extra };
+      expect(() => chunkGraph({ ...manifest, "src/early.ts": early })).toThrow("must be one file");
+    }
   });
 });
 
@@ -217,5 +231,53 @@ describe("server stylesheets", () => {
     expect(css[0]?.gzip_bytes).toBeGreaterThan(1_000);
     expect(() => loadServerCss('<link rel="stylesheet" href="/ui-assets/nope.css">', "/nonexistent/")).toThrow();
     expect(() => loadServerCss('<link rel="stylesheet" href="https://cdn.example/x.css">', "/nonexistent/")).toThrow();
+  });
+});
+
+describe("preloadMap", () => {
+  const files = {
+    "src/pages/A.tsx": { js: ["assets/A-1.js", "assets/shared-1.js"], css: ["assets/shared-1.css"] },
+    "src/pages/B.tsx": { js: ["assets/B-1.js"], css: [] },
+  };
+  const patterns = { id: "[0-9]+" };
+  const tree = [
+    {
+      path: "/",
+      data: ["/session"],
+      children: [
+        { index: true, page: "pages/A", data: ["/a?limit=5"] },
+        { id: "layout", data: ["/shell"], children: [{ path: "b/:id", page: "pages/B", data: ["/b/:id"] }] },
+        { path: "*", page: "pages/NotFound" },
+      ],
+    },
+  ];
+
+  it("gives each page its files, its own reads and its layouts' reads", () => {
+    expect(preloadMap(tree, files, patterns)).toEqual({
+      "/": { js: ["assets/A-1.js", "assets/shared-1.js"], css: ["assets/shared-1.css"], data: ["/a?limit=5"], layout_data: ["/session"] },
+      "/b/:id": { js: ["assets/B-1.js"], css: [], data: ["/b/:id"], layout_data: ["/session", "/shell"] },
+    });
+  });
+
+  it.each([
+    ["a layout with a page module", [{ path: "/", page: "pages/A", children: [{ index: true, page: "pages/A" }] }], /children and a page module/],
+    ["a page without a module", [{ path: "/x" }], /no page module/],
+    ["a module the build has no chunk for", [{ path: "/x", page: "pages/C" }], /no chunk for pages\/C/],
+    ["two pages at one URL", [{ path: "/x", page: "pages/A" }, { path: "/x", page: "pages/B" }], /Two pages/],
+    ["a read outside the API's paths", [{ path: "/x", page: "pages/A", data: ["//evil.example/x"] }], /Bad \/admin\/api read/],
+    ["a read with a dot segment", [{ path: "/x", page: "pages/A", data: ["/a/../b"] }], /Bad \/admin\/api read/],
+    ["markup in a read", [{ path: "/x", page: "pages/A", data: ['/a"><b>'] }], /Bad \/admin\/api read/],
+    ["a parameter the route doesn't have", [{ path: "/x", page: "pages/A", data: ["/a/:id"] }], /doesn't have/],
+    ["a parameter without a pattern", [{ path: "/x/:other", page: "pages/A", data: ["/a/:other"] }], /no PARAM_PATTERNS/],
+  ])("refuses %s", (_name, routes, message) => {
+    expect(() => preloadMap(routes, files, patterns)).toThrow(message);
+  });
+
+  it("agrees with the real routes and pagePaths", async () => {
+    const { routeTree, PARAM_PATTERNS } = await import("../src/routePaths");
+    const pages = Object.fromEntries(
+      [...JSON.stringify(routeTree).matchAll(/"page":"([^"]+)"/g)].map(([, m]) => [`src/${m}.tsx`, { js: [`assets/${m}.js`], css: [] }]),
+    );
+    expect(Object.keys(preloadMap(routeTree, pages, PARAM_PATTERNS))).toEqual(pagePaths(routeTree));
   });
 });

@@ -17,24 +17,38 @@ which the Content Security Policy allows by hash.
 - A browser asking for an unknown URL outside the reserved prefixes gets ``index.html`` with a
   ``404`` status, after the same access check, so the app shows its "Page not found" page in the
   shell (``not_found_page``). Other clients, and reserved URLs, get the usual JSON ``404``.
+- First load (ACT-51): for the page asked for, index.html gets preload hints from the manifest's
+  ``preload`` map: the page's code and CSS, and the ``/admin/api`` reads the app makes as soon as
+  it starts (the session, the sidebar, and the page's own data when the address has no query
+  string). Hints only: no data goes into index.html. The app's first requests reuse them.
+  The data hints go to Chromium-based browsers only (``reuses_fetch_preloads``): Firefox and
+  WebKit never reuse a fetch preload for the app's requests, so they'd read everything twice.
+  They get the manifest's ``early`` script instead (``frontend/src/early.ts``), with the same
+  reads in an attribute: it starts them while the app's code loads, and the app takes their
+  responses. The response varies on ``User-Agent``, and so does its ETag.
 """
 
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hashlib
+import html as html_lib
 import json
 import logging
 import os
 import re
+import stat
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, Sequence
+from urllib.parse import quote
 
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from starlette._utils import get_route_path
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from starlette.routing import BaseRoute, Mount, Route, WebSocketRoute, compile_path
@@ -82,6 +96,9 @@ RESERVED_PREFIXES = (
 
 INDEX_CACHE_CONTROL = "no-cache"
 HASHED_CACHE_CONTROL = "public, max-age=31536000, immutable"
+# Hashed built files kept in memory (SpaServer._file_response): all of them, about 0.6 MB today.
+ASSET_CACHE_MAX = 4 * 1024 * 1024
+ASSET_CACHE_FILE_MAX = 1024 * 1024
 # Vite names built files "<name>-<8 character hash>.<ext>".
 HASHED_NAME = re.compile(r"[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.[a-z0-9]+")
 SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -96,7 +113,19 @@ BUILD_ID = re.compile(r"[0-9a-f]{8,64}")
 SHA256_BASE64 = re.compile(r"[A-Za-z0-9+/]{43}=")
 INLINE_SCRIPT = re.compile(r"<script\b([^>]*)>([\s\S]*?)</script\s*>", re.IGNORECASE)
 SCRIPT_SRC = re.compile(r"\bsrc\s*=", re.IGNORECASE)
+HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
 BUILD_META = re.compile(r'<meta\s+name="act-ci-build"\s+content="([^"]*)"\s*/?>', re.IGNORECASE)
+# An /admin/api read the manifest may ask to preload (the path after /admin/api): plain text and
+# ":name" parts, and an optional fixed query string. The same rule as frontend/scripts/buildinfo.mjs.
+_DATA_PART = r"(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)"
+PRELOAD_DATA = re.compile(rf"/{_DATA_PART}(?:/{_DATA_PART})*(?:\?[A-Za-z0-9._~=&-]+)?")
+PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# A read a preload provider adds: an encoded path after /admin/api, with an optional query string.
+PRELOAD_URL = re.compile(r"/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*(?:\?[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*)?")
+ADMIN_API = "/admin/api"
+APP_URL = "/ui-assets/app/"
+# encodeURIComponent's unescaped characters, so a filled-in URL is the one the app asks for.
+URI_COMPONENT_SAFE = "-_.!~*'()"
 
 COMPRESSED_TYPES = {".js": "text/javascript", ".css": "text/css"}
 OTHER_TYPES = {
@@ -137,6 +166,18 @@ MISSING_BUILD_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
     **SECURITY_HEADERS,
 }
+
+
+def reuses_fetch_preloads(user_agent: str | None) -> bool:
+    """Whether this browser's fetch() reuses ``<link rel="preload" as="fetch" crossorigin>``.
+
+    Only Chromium does (Chrome, Edge, Opera, Brave, ...: their User-Agent has "Chrome/"). Firefox
+    reuses it only for a fetch with the default cache mode and ``redirect: "follow"``, and the app
+    needs ``redirect: "manual"`` and ``no-store`` (frontend/src/lib/api.ts); WebKit never reuses a
+    CORS-mode fetch preload. There, each hinted read would reach the server twice. Chrome, Edge
+    and Firefox on iOS are WebKit and say "CriOS/", "EdgiOS/" or "FxiOS/" instead.
+    """
+    return "Chrome/" in (user_agent or "")
 
 
 def check_admin_access(request: Request) -> None:
@@ -198,15 +239,130 @@ class BuildError(Exception):
     """The build is there but incomplete or damaged."""
 
 
+PreloadProvider = Callable[[Request, Mapping[str, str]], Iterable[str]]
+
+
+@dataclass(frozen=True)
+class PagePreload:
+    """What index.html preloads for one of the app's pages."""
+
+    route: str  # React Router syntax: "/runs/:runId"
+    regex: re.Pattern[str]
+    js: tuple[str, ...]
+    css: tuple[str, ...]
+    data: tuple[str, ...]  # the page's own reads: only for an address without a query string
+    layout_data: tuple[str, ...]  # the shell's reads: always
+
+
 @dataclass(frozen=True)
 class SpaBuild:
     build_id: str
     index_html: bytes
     csp: str
+    preloads: tuple[PagePreload, ...] = ()
+    param_patterns: Mapping[str, re.Pattern[str]] = dataclasses.field(default_factory=dict)
+    # Where the hints go in index.html: at the end of <head>, after the app's own files, so the
+    # browser asks for code first (it runs first) and data last (it's needed only after that).
+    hints_at: int = 0
+    # The first-load reads script for browsers that don't reuse fetch preloads (a listed file),
+    # and where it goes: before index.html's first stylesheet or module script.
+    early: str = ""
+    early_at: int = 0
 
-    @property
-    def etag(self) -> str:
-        return f'"{self.build_id}"'
+    def match_page(self, path: str) -> tuple[PagePreload, dict[str, str]] | None:
+        """The app page at this URL (decoded path) and its parameters, or None."""
+        for page in self.preloads:
+            match = page.regex.fullmatch(path)
+            if match is not None:
+                return page, match.groupdict()
+        return None
+
+    def index_for(
+        self, path: str, query: bool, extra: Sequence[str] = (), fetch_preloads: bool = True
+    ) -> bytes:
+        """index.html for this page URL (decoded path), with its preload hints.
+
+        ``query``: the address has a query string, so the page's own reads depend on it and
+        aren't preloaded. ``extra``: more /admin/api reads (paths after /admin/api) from the
+        page's preload provider (SpaServer.add_preload_provider). ``fetch_preloads``: the
+        browser reuses fetch preloads (``reuses_fetch_preloads``), so the reads are preload links;
+        otherwise the early script starts them. The body depends on the build, the path,
+        ``query``, ``fetch_preloads`` and ``extra``: see ``page_etag``.
+        """
+        found = self.match_page(path)
+        if found is None:
+            return self.index_html
+        page, params = found
+        html = self.index_html
+        links = self._links(page).encode("utf-8")
+        reads = self._reads(page, params, query, extra)
+        if reads and not fetch_preloads:
+            early = self._early_script(reads).encode("utf-8")
+            return html[: self.early_at] + early + html[self.early_at : self.hints_at] + links + html[self.hints_at :]
+        if fetch_preloads:
+            links += "".join(
+                f'<link rel="preload" as="fetch" crossorigin href="{_attr(url)}">' for url in reads
+            ).encode("utf-8")
+        return html[: self.hints_at] + links + html[self.hints_at :]
+
+    def _links(self, page: PagePreload) -> str:
+        """The page's code and CSS: every browser reuses these."""
+        links = [f'<link rel="modulepreload" crossorigin href="{_attr(APP_URL + f)}">' for f in page.js]
+        links.extend(f'<link rel="stylesheet" crossorigin href="{_attr(APP_URL + f)}">' for f in page.css)
+        return "".join(links)
+
+    def _reads(
+        self, page: PagePreload, params: Mapping[str, str], query: bool, extra: Sequence[str]
+    ) -> list[str]:
+        """The /admin/api URLs the app asks for as soon as it starts."""
+        filled = [self._fill(item, params) for item in (*page.layout_data, *(() if query else page.data))]
+        return [ADMIN_API + url for url in (*filled, *extra) if url is not None]
+
+    def _early_script(self, reads: Sequence[str]) -> str:
+        """Firefox and WebKit: early.ts starts the reads. A classic script that blocks the parser,
+        ahead of the stylesheets (so it doesn't wait for them): both engines run an async or
+        module script only around the end of parsing, after the app's own code has started. The
+        browser's preload scanner fetches the rest of the page meanwhile, and the page can't
+        show anything before the app's code runs anyway."""
+        return (
+            f'<script src="{_attr(APP_URL + self.early)}" '
+            f'data-act-ci-reads="{_attr(" ".join(reads))}"></script>'
+        )
+
+    def _fill(self, item: str, params: Mapping[str, str]) -> str | None:
+        """The read's URL with the route's parameters, or None when one isn't a value the app
+        always loads (then the app may not ask for it, and an unused preload is an error)."""
+        path, sep, query = item.partition("?")
+        parts: list[str] = []
+        for part in path[1:].split("/"):
+            if part.startswith(":"):
+                value = params.get(part[1:])
+                pattern = self.param_patterns.get(part[1:])
+                if value is None or pattern is None or pattern.fullmatch(value) is None:
+                    return None
+                part = quote(value, safe=URI_COMPONENT_SAFE)
+            parts.append(part)
+        return "/" + "/".join(parts) + sep + query
+
+
+def _has_dot_segment(url: str) -> bool:
+    """An empty, "." or ".." part (also percent-encoded): a browser would resolve the last two
+    out of /admin/api, and no read has the first."""
+    parts = url.partition("?")[0].split("/")[1:]
+    return any(part.lower().replace("%2e", ".") in ("", ".", "..") for part in parts)
+
+
+def page_etag(build_id: str, fetch_preloads: bool, extra: Sequence[str] = ()) -> str:
+    """index.html's ETag: the build's, the variant (preload links or the early script), and the
+    provider's reads when there are some (they depend on the data, not only on the build)."""
+    etag = f"{build_id}-{'fetch' if fetch_preloads else 'early'}"
+    if extra:
+        etag += "-" + hashlib.sha256("\n".join(extra).encode("utf-8")).hexdigest()[:16]
+    return f'"{etag}"'
+
+
+def _attr(value: str) -> str:
+    return html_lib.escape(value, quote=True)
 
 
 def load_build(dist_dir: Path, page_patterns: Sequence[str] | None = None) -> SpaBuild | None:
@@ -259,7 +415,99 @@ def _read_build(dist_dir: Path, page_patterns: Sequence[str]) -> SpaBuild | None
     if not isinstance(routes, list) or not all(isinstance(r, str) for r in routes):
         raise BuildError("the build manifest has no list of routes")
     check_routes(page_patterns, routes)
-    return SpaBuild(build_id=build_id, index_html=index_html, csp=content_security_policy(theme_hash))
+    param_patterns = _read_param_patterns(manifest)
+    preloads = _read_preloads(manifest, routes, param_patterns)
+    early = manifest.get("early")
+    if not isinstance(early, str) or early not in manifest["first_load_js"] or early == manifest["entry"]:
+        raise BuildError("the build manifest has no valid early script")
+    # Positions in the markup, not inside a comment (blanked out, same length).
+    markup = HTML_COMMENT.sub(lambda m: " " * len(m.group()), html)
+    hints_at = markup.find("</head>")
+    early_at = min(
+        (i for i in (markup.find('<link rel="stylesheet"'), markup.find('<script type="module"')) if i >= 0),
+        default=hints_at,
+    )
+    early_at = min(early_at, hints_at)
+    if hints_at < 0 or html.find(f'src="{APP_URL}{manifest["entry"]}"') > hints_at:
+        raise BuildError("index.html doesn't load its entry in <head>")
+    return SpaBuild(
+        build_id=build_id,
+        index_html=index_html,
+        csp=content_security_policy(theme_hash),
+        preloads=preloads,
+        param_patterns=param_patterns,
+        hints_at=len(html[:hints_at].encode("utf-8")),
+        early=early,
+        early_at=len(html[:early_at].encode("utf-8")),
+    )
+
+
+def _read_param_patterns(manifest: dict) -> dict[str, re.Pattern[str]]:
+    raw = manifest.get("param_patterns")
+    if not isinstance(raw, dict):
+        raise BuildError("the build manifest has no param_patterns")
+    out: dict[str, re.Pattern[str]] = {}
+    for name, pattern in raw.items():
+        if not isinstance(name, str) or not PARAM_NAME.fullmatch(name) or not isinstance(pattern, str):
+            raise BuildError(f"the build manifest has a bad parameter pattern: {name!r}")
+        try:
+            out[name] = re.compile(f"(?:{pattern})")
+        except re.error as exc:
+            raise BuildError(f"the build manifest's pattern for :{name} isn't valid: {exc}") from exc
+    return out
+
+
+def _read_preloads(
+    manifest: dict, routes: Sequence[str], param_patterns: Mapping[str, re.Pattern[str]]
+) -> tuple[PagePreload, ...]:
+    """The manifest's ``preload`` map, checked: known pages, listed files, safe reads."""
+    raw = manifest.get("preload")
+    if not isinstance(raw, dict):
+        raise BuildError("the build manifest has no preload map")
+    lazy_js = set(manifest["lazy_js"])
+    css_files = set(manifest["css"])
+    out: list[PagePreload] = []
+    for route, entry in raw.items():
+        if route not in routes:
+            raise BuildError(f"the build manifest preloads for a page it doesn't have: {route!r}")
+        if not isinstance(entry, dict):
+            raise BuildError(f"the build manifest's preload for {route} isn't an object")
+        lists: dict[str, tuple[str, ...]] = {}
+        for key in ("js", "css", "data", "layout_data"):
+            value = entry.get(key)
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise BuildError(f"the build manifest's preload for {route} has no valid {key} list")
+            lists[key] = tuple(value)
+        for name in lists["js"]:
+            if name not in lazy_js:
+                raise BuildError(f"the build manifest preloads {name!r}, which isn't one of its files")
+        for name in lists["css"]:
+            if name not in css_files:
+                raise BuildError(f"the build manifest preloads {name!r}, which isn't one of its files")
+        route_params = {part[1:] for part in route.split("/") if part.startswith(":")}
+        for item in (*lists["data"], *lists["layout_data"]):
+            if not PRELOAD_DATA.fullmatch(item) or _has_dot_segment(item):
+                raise BuildError(f"the build manifest preloads a bad /admin/api read: {item!r}")
+            for part in item.partition("?")[0].split("/"):
+                if part.startswith(":") and (part[1:] not in route_params or part[1:] not in param_patterns):
+                    raise BuildError(f"the build manifest's read {item!r} for {route} uses an unknown {part}")
+        out.append(PagePreload(route=route, regex=_client_route_regex(route), **lists))
+    return tuple(out)
+
+
+def _client_route_regex(route: str) -> re.Pattern[str]:
+    """A regex for one of the app's routes ("/runs/:runId"), matching decoded paths."""
+    if route == "/":
+        return re.compile("/")
+    parts = []
+    for part in route[1:].split("/"):
+        if CLIENT_PARAM.fullmatch(part):
+            parts.append(f"(?P<{part[1:]}>[^/]+)")
+        elif PAGE_LITERAL.fullmatch(part):
+            parts.append(re.escape(part))
+        else:
+            raise BuildError(f"the build manifest has a route the server can't serve: {route!r}")
+    return re.compile("/" + "/".join(parts))
 
 
 def _check_listed_files(dist_dir: Path, manifest: dict, html: str) -> None:
@@ -511,6 +759,10 @@ class SpaServer:
         self._cache: SpaBuild | BuildError | None = None
         self._asset_route = Route(ASSETS_ROUTE, self.asset, methods=["GET"], include_in_schema=False)
         self._last_route: BaseRoute = self._asset_route
+        # Hashed built files read so far, by path: (stat key, bytes). See _file_response.
+        self._assets: dict[Path, tuple[tuple[int, int, int], bytes]] = {}
+        self._asset_total = 0
+        self._preload_providers: dict[str, PreloadProvider] = {}
         self.page_patterns: list[str] = []
 
     # ---- Routes ----
@@ -532,6 +784,17 @@ class SpaServer:
             routes.insert(routes.index(self._last_route) + 1, route)
             self._last_route = route
             self.page_patterns.append(pattern)
+
+    def add_preload_provider(self, route: str, provider: PreloadProvider) -> None:
+        """More /admin/api reads to preload for one of the app's pages (``route`` as in the build
+        manifest, "/runs/:runId"), only for its address without a query string.
+
+        ``provider(request, params)`` returns paths after /admin/api, already URL-encoded
+        exactly as the app asks for them. Return only reads the app is sure to make as soon as
+        the page opens (an unused preload is a console warning and wasted server work). It runs
+        in a worker thread for every index.html of that page: keep it to a quick database read.
+        """
+        self._preload_providers[route] = provider
 
     def check_pages(self) -> None:
         """Refuse page patterns that would shadow another route. ``create_app`` calls it last."""
@@ -601,16 +864,42 @@ class SpaServer:
                 media_type="text/html",
                 headers=MISSING_BUILD_HEADERS,
             )
+        path = request.scope["path"]
+        query = bool(request.scope.get("query_string"))
+        fetch_preloads = reuses_fetch_preloads(request.headers.get("user-agent"))
+        # The provider reads the database: in a worker thread, like the API's sync routes.
+        extra = () if query else await run_in_threadpool(self._extra_preloads, request, build, path)
+        etag = page_etag(build.build_id, fetch_preloads, extra)
         headers = {
             "Cache-Control": INDEX_CACHE_CONTROL,
-            "ETag": build.etag,
+            "ETag": etag,
+            "Vary": "User-Agent",
             "Content-Security-Policy": build.csp,
             BUILD_HEADER: build.build_id,
             **SECURITY_HEADERS,
         }
-        if _etag_matches(request.headers.get("if-none-match"), build.etag):
+        if _etag_matches(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers=headers)
-        return Response(build.index_html, media_type="text/html", headers=headers)
+        body = build.index_for(path, query, extra, fetch_preloads)
+        return Response(body, media_type="text/html", headers=headers)
+
+    def _extra_preloads(self, request: Request, build: SpaBuild, path: str) -> tuple[str, ...]:
+        if not self._preload_providers:
+            return ()
+        found = build.match_page(path)
+        provider = self._preload_providers.get(found[0].route) if found else None
+        if found is None or provider is None:
+            return ()
+        try:
+            extra = tuple(provider(request, found[1]))
+        except Exception:  # noqa: BLE001 - hints are optional: the page still works without
+            logger.exception("Preload hints for %s failed", found[0].route)
+            return ()
+        bad = [item for item in extra if not PRELOAD_URL.fullmatch(item) or _has_dot_segment(item)]
+        if bad:
+            logger.error("Preload hints for %s aren't /admin/api paths: %r", found[0].route, bad)
+            return ()
+        return extra
 
     async def not_found_page(self, request: Request) -> Response | None:
         """The app's "Page not found" page (``index.html``, status ``404``) for a browser asking
@@ -651,22 +940,68 @@ class SpaServer:
             return Response(status_code=404)
         assets_dir = (self.dist_dir / "assets").resolve()
         path = (assets_dir / name).resolve()
-        if path.parent != assets_dir or not path.is_file():
+        if path.parent != assets_dir:
             return Response(status_code=404)
         suffix = path.suffix.lower()
         media_type = COMPRESSED_TYPES.get(suffix) or OTHER_TYPES.get(suffix) or "application/octet-stream"
+        hashed = HASHED_NAME.fullmatch(name) is not None
         headers = {
-            "Cache-Control": HASHED_CACHE_CONTROL if HASHED_NAME.fullmatch(name) else "no-cache",
+            "Cache-Control": HASHED_CACHE_CONTROL if hashed else "no-cache",
             "X-Content-Type-Options": "nosniff",
         }
         if suffix in COMPRESSED_TYPES:
             gz_path = path.with_name(name + ".gz")
-            if gz_path.is_file():
+            if _regular_file(gz_path):
                 headers["Vary"] = "Accept-Encoding"
                 if accepts_gzip(request.headers.get("accept-encoding")):
                     headers["Content-Encoding"] = "gzip"
-                    return FileResponse(gz_path, media_type=media_type, headers=headers)
+                    if not _regular_file(path):
+                        return Response(status_code=404)
+                    return self._file_response(gz_path, hashed, media_type, headers)
+        if not _regular_file(path):
+            return Response(status_code=404)
+        return self._file_response(path, hashed, media_type, headers)
+
+    def _file_response(self, path: Path, hashed: bool, media_type: str, headers: dict[str, str]) -> Response:
+        """A built file. Hashed ones (never changed in place) are kept in memory once read: a first
+        load asks for several at once, and FileResponse's thread hops made each wait (ACT-51)."""
+        if hashed:
+            body = self._asset_bytes(path)
+            if body is not None:
+                return Response(body, media_type=media_type, headers=headers)
         return FileResponse(path, media_type=media_type, headers=headers)
+
+    def _asset_bytes(self, path: Path) -> bytes | None:
+        key = _stat_key(path)
+        if key is None or key[1] > ASSET_CACHE_FILE_MAX:
+            return None
+        with self._lock:
+            cached = self._assets.get(path)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+        try:
+            body = path.read_bytes()
+        except OSError:
+            return None
+        if len(body) != key[1]:
+            return None  # changed while read: serve from disk this time
+        with self._lock:
+            old = self._assets.pop(path, None)
+            self._asset_total -= len(old[1]) if old else 0
+            if self._asset_total + len(body) > ASSET_CACHE_MAX:
+                # A new build replaced the old one's files: start again rather than track use.
+                self._assets.clear()
+                self._asset_total = 0
+            self._assets[path] = (key, body)
+            self._asset_total += len(body)
+        return body
+
+
+def _regular_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _stat_key(path: Path) -> tuple[int, int, int] | None:

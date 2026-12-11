@@ -1,9 +1,12 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
+import { loadFirstPage } from "./lib/boot";
 import { reloadOnNewBuild } from "./lib/buildWatch";
+import { dropEarlyReads } from "./lib/earlyReads";
 import { LinkProvider } from "./lib/links";
 import { AppRoutesProvider } from "./lib/nav";
 import { createPrefetcher } from "./lib/prefetch";
@@ -16,16 +19,30 @@ import { routes } from "./routes";
 const queryClient = createQueryClient();
 const router = createBrowserRouter(routes, { basename: "/" });
 reloadOnNewBuild(router);
-const RouterLink = createRouterLink(routes, createPrefetcher({ routes, queryClient }));
+const prefetch = createPrefetcher({ routes, queryClient });
+const RouterLink = createRouterLink(routes, prefetch);
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <LinkProvider component={RouterLink}>
-        <AppRoutesProvider routes={routes}>
-          <RouterProvider router={router} />
-        </AppRoutesProvider>
-      </LinkProvider>
-    </QueryClientProvider>
-  </StrictMode>,
-);
+// The opened page's code and data, the session and the sidebar load together, then the first
+// render shows them (lib/boot.ts).
+const here = window.location.pathname + window.location.search;
+// Reads src/early.ts started (Firefox and WebKit) that the first load didn't take are dropped once
+// it's done, so no later request gets an old answer.
+void loadFirstPage({ routes, queryClient, prefetch, href: here, onSettled: dropEarlyReads }).then(render);
+
+function render() {
+  const root = createRoot(document.getElementById("root")!);
+  // In one synchronous render, so its effects (the tab title, the keyboard shortcuts, focus) run
+  // before the first paint: what appears already works. Otherwise React runs them after the
+  // paint, about 50 ms later in WebKit, while the page already shows complete.
+  flushSync(() => root.render(
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <LinkProvider component={RouterLink}>
+          <AppRoutesProvider routes={routes}>
+            <RouterProvider router={router} />
+          </AppRoutesProvider>
+        </LinkProvider>
+      </QueryClientProvider>
+    </StrictMode>,
+  ));
+}

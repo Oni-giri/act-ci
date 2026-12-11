@@ -66,6 +66,7 @@ def markdown_report(result: dict[str, Any]) -> str:
         f"- Started {env['started_at']}, took {result['duration_s']:.0f} s; commit `{env.get('commit', '?')}`",
         f"- Browser: {env.get('browser', '?')} (Playwright {env.get('playwright', '?')}), headless, 1440x1000",
         f"- Load average before / after: {env['load_before']} / {env.get('load_after', '?')} on {env['cpus']} CPUs",
+        *([f"- App: `{env['app_factory']}`, in its own server process"] if env.get("app_factory") else []),
         f"- Iterations per measure: {result['iterations']} (plus {result['warmup']} warm-up, not counted)",
         f"- Data: {result['seed']['counts'].get('runs')} runs, {result['seed']['counts'].get('repos')} repos; "
         f"state `{result['state']}` (log growth {result['growth']})",
@@ -118,4 +119,6 @@ def markdown_report(result: dict[str, Any]) -> str:
         for when, data in rss.items():
             lines.append(f"| {when} | {data['rss_mib_median']} |")
         lines.append("")
+        if env.get("server_process"):
+            lines += [f"Measured how: {env['server_process']}.", ""]
     return "\n".join(lines)

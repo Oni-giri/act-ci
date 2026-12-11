@@ -35,6 +35,7 @@ from act_ci.github_integration import GitHubIntegration
 from act_ci.github_routes import github_webhook_router
 from act_ci.log_cursors import LogCursorSigner
 from act_ci.log_reads import LogReadPool
+from act_ci.malloc_tuning import tune_malloc
 from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError, Principal
 from act_ci.queue_policy import QueueControl
@@ -92,6 +93,8 @@ def remove_drain_signal_handlers(installed: list[signal.Signals]) -> None:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or load_settings()
+    # Before the request threads start: they read large logs (see malloc_tuning).
+    tune_malloc()
     validate_published_host_auth(cfg)
     validate_scheduler_settings(cfg)
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
@@ -250,6 +253,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mcp_router)
     # Before ui_router, whose /ui-assets route would otherwise serve the app's files.
     install_spa(app)
+    # Run details: its report, actions and open steps' logs load with the page (ACT-51).
+    app.state.spa.add_preload_provider("/runs/:runId", admin_api.run_page_preloads)
     app.include_router(ui_router)
     app.include_router(backup_router)
     for router in ADMIN_API_ROUTERS:

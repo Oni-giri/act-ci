@@ -329,6 +329,26 @@ def test_search_opens_with_slash_and_ctrl_k_and_enter_goes(shell_app: LiveApp, o
     page.wait_for_url(f"{shell_app.url}/repos")
 
 
+def test_the_page_works_from_the_moment_it_appears(shell_app: LiveApp, open_page: Any) -> None:
+    """When the first page's heading lands in the document, its tab title is already set and "/"
+    already opens search (main.tsx renders it synchronously; WebKit otherwise ran the effects
+    about 50 ms after the page showed)."""
+    page, _ = open_page("about:blank", wait=None)
+    page.add_init_script("""
+      new MutationObserver((_, observer) => {
+        const heading = document.querySelector("h1");
+        if (!heading) return;
+        observer.disconnect();
+        window.__atFirstHeading = { heading: heading.textContent, title: document.title };
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+      }).observe(document, { subtree: true, childList: true });
+    """)
+    page.goto(f"{shell_app.url}{NOT_FOUND_PATH}")
+    page.get_by_role("dialog", name="Command palette").wait_for()
+    assert page.evaluate("window.__atFirstHeading") == {"heading": "Page not found",
+                                                        "title": "Page not found · Act-CI"}
+
+
 def test_search_box_shows_one_focus_ring(shell_app: LiveApp, open_page: Any) -> None:
     page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.keyboard.press("/")

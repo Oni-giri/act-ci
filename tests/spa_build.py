@@ -32,6 +32,8 @@ CSS = b"body { color: red; }\n" * 100
 PAGES = ["/spa-test", "/spa-test/{item}"]
 ROUTES = sorted([*APP_ROUTES, "/spa-test", "/spa-test/:item"])
 ENTRY = "assets/index-AbCd1234.js"
+# The first-load reads script Firefox and WebKit get (ACT-51, frontend/src/early.ts).
+EARLY = "assets/early-Ee12Rr34.js"
 
 
 def write_build(
@@ -57,6 +59,7 @@ def write_build(
     (assets / "index-Zz_9-xYw.css.gz").write_bytes(gzip.compress(CSS))
     (assets / "logo-Qq12Ww34.svg").write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
     (assets / "unhashed.js").write_bytes(b"1;")
+    (assets / "early-Ee12Rr34.js").write_bytes(b"(()=>{})();")
     (dist / "build-manifest.json").write_text(
         json.dumps(manifest_for(build=build, theme=theme, routes=routes)),
         encoding="utf-8",
@@ -71,10 +74,14 @@ def manifest_for(
         "build_id": build,
         "theme_script_sha256": script_hash(theme),
         "entry": ENTRY,
-        "first_load_js": [ENTRY],
+        "first_load_js": [ENTRY, EARLY],
+        "early": EARLY,
         "lazy_js": ["assets/unhashed.js"],
         "css": ["assets/index-Zz_9-xYw.css"],
         "routes": list(APP_ROUTES if routes is None else routes),
+        # What index.html preloads (ACT-51): nothing in this fake build.
+        "preload": {},
+        "param_patterns": {},
     }
 
 

@@ -90,6 +90,7 @@ export class RunLogStore {
   private retryTimer: unknown = null;
   private stopVisible: (() => void) | null = null;
   private readonly controller = new AbortController();
+  private loading: Promise<void> = Promise.resolve();
   /** Requests sent, for tests and measurements. */
   requests = 0;
 
@@ -116,7 +117,12 @@ export class RunLogStore {
       this.dirty = true;
       return;
     }
-    void this.loop();
+    this.loading = this.loop();
+  }
+
+  /** Resolves once the load under way (if any) has finished, whatever its result. */
+  settled(): Promise<void> {
+    return this.loading;
   }
 
   /** Signed in again: a retry waiting from an earlier failure goes now (not while hidden). */

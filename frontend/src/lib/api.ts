@@ -29,6 +29,7 @@ import {
 } from "./auth";
 import { browser } from "./browser";
 import { BUILD_HEADER, noteServerBuild } from "./build";
+import { takeEarlyRead, untilAborted } from "./earlyReads";
 
 export const API_BASE = "/admin/api";
 export const CSRF_HEADER = "X-CSRF-Token";
@@ -194,17 +195,22 @@ async function send(
     body = JSON.stringify(init.body);
   }
   if (token !== null) headers[CSRF_HEADER] = token;
-  const ticket = requestTicket();
-  const response = await deps.fetch(API_BASE + path, {
-    method,
-    headers,
-    body,
-    credentials: "same-origin",
-    // fetch can't follow a login proxy's redirect to another address; see onLoginRedirect.
-    redirect: "manual",
-    cache: "no-store",
-    signal: init.signal,
-  });
+  // A plain read src/early.ts already started (Firefox and WebKit's first load): the same request,
+  // sent while the app's code loaded, with the ticket it got then (lib/earlyReads.ts).
+  const early = method === "GET" && token === null && body === undefined ? takeEarlyRead(API_BASE + path) : undefined;
+  const ticket = early ? early.ticket : requestTicket();
+  const response = await (early
+    ? untilAborted(early.response, init.signal)
+    : deps.fetch(API_BASE + path, {
+        method,
+        headers,
+        body,
+        credentials: "same-origin",
+        // fetch can't follow a login proxy's redirect to another address; see onLoginRedirect.
+        redirect: "manual",
+        cache: "no-store",
+        signal: init.signal,
+      }));
   noteServerBuild(response.headers.get(BUILD_HEADER));
   return { response, ticket };
 }
