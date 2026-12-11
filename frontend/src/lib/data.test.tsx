@@ -125,6 +125,14 @@ describe("polling", () => {
     // No polling of a deleted or unknown run (retries are for 5xx and network errors only).
     expect(gone).toHaveBeenCalledTimes(1);
     first.unsubscribe();
+    // A proxy's plain-text 404 (no Act-CI error code), as while Act-CI restarts: keeps trying.
+    const proxy = vi.fn(async () => {
+      throw new ApiError(404, "Request failed (404)", null);
+    });
+    const third = observe(proxy, 2_000);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(proxy.mock.calls.length).toBeGreaterThan(3);
+    third.unsubscribe();
     const down = vi.fn(async () => {
       throw new ApiError(503, "busy", "error");
     });

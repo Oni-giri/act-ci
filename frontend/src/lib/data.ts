@@ -143,8 +143,8 @@ export function pollFailureCount(queryKey: QueryKey): number {
 /**
  * Makes a query poll: every `every` ms (or a function of the data, e.g. faster while a run is
  * active). Polling pauses while the tab is hidden and refreshes as soon as it's visible again,
- * waits longer after errors (up to 30 s), stops after an answer that won't change (isFinalAnswer:
- * not found, refused), and keeps showing the cached data when a refresh fails (see refreshError).
+ * waits longer after errors (up to 30 s), stops once Act-CI says it doesn't exist (isFinalAnswer),
+ * and keeps showing the cached data when a refresh fails (see refreshError).
  */
 export function polling<TOptions extends { queryKey: QueryKey; queryFn?: unknown }>(
   options: TOptions,
@@ -168,8 +168,7 @@ export function polling<TOptions extends { queryKey: QueryKey; queryFn?: unknown
     ...options,
     queryFn: counted as TOptions["queryFn"],
     refetchInterval: (query: { queryHash: string; state: { data: unknown; status: string; error: unknown } }) => {
-      // Not found or refused won't change by asking again (a deleted or unknown run): the page
-      // says so and stops; Try again, focus or a new visit asks once more.
+      // A deleted or unknown run won't come back: the page says so and stops (RefreshNote).
       if (query.state.status === "error" && isFinalAnswer(query.state.error)) return false;
       const data = query.state.data as PolledData<TOptions> | undefined;
       const base = typeof every === "function" ? every(data) : every;
@@ -241,12 +240,13 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
 }
 
 /**
- * A refusal the same request would get again (not found, refused, invalid): not signed out (401),
- * a timeout (408) or too many requests (429). A page mounting on one (after the first load or a
- * hover prefetch got it) shows it without asking again; Try again does.
+ * Act-CI itself said the thing doesn't exist (a deleted or unknown run or repository): its JSON
+ * error with code "not_found". Asking again won't change it, so a page mounting on it shows it
+ * without asking again, and polling stops (Try again, focus or a new visit still ask). A 404
+ * without that code isn't final: it may be a proxy's while Act-CI restarts, so polling goes on.
  */
 export function isFinalAnswer(error: unknown): boolean {
-  return error instanceof ApiError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
+  return error instanceof ApiError && error.status === 404 && error.code === "not_found";
 }
 
 /**

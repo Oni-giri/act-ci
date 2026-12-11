@@ -50,7 +50,9 @@ describe("createQueryClient", () => {
     expect(result).toEqual({ calls: 1, shown: "Not found" });
   });
 
-  it("still tries again on mount after a network failure or server error", async () => {
+  it("still tries again on mount after a network failure, a server error or a proxy's 404", async () => {
     expect((await prefetchThenMount(new ApiError(0, "Can't reach Act-CI"))).calls).toBe(2);
+    // Not Act-CI's own answer (no error code): a proxy's plain-text 404 while Act-CI restarts.
+    expect((await prefetchThenMount(new ApiError(404, "Request failed (404)", null))).calls).toBe(2);
   });
 });
