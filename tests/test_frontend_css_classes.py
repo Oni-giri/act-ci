@@ -15,7 +15,7 @@ OMAKASE_CSS = ROOT / "src" / "act_ci" / "static" / "omakase" / "css" / "omakase.
 
 # Classes that only mark elements for scripts and tests, and prefixes finished at runtime.
 HOOKS = {"act-ci", "act-ci-backup", "act-ci-build", "act-log-pre", "act-signout", "act-step", "om-theme"}
-PREFIXES = ("act-proj-", "act-rp-proj-", "om-mk-", "om-st-")
+PREFIXES = ("act-ansi-f", "act-ansi-g", "act-proj-", "act-rp-proj-", "om-mk-", "om-st-")
 
 
 def test_every_class_the_app_uses_has_a_rule() -> None:

@@ -3,12 +3,16 @@
 // only the lines in view (rule 1: opening a 2 MiB step stays smooth), in their own scroll box
 // that follows new output only when it was already at the bottom; Copy log copies all of it.
 // The browser's own find can't see lines out of view, so long logs have Find in log (it searches
-// every line, jumps to each match and highlights it) and Open as text (the whole log as
-// text/plain, for the browser's find and save).
+// every line, jumps to each match and highlights it). Every log has Open as text (the whole log as
+// text/plain, for the browser's find and save) and Copy log; a short log is all on the page, so
+// the browser's own find finds everything in it. Terminal colours show as colours, and other
+// escape codes are left out of what's shown, found and copied (lib/ansi.ts).
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { ansiSegments, hasEscapes, markSegments, pieceSegments, stripAnsi, type Segment } from "../../lib/ansi";
 import { firstAtOrAfter, markPieces, stepMatch, useLogFind } from "../../lib/logFind";
 import { visibleLineCount } from "../../lib/logMerge";
+import { formatCount, plural } from "../../lib/runFormat";
 
 /** Above this many characters or lines, only the lines in view are rendered. */
 export const VIRTUAL_CHARS = 100_000;
@@ -79,7 +83,7 @@ export interface LogViewProps {
   /** Start at the end (a running step), and keep following new output while at the bottom. */
   follow?: boolean;
   empty?: string;
-  /** The same log as text/plain (long logs offer "Open as text"). */
+  /** The same log as text/plain ("Open as text"). */
   textHref?: string;
 }
 
@@ -87,8 +91,70 @@ export function LogView({ lines, text, chars, label, follow = false, empty = "(n
   if (chars === 0) {
     return <pre className="om-log-pre act-log-pre">{empty}</pre>;
   }
-  if (!isVirtual(chars, lines.length)) return <ShortLog text={text()} />;
+  if (!isVirtual(chars, lines.length)) {
+    const whole = text();
+    return (
+      <div className="act-log-short">
+        <LogBar count={visibleLineCount(lines)} text={() => whole} textHref={textHref} />
+        <ShortLog text={whole} />
+      </div>
+    );
+  }
   return <LongLog lines={lines} text={text} label={label} follow={follow} textHref={textHref} />;
+}
+
+/**
+ * Above every log: its line count, Open as text and Copy log. Copy log copies the text without
+ * escape codes, and says "Copied" on the button (and to screen readers) for a moment.
+ */
+function LogBar({ count, text, textHref, children }: { count: number; text: () => string; textHref: string | undefined; children?: ReactNode }) {
+  const [copied, setCopied] = useState<"" | "done" | "failed">("");
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy = () => {
+    const done = (ok: boolean) => {
+      clearTimeout(timer.current);
+      setCopied(ok ? "done" : "failed");
+      timer.current = setTimeout(() => setCopied(""), 2_000);
+    };
+    if (!navigator.clipboard) return done(false);
+    navigator.clipboard.writeText(stripAnsi(text())).then(
+      () => done(true),
+      () => done(false),
+    );
+  };
+  return (
+    <div className="act-log-bar">
+      <span className="om-hint">
+        {formatCount(count)} {plural(count, "line", "lines")}
+        {children}
+      </span>
+      {textHref ? (
+        <a className="om-btn om-btn-g om-btn-sm" href={textHref} target="_blank" rel="noopener">
+          Open as text
+        </a>
+      ) : null}
+      <button type="button" className="om-btn om-btn-g om-btn-sm act-log-copy" onClick={copy} data-copied={copied || undefined}>
+        {copied === "done" ? "Copied" : copied === "failed" ? "Couldn't copy" : "Copy log"}
+      </button>
+      <span className="om-sr" role="status">
+        {copied === "done" ? "Log copied" : copied === "failed" ? "Couldn't copy the log" : ""}
+      </span>
+    </div>
+  );
+}
+
+/** Styled text: a plain segment as text, a styled one in a span with its classes. */
+function Styled({ segments }: { segments: readonly Segment[] }) {
+  return segments.map((seg, i) =>
+    seg.cls ? (
+      <span key={i} className={seg.cls}>
+        {seg.text}
+      </span>
+    ) : (
+      seg.text
+    ),
+  );
 }
 
 function ShortLog({ text }: { text: string }) {
@@ -99,11 +165,13 @@ function ShortLog({ text }: { text: string }) {
   const grew = pieces === prev.pieces || (pieces.length === prev.pieces.length + 1 && pieces[0] === prev.pieces[0]);
   const generation = grew ? prev.generation : prev.generation + 1;
   last.current = { text, pieces, generation };
-  // Growth only adds text nodes; a reset (the text replaced) renders new ones.
+  // Growth only adds text nodes; a reset (the text replaced) renders new ones. With escape codes,
+  // each piece's segments stay the same as more pieces arrive, so its nodes stay too.
+  const styled = hasEscapes(text) ? pieceSegments(pieces) : null;
   return (
     <pre className="om-log-pre act-log-pre" key={generation}>
       {pieces.map((piece, i) => (
-        <span key={i}>{piece}</span>
+        <span key={i}>{styled ? <Styled segments={styled[i]!} /> : piece}</span>
       ))}
     </pre>
   );
@@ -121,7 +189,6 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
   const box = useRef<HTMLDivElement>(null);
   const atBottom = useRef(follow);
   const [view, setView] = useState({ top: 0, height: 480 });
-  const [copied, setCopied] = useState<"" | "done" | "failed">("");
   const count = visibleLineCount(lines);
   const frame = useRef(0);
   const findId = useId();
@@ -147,6 +214,10 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
   }, []);
 
   const onScroll = useCallback(() => {
+    // At once, not on the next frame: output arriving before it must still follow a reader who
+    // just scrolled to the bottom.
+    const el = box.current;
+    if (el) atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - LINE_PX * 2;
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
@@ -246,36 +317,11 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
   const rows: string[] = [];
   for (let i = start; i < end; i++) rows.push(lines[i]!);
 
-  const copy = () => {
-    const done = (ok: boolean) => {
-      setCopied(ok ? "done" : "failed");
-      setTimeout(() => setCopied(""), 2_000);
-    };
-    if (!navigator.clipboard) return done(false);
-    navigator.clipboard.writeText(text()).then(
-      () => done(true),
-      () => done(false),
-    );
-  };
-
   return (
     <div className="act-log-long">
-      <div className="act-log-bar">
-        <span className="om-hint">
-          {count.toLocaleString("en")} lines. Only the lines in view are shown: Find in log searches all of them.
-        </span>
-        {textHref ? (
-          <a className="om-btn om-btn-g om-btn-sm" href={textHref} target="_blank" rel="noopener">
-            Open as text
-          </a>
-        ) : null}
-        <button type="button" className="om-btn om-btn-g om-btn-sm" onClick={copy}>
-          Copy log
-        </button>
-        <span className="om-sr" role="status">
-          {copied === "done" ? "Log copied" : copied === "failed" ? "Couldn't copy the log" : ""}
-        </span>
-      </div>
+      <LogBar count={count} text={text} textHref={textHref}>
+        . Only the lines in view are shown: Find in log searches all of them.
+      </LogBar>
       <div className="act-log-find">
         <label className="om-sr" htmlFor={findId}>
           Find in log
@@ -323,17 +369,51 @@ function LongLog({ lines, text, label, follow, textHref }: LongLogProps) {
 function countText(matches: readonly number[], line: number): string {
   if (matches.length === 0) return "No matches";
   const at = line >= 0 ? firstAtOrAfter(matches, line) : -1;
-  const position = at >= 0 && matches[at] === line ? (at + 1).toLocaleString("en") : "–";
-  return `${position} of ${matches.length.toLocaleString("en")}`;
+  const position = at >= 0 && matches[at] === line ? formatCount(at + 1) : "–";
+  return `${position} of ${formatCount(matches.length)}`;
 }
 
-/** One rendered line of a long log, with the find term's matches marked (text, never HTML). */
-function LogLine({ line, term, now }: { line: string; term: string; now: boolean }) {
-  const pieces = term === "" ? null : markPieces(line, term);
+/** Longer lines show without colours: parsing and rendering thousands of styled pieces is slow. */
+export const MAX_STYLED_CHARS = 20_000;
+
+/**
+ * One rendered line of a long log, in its colours, with the find term's matches marked (text,
+ * never HTML). Memoised: a scroll or a log update re-renders only the rows that changed.
+ */
+const LogLine = memo(function LogLine({ line, term, now }: { line: string; term: string; now: boolean }) {
+  const escapes = hasEscapes(line);
+  const segments = escapes && line.length <= MAX_STYLED_CHARS ? ansiSegments(line) : null;
+  const plain = segments ? segments.map((seg) => seg.text).join("") : escapes ? stripAnsi(line) : line;
+  const pieces = term === "" ? null : markPieces(plain, term);
   const hit = pieces !== null && pieces.some((p) => p.hit);
-  return (
-    <div className={now && hit ? "act-log-line act-log-now" : "act-log-line"}>
-      {hit ? pieces.map((p, i) => (p.hit ? <mark key={i} className="act-log-mark">{p.text}</mark> : p.text)) : line}
-    </div>
-  );
-}
+  let content: ReactNode = segments ? <Styled segments={segments} /> : plain;
+  if (hit && !segments) {
+    content = pieces.map((p, i) =>
+      p.hit ? (
+        <mark key={i} className="act-log-mark">
+          {p.text}
+        </mark>
+      ) : (
+        p.text
+      ),
+    );
+  } else if (hit && segments) {
+    const ranges: [number, number][] = [];
+    let at = 0;
+    for (const p of pieces) {
+      if (p.hit) ranges.push([at, at + p.text.length]);
+      at += p.text.length;
+    }
+    content = markSegments(segments, ranges).map((p, i) => {
+      const text = p.cls ? <span className={p.cls}>{p.text}</span> : p.text;
+      return p.hit ? (
+        <mark key={i} className="act-log-mark">
+          {text}
+        </mark>
+      ) : (
+        <span key={i}>{text}</span>
+      );
+    });
+  }
+  return <div className={now && hit ? "act-log-line act-log-now" : "act-log-line"}>{content}</div>;
+});

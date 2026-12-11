@@ -71,11 +71,11 @@ class ShellRepo(BaseModel):
     id: int
     name: str
     color: ProjectColor
-    run_count: int = Field(description="Its runs among the newest 500.")
+    run_count: int = Field(description="All its runs.")
 
 
 class ShellCounts(BaseModel):
-    runs: int = Field(description="Runs counted: the newest 500 at most.")
+    runs: int = Field(description="Every run.")
     needs_you: int
     needs_you_failed: bool = Field(
         description="True when Needs you has an unresolved failure: show its count, in red."
