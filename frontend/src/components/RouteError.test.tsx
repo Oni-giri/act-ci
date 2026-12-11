@@ -35,13 +35,23 @@ async function render(ui: ReactNode): Promise<HTMLElement> {
 }
 
 let reload: ReturnType<typeof vi.fn<() => void>>;
+/** What the server says when asked which build it has (HEAD /): an upgrade, by default. */
+let serverBuild: (() => Promise<Response>) = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-b" } });
+let online = true;
 
 beforeEach(() => {
   window.sessionStorage.clear();
   resetBuildState("build-a");
   reload = vi.fn<() => void>();
   vi.spyOn(browser, "reload").mockImplementation(reload);
+  serverBuild = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-b" } });
+  online = true;
+  vi.stubGlobal("fetch", vi.fn(() => serverBuild()));
+  vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online);
 });
+
+/** Lets the build check answer and React show the outcome. */
+const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
@@ -49,13 +59,15 @@ afterEach(async () => {
   root = null;
   container = null;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetBuildState(null);
 });
 
 describe("RouteError: a missing code file", () => {
-  it("changes nothing while rendering: no storage write and no reload", () => {
+  it("changes nothing while rendering: no storage write, no request and no reload", () => {
     const html = renderToString(<RouterProvider router={routerWithError(chunkError())} />);
-    expect(html).toContain("Loading the latest version");
+    expect(html).toContain("Loading this page");
+    expect(fetch).not.toHaveBeenCalled();
     expect(window.sessionStorage.getItem(CHUNK_KEY)).toBeNull();
     expect(reload).not.toHaveBeenCalled();
   });
@@ -66,6 +78,8 @@ describe("RouteError: a missing code file", () => {
         <RouterProvider router={routerWithError(chunkError())} />
       </StrictMode>,
     );
+    await settle();
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(reload).toHaveBeenCalledTimes(1); // once, even though StrictMode runs effects twice
     expect(window.sessionStorage.getItem(CHUNK_KEY)).toBe("build-a");
     expect(view.textContent).toContain("Loading the latest version");
@@ -74,6 +88,7 @@ describe("RouteError: a missing code file", () => {
   it("shows the error instead of reloading again for the same build", async () => {
     window.sessionStorage.setItem(CHUNK_KEY, "build-a");
     const view = await render(<RouterProvider router={routerWithError(chunkError())} />);
+    await settle();
     expect(reload).not.toHaveBeenCalled();
     expect(view.querySelector("[role=alert]")?.textContent).toContain("Act-CI may have been updated");
   });
@@ -81,20 +96,97 @@ describe("RouteError: a missing code file", () => {
   it("reloads again after another upgrade", async () => {
     window.sessionStorage.setItem(CHUNK_KEY, "build-old");
     await render(<RouterProvider router={routerWithError(chunkError())} />);
+    await settle();
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("never reloads without sessionStorage", async () => {
     vi.spyOn(browser, "sessionStorage").mockReturnValue(null);
     const view = await render(<RouterProvider router={routerWithError(chunkError())} />);
+    await settle();
     expect(reload).not.toHaveBeenCalled();
     expect(view.querySelector("[role=alert]")?.textContent).toContain("couldn't be loaded");
   });
 
   it("doesn't reload for other errors", async () => {
     const view = await render(<RouterProvider router={routerWithError(new Error("boom"))} />);
+    await settle();
     expect(reload).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
     expect(view.querySelector("h1")?.textContent).toBe("Something went wrong");
+  });
+});
+
+describe("RouteError: a code file that didn't load because of the network", () => {
+  /** A page whose code fails to load `failures` times (like going offline), then loads. */
+  function flakyRouter(failures: number) {
+    let left = failures;
+    const routes: RouteObject[] = [
+      { id: "root", path: "/", Component: Outlet, ErrorBoundary: RouteError, children: [
+        {
+          id: "tokens",
+          path: "tokens",
+          lazy: async () => {
+            if (left > 0) {
+              left -= 1;
+              throw chunkError();
+            }
+            return { Component: () => <h1>API tokens</h1> };
+          },
+        },
+      ] },
+    ];
+    return createMemoryRouter(routes, { initialEntries: ["/tokens"] });
+  }
+
+  it("offline: stays in the app, never reloads, and offers Try again", async () => {
+    online = false;
+    const view = await render(<RouterProvider router={flakyRouter(1)} />);
+    await settle();
+    expect(reload).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(view.querySelector("h1")?.textContent).toBe("Can't load this page");
+    expect(view.textContent).toContain("You're offline");
+    expect(document.title).toBe("Can't load this page · Act-CI");
+    expect(window.sessionStorage.getItem(CHUNK_KEY)).toBeNull();
+    online = true;
+    await act(async () => view.querySelector("button")!.click());
+    await settle();
+    expect(view.querySelector("h1")?.textContent).toBe("API tokens");
+  });
+
+  it("Act-CI can't be reached: the same, and the page loads by itself once back online", async () => {
+    serverBuild = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    const view = await render(<RouterProvider router={flakyRouter(1)} />);
+    await settle();
+    expect(reload).not.toHaveBeenCalled();
+    expect(view.querySelector("h1")?.textContent).toBe("Can't load this page");
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await settle();
+    expect(view.querySelector("h1")?.textContent).toBe("API tokens");
+  });
+
+  it("the server still has this build: no reload, Try again loads the file", async () => {
+    serverBuild = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-a" } });
+    const view = await render(<RouterProvider router={flakyRouter(1)} />);
+    await settle();
+    expect(reload).not.toHaveBeenCalled();
+    expect(view.textContent).toContain("Part of the app didn't arrive");
+    await act(async () => view.querySelector("button")!.click());
+    await settle();
+    expect(view.querySelector("h1")?.textContent).toBe("API tokens");
+  });
+
+  it("still offline after Try again: the same message, still no reload", async () => {
+    online = false;
+    const view = await render(<RouterProvider router={flakyRouter(2)} />);
+    await settle();
+    await act(async () => view.querySelector("button")!.click());
+    await settle();
+    expect(view.querySelector("h1")?.textContent).toBe("Can't load this page");
+    expect(reload).not.toHaveBeenCalled();
   });
 });
 
@@ -176,6 +268,8 @@ describe("RouteError: the tab title names what's shown (rule 5)", () => {
 
   it("while reloading for a missing code file", async () => {
     await render(<RouterProvider router={routerWithError(chunkError())} />);
+    await settle();
+    expect(reload).toHaveBeenCalledTimes(1);
     expect(document.title).toBe("Loading… · Act-CI");
   });
 
@@ -191,6 +285,7 @@ describe("RouteError: the tab title names what's shown (rule 5)", () => {
     root = null;
     window.sessionStorage.setItem(CHUNK_KEY, "build-a");
     await render(<RouterProvider router={routerWithError(chunkError())} />);
+    await settle();
     expect(document.title).toBe("Something went wrong · Act-CI");
   });
 

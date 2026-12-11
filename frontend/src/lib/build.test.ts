@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildChanged, isChunkLoadError, noteServerBuild, reloadOnceForMissingChunk, resetBuildState } from "./build";
+import { buildChanged, chunkFailureCause, isChunkLoadError, noteServerBuild, reloadOnceForMissingChunk, resetBuildState } from "./build";
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -50,5 +50,50 @@ describe("missing code files", () => {
     const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => undefined };
     expect(reloadOnceForMissingChunk(broken, reload)).toBe(false);
     expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe("why a code file didn't load (chunkFailureCause)", () => {
+  const answer = (build: string | null, init: Partial<Response> = {}) =>
+    vi.fn(async () => ({ type: "basic", status: 200, headers: new Headers(build ? { "X-Act-CI-Build": build } : {}), ...init }) as Response);
+
+  it("offline: the browser says so, and nothing is sent", async () => {
+    resetBuildState("a");
+    const fetch = answer("b");
+    await expect(chunkFailureCause({ online: () => false, fetch })).resolves.toBe("offline");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("offline: Act-CI can't be reached", async () => {
+    resetBuildState("a");
+    const fetch = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await expect(chunkFailureCause({ online: () => true, fetch })).resolves.toBe("offline");
+  });
+
+  it("asks the server which build it has, without a body, a cache or following a redirect", async () => {
+    resetBuildState("a");
+    const fetch = answer("a");
+    await expect(chunkFailureCause({ online: () => true, fetch })).resolves.toBe("same-build");
+    expect(fetch).toHaveBeenCalledWith("/", { method: "HEAD", cache: "no-store", credentials: "same-origin", redirect: "manual" });
+  });
+
+  it("a new build: the server has another one, or one was already seen", async () => {
+    resetBuildState("a");
+    await expect(chunkFailureCause({ online: () => true, fetch: answer("b") })).resolves.toBe("new-build");
+    expect(buildChanged()).toBe(true);
+    const fetch = answer("a");
+    await expect(chunkFailureCause({ online: () => true, fetch })).resolves.toBe("new-build");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("can't tell (a login proxy's redirect, no build header, no build of its own): a new build", async () => {
+    resetBuildState("a");
+    const redirect = answer(null, { type: "opaqueredirect", status: 0 });
+    await expect(chunkFailureCause({ online: () => true, fetch: redirect })).resolves.toBe("new-build");
+    await expect(chunkFailureCause({ online: () => true, fetch: answer(null) })).resolves.toBe("new-build");
+    resetBuildState(null);
+    await expect(chunkFailureCause({ online: () => true, fetch: answer("a") })).resolves.toBe("new-build");
   });
 });

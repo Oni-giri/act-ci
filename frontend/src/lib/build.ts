@@ -45,6 +45,42 @@ export function isChunkLoadError(error: unknown): boolean {
 }
 
 /**
+ * Why a code file didn't load:
+ * - "offline": the browser is offline, or Act-CI can't be reached. A reload would only show the
+ *   browser's own error page, so the app stays and tries again when the connection is back.
+ * - "new-build": Act-CI was upgraded (the server has another build), or it can't say (a login
+ *   proxy's redirect): only loading the whole page gets the new files.
+ * - "same-build": the server still has this build, so the file is there: loading it again works.
+ */
+export type ChunkFailureCause = "offline" | "new-build" | "same-build";
+
+export interface ChunkCheckDeps {
+  online: () => boolean;
+  fetch: typeof fetch;
+}
+
+const chunkCheckDeps: ChunkCheckDeps = {
+  online: () => typeof navigator === "undefined" || navigator.onLine !== false,
+  fetch: (...args) => globalThis.fetch(...args),
+};
+
+/** Asks the server which build it has (HEAD of the start page, no body) when it must. */
+export async function chunkFailureCause(deps: ChunkCheckDeps = chunkCheckDeps): Promise<ChunkFailureCause> {
+  if (!deps.online()) return "offline";
+  if (buildChanged()) return "new-build";
+  let response: Response;
+  try {
+    response = await deps.fetch("/", { method: "HEAD", cache: "no-store", credentials: "same-origin", redirect: "manual" });
+  } catch {
+    return "offline";
+  }
+  const id = response.type === "opaqueredirect" ? null : response.headers.get(BUILD_HEADER);
+  noteServerBuild(id);
+  const mine = loadedBuildId();
+  return id !== null && mine !== null && id === mine ? "same-build" : "new-build";
+}
+
+/**
  * Reload the page once when a code file is missing, then give up so it never loops.
  * Returns true when a reload was started.
  */
