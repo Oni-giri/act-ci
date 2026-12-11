@@ -86,6 +86,7 @@ def start_live_app(*, password: bool = False, **overrides: Any) -> Iterator[Live
     import uvicorn
 
     from act_ci.app import create_app
+    from act_ci.cli import KEEP_ALIVE_SECONDS
     from act_ci.config import Settings
 
     found = find_build()
@@ -116,7 +117,9 @@ def start_live_app(*, password: bool = False, **overrides: Any) -> Iterator[Live
         app.state.spa.dist_dir = build_dir
         server = uvicorn.Server(
             uvicorn.Config(
-                app, host="127.0.0.1", port=port, log_level="warning", proxy_headers=False
+                app, host="127.0.0.1", port=port, log_level="warning", proxy_headers=False,
+                # As the real server (cli.py): idle connections outlive every poll.
+                timeout_keep_alive=KEEP_ALIVE_SECONDS,
             )
         )
         thread = threading.Thread(target=server.run, daemon=True)
