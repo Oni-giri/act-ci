@@ -248,20 +248,68 @@ def test_token_columns_queue_limits_and_hold_to_revoke(admin_app: LiveApp, open_
     _expected_422(watch)
     assert max_runs.input_value() == "1001"
 
-    # Hold to revoke, by keyboard: a short press does nothing.
+    # Hold to revoke, by keyboard: a short press only asks (focus on Cancel); Esc gives the focus back.
     hold = row.get_by_role("button", name=re.compile("Hold to revoke"))
     hold.focus()
     page.keyboard.down(" ")
     page.wait_for_timeout(300)
     page.keyboard.up(" ")
-    page.wait_for_timeout(300)
+    question = page.get_by_role("dialog", name=f"Revoke token {LONG_NAME}?")
+    question.wait_for()
+    wait_js(page, "document.activeElement && document.activeElement.textContent === 'Cancel'")
+    page.keyboard.press("Escape")
+    question.wait_for(state="detached")
+    wait_js(page, "document.activeElement && document.activeElement.classList.contains('om-hold')")
     assert "Active" in row.inner_text()
+    # A click asks too (a screen reader's "activate" is a click); Cancel does nothing.
+    hold.click()
+    question.wait_for()
+    question.get_by_role("button", name="Cancel").click()
+    question.wait_for(state="detached")
+    assert "Active" in row.inner_text()
+    # A finished hold asks nothing.
+    hold.focus()
     page.keyboard.down(" ")
     page.wait_for_timeout(1600)
     page.keyboard.up(" ")
     page.get_by_text(f"Token {LONG_NAME} revoked").wait_for()
+    assert question.count() == 0
     assert "Revoked" in row.inner_text()
     assert next(t for t in admin_app.app.state.db.list_tokens() if t["id"] == token_id)["revoked_at"]
+
+
+def test_hold_to_revoke_asks_on_a_click_and_a_mouse_hold_does_not(admin_app: LiveApp, open_page: Any) -> None:
+    """A plain click (or a screen reader's activate) on a hold button asks in a dialog whose focus
+    starts on Cancel; confirming runs the action. A finished mouse hold runs it without asking."""
+    svc = admin_app.app.state.service
+    svc.create_token(name="click-op", role="operator")
+    svc.create_token(name="mouse-op", role="operator")
+    page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
+    row = page.get_by_role("row", name=re.compile("click-op"))
+    hold = row.get_by_role("button", name="click-op: Hold to revoke", exact=True)
+    hold.evaluate("el => el.click()")  # as assistive technology does: no pointer, detail 0
+    question = page.get_by_role("dialog", name="Revoke token click-op?")
+    question.wait_for()
+    assert "It stops working at once" in question.inner_text()
+    wait_js(page, "document.activeElement && document.activeElement.textContent === 'Cancel'")
+    assert _axe(page) == []
+    question.get_by_role("button", name="Revoke").click()
+    page.get_by_text("Token click-op revoked").wait_for()
+    assert question.count() == 0
+    assert "Revoked" in row.inner_text()
+
+    mouse_row = page.get_by_role("row", name=re.compile("mouse-op"))
+    mouse_hold = mouse_row.get_by_role("button", name="mouse-op: Hold to revoke", exact=True)
+    mouse_hold.scroll_into_view_if_needed()
+    box = mouse_hold.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.get_by_text("Token mouse-op revoked").wait_for()
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    assert page.get_by_role("dialog").count() == 0
+    assert "Revoked" in mouse_row.inner_text()
 
 
 def test_tokens_table_scrolls_inside_its_box_at_390px(admin_app: LiveApp, open_page: Any) -> None:

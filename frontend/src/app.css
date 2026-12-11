@@ -379,3 +379,10 @@ body {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+/* HoldAction's question after a plain click. */
+.act-hold-q {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}

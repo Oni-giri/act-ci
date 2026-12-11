@@ -451,12 +451,16 @@ def test_clear_old_logs_with_hold_to_confirm(site: Seeded, open_page: Any) -> No
     assert "1 run" in options[1]
     assert "Logs take" in dialog.inner_text()
     hold = dialog.get_by_role("button", name="Hold to clear logs")
-    # A short press does nothing.
+    # A short press only asks, in a dialog over this one; Esc closes that one only.
     hold.hover()
     page.mouse.down()
     page.wait_for_timeout(300)
     page.mouse.up()
-    page.wait_for_timeout(300)
+    question = page.get_by_role("dialog", name="Clear logs older than 30 days?")
+    question.wait_for()
+    page.keyboard.press("Escape")
+    question.wait_for(state="detached")
+    expect(dialog).to_be_visible()
     assert not site.db.get_step_log(old, "build", "1")["log_text"].startswith(LOG_CLEARED_PREFIX)
     # Holding with the keyboard confirms.
     hold.focus()

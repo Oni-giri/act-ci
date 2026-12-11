@@ -862,6 +862,11 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                       busy={remove.pending && remove.running === r.id}
                       disabled={remove.pending}
                       onConfirm={() => onRemove(r)}
+                      confirm={{
+                        title: `Remove ${r.name}?`,
+                        body: "Its runs, logs, artifacts and schedules are deleted with it. This cannot be undone.",
+                        action: "Remove",
+                      }}
                     />
                   </span>
                 </td>
@@ -901,7 +906,17 @@ function DependencyCacheCard({ cache }: { cache: NonNullable<Repos["dependency_c
           Each repository has its own cache. Runs of the latest commit on a branch save to that branch's entries, and read them
           before the default branch's. If you clear it, later runs may be slower until it's filled again.
         </span>
-        <HoldAction label="Hold to clear cache" busyLabel="Clearing…" busy={clear.pending} onConfirm={onClear} />
+        <HoldAction
+          label="Hold to clear cache"
+          busyLabel="Clearing…"
+          busy={clear.pending}
+          onConfirm={onClear}
+          confirm={{
+            title: "Clear the dependency cache?",
+            body: "Every repository's cache is emptied. Later runs may be slower until it's filled again.",
+            action: "Clear cache",
+          }}
+        />
       </div>
     </section>
   );

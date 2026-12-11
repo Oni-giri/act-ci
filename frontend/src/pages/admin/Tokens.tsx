@@ -444,6 +444,11 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
               ariaLabel={`${token.name}: Hold to revoke`}
               busyAriaLabel={`${token.name}: Revoking…`}
               onConfirm={() => void doRevoke()}
+              confirm={{
+                title: `Revoke token ${token.name}?`,
+                body: "It stops working at once, and can't be turned back on.",
+                action: "Revoke",
+              }}
             />
           ) : (
             <span className="act-adm-time">{token.revoked_at}</span>

@@ -49,7 +49,17 @@ export function ClearLogsDialog({ open, onClose }: { open: boolean; onClose: () 
               Cancel
             </ActionButton>
             {/* One and the same button while it clears, so the focus stays on it. */}
-            <HoldAction label="Hold to clear logs" busyLabel="Clearing logs…" busy={clear.pending} onConfirm={confirm} />
+            <HoldAction
+              label="Hold to clear logs"
+              busyLabel="Clearing logs…"
+              busy={clear.pending}
+              onConfirm={confirm}
+              confirm={{
+                title: `Clear logs older than ${chosen} days?`,
+                body: "The log text of runs that finished before then is removed. This cannot be undone.",
+                action: "Clear logs",
+              }}
+            />
           </>
         ) : undefined
       }

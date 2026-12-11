@@ -274,7 +274,7 @@ def test_git_connection_and_hold_to_remove(repo_app: LiveApp, open_page: Any) ->
     card.get_by_label("Credential type").select_option("none")
     card.get_by_role("button", name="Disconnect").click()
     card.get_by_text("Not connected").wait_for()
-    # Hold to remove, by keyboard; a short press does nothing.
+    # Hold to remove, by keyboard; a short press only asks.
     svc = repo_app.app.state.service
     svc.create_repo_admin(name="zz-remove-me", git_url="https://example.invalid/x.git", credential_type="none")
     page.reload()
@@ -282,9 +282,14 @@ def test_git_connection_and_hold_to_remove(repo_app: LiveApp, open_page: Any) ->
     hold = row.get_by_role("button", name="Hold to remove zz-remove-me", exact=True)
     hold.focus()
     page.keyboard.press("Space")
-    page.wait_for_timeout(300)
+    question = page.get_by_role("dialog", name="Remove zz-remove-me?")
+    question.wait_for()
+    _expect_focus(page, "BUTTON:Cancel")
+    page.keyboard.press("Escape")
+    question.wait_for(state="detached")
     assert repo_app.app.state.db.get_repo_by_name("zz-remove-me") is not None
     _hold(hold)
+    assert question.count() == 0
     row.wait_for(state="detached")
     assert repo_app.app.state.db.get_repo_by_name("zz-remove-me") is None
     page.get_by_text("Repository removed").wait_for()
