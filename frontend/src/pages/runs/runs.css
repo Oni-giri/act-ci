@@ -67,6 +67,19 @@
   align-items: center;
   justify-content: center;
   text-decoration: none;
+  flex: none;
+}
+
+/* A filter chip fits the row: a long repo name is cut with an ellipsis (the select above has it
+   whole), and the × keeps its 30 px. */
+.act-filters .om-cond {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.act-cond-v {
+  min-width: 0;
 }
 
 .act-reset {
@@ -426,6 +439,22 @@
 .act-slot {
   padding-top: 8px;
   padding-bottom: 8px;
+  container-type: inline-size;
+}
+
+/* In a narrow card (phones), each step's time goes under its sentence instead of squeezing it. */
+@container (max-width: 440px) {
+  .act-slot .om-step {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .act-slot .om-step-t {
+    flex: 1 0 100%;
+    margin-left: 0;
+    padding-left: 24px; /* the mark (14 px) and the gap (10 px) */
+    box-sizing: border-box;
+  }
 }
 
 /* The run ID wraps rather than running under the timestamp on phones. */
