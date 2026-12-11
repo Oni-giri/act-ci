@@ -348,8 +348,9 @@ def test_a_fork_branch_to_approve_shows_whole(tables_app: LiveApp, open_page: An
     assert f"stranger_with_a_long_name/{LONG_REPO}" in row.inner_text()
     assert "feature/a_very_long_fork_branch_name_" + "x" * 30 in row.inner_text().replace("\n", "")
     source = row.locator(".act-adm-from")
-    cut = source.evaluate("""(el) => [el, ...el.querySelectorAll('*')].filter((e) => e.scrollWidth > e.clientWidth + 1
-      || getComputedStyle(e).textOverflow === 'ellipsis').map((e) => e.outerHTML)""")
+    # (Boxes only: Firefox gives an inline element a scroll width but no client width.)
+    cut = source.evaluate("""(el) => [el, ...el.querySelectorAll('*')].filter((e) => getComputedStyle(e).display !== 'inline'
+      && (e.scrollWidth > e.clientWidth + 1 || getComputedStyle(e).textOverflow === 'ellipsis')).map((e) => e.outerHTML)""")
     assert cut == []
     # At least 10rem wide (160 px), so a usual branch name ("feature/pr-8") reads on one line.
     assert source.evaluate("(el) => el.getBoundingClientRect().width") >= 160
