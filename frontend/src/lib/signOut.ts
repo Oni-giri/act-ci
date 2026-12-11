@@ -5,10 +5,11 @@
 // goes away.
 
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
-import { setCsrfToken, useCsrfToken } from "./api";
-import { beginSignOut, isSigningOut } from "./auth";
+import { useCallback, useRef, useState, type FormEvent } from "react";
+import { ApiError, loadSession, setCsrfToken, useCsrfToken } from "./api";
+import { beginSignOut, isSigningOut, LOGIN_REQUIRED } from "./auth";
 import { browser } from "./browser";
+import { toast } from "./toasts";
 
 type PageEvents = Pick<Window, "addEventListener">;
 
@@ -26,7 +27,7 @@ function onPageShow(event: Event): void {
 }
 
 /**
- * Called as the Sign out form is submitted (the browser has already read its token field).
+ * Called just before the Sign out form is sent (its token field already holds the fresh token).
  * Stops every request (in flight or to come), then clears the query cache and the CSRF token
  * when the page is hidden. If the browser shows this page again from its back/forward cache,
  * it reloads, so the app starts from what the server says now.
@@ -54,10 +55,40 @@ export function startSignOut(
  *   const signOut = useSignOut();
  *   <form method="post" action="/logout" onSubmit={signOut.onSubmit}>
  *     <input type="hidden" name="csrf_token" value={signOut.csrfToken ?? ""} />
+ *
+ * The form is sent with a token fresh from the server, like Backup's: the one the tab got when it
+ * loaded expires after 12 hours (and its cookie with it), and a tab is often open longer than
+ * that. If the login has already ended, there's nothing to sign out of: it goes to the login page.
  */
 export function useSignOut() {
   const queryClient = useQueryClient();
   const csrfToken = useCsrfToken();
-  const onSubmit = useCallback(() => startSignOut(queryClient), [queryClient]);
-  return { csrfToken, onSubmit };
+  const sending = useRef(false);
+  const [pending, setPending] = useState(false);
+  const onSubmit = useCallback(
+    async (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      if (sending.current || isSigningOut()) return;
+      const form = event.currentTarget;
+      sending.current = true;
+      setPending(true);
+      try {
+        const fresh = (await loadSession(undefined, { forAction: true })).csrf_token;
+        const field = form.elements.namedItem("csrf_token");
+        if (field instanceof HTMLInputElement) field.value = fresh;
+        startSignOut(queryClient);
+        form.submit();
+      } catch (error) {
+        sending.current = false;
+        setPending(false);
+        if (error instanceof ApiError && error.status === 401 && error.code === LOGIN_REQUIRED) {
+          browser.assign("/login");
+          return;
+        }
+        toast.error(`Couldn't sign out. ${error instanceof Error ? error.message : "Try again."}`);
+      }
+    },
+    [queryClient],
+  );
+  return { csrfToken, onSubmit, pending };
 }

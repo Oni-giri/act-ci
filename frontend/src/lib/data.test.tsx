@@ -36,6 +36,7 @@ import {
   type Shell,
 } from "./data";
 import { startSignOut, useSignOut } from "./signOut";
+import { resetToasts, toastItems } from "./toasts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -76,6 +77,7 @@ afterEach(async () => {
   focusManager.setFocused(undefined);
   resetCsrfState();
   resetAppBlock();
+  resetToasts();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -665,29 +667,74 @@ describe("signing out", () => {
     expect(client.getQueryData(query.queryKey)).toEqual(SHELL);
   });
 
-  it("useSignOut gives the form its token, and clears on submit", async () => {
-    setCsrfToken("token-9");
+  function SignOutForm() {
+    const signOut = useSignOut();
+    return (
+      <form method="post" action="/logout" onSubmit={(e) => void signOut.onSubmit(e)}>
+        <input type="hidden" name="csrf_token" value={signOut.csrfToken ?? ""} />
+        <button type="submit">Sign out</button>
+      </form>
+    );
+  }
+
+  it("useSignOut sends the form with a token fresh from the server, and clears as the page goes", async () => {
+    setCsrfToken("token-stale");
+    const fetchMock = vi.fn(async () => json({ ...SESSION, csrf_token: "token-fresh" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const sent: string[] = [];
+    vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
+      sent.push((this.elements.namedItem("csrf_token") as HTMLInputElement).value);
+    });
     const client = testClient();
     client.setQueryData(["x"], 1);
-    function SignOut() {
-      const signOut = useSignOut();
-      return (
-        <form method="post" action="/logout" onSubmit={(e) => { e.preventDefault(); signOut.onSubmit(); }}>
-          <input type="hidden" name="csrf_token" value={signOut.csrfToken ?? ""} />
-          <button type="submit">Sign out</button>
-        </form>
-      );
-    }
     const view = await render(
       <QueryClientProvider client={client}>
-        <SignOut />
+        <SignOutForm />
       </QueryClientProvider>,
     );
-    expect(view.querySelector("input")?.value).toBe("token-9");
+    expect(view.querySelector("input")?.value).toBe("token-stale");
     await act(async () => view.querySelector("button")!.click());
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    // The tab's token may be older than its 12 h life: the form goes with a new one.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toContain("/admin/api/session");
+    expect(sent).toEqual(["token-fresh"]);
     expect(isSigningOut()).toBe(true);
-    expect(view.querySelector("input")?.value).toBe("token-9"); // still there as the form leaves
+    // A second click while the page goes sends nothing more.
+    await act(async () => view.querySelector("button")!.click());
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveLength(1);
     await act(async () => window.dispatchEvent(new Event("pagehide")));
     expect(client.getQueryData(["x"])).toBeUndefined();
+  });
+
+  it("useSignOut goes to the login page when the login has already ended, and says so when it can't reach Act-CI", async () => {
+    setCsrfToken("token-stale");
+    const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+    const assign = vi.spyOn(browser, "assign").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => json({ detail: "Admin login required", code: "login_required" }, 401)));
+    const client = testClient();
+    const view = await render(
+      <QueryClientProvider client={client}>
+        <SignOutForm />
+      </QueryClientProvider>,
+    );
+    await act(async () => view.querySelector("button")!.click());
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(assign).toHaveBeenCalledWith("/login");
+    expect(submit).not.toHaveBeenCalled();
+    expect(isSigningOut()).toBe(false);
+
+    assign.mockClear();
+    setCsrfToken("token-stale");
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
+    await act(async () => view.querySelector("button")!.click());
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(submit).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(isSigningOut()).toBe(false);
+    expect(toastItems().map((t) => [t.kind, t.message.startsWith("Couldn't sign out.")])).toContainEqual(["error", true]);
   });
 });

@@ -359,6 +359,11 @@ body {
   text-decoration: underline;
 }
 
+/* Search's wrapper (it follows what's typed): no box of its own. */
+.act-search {
+  display: contents;
+}
+
 /* The search box: one focus ring, around the palette. Omakase 0.3.0 gives its input outline: 0,
    but `.om-app :focus-visible` outranks it and draws a second ring inside the palette. */
 .om-app .om-palette-in:focus-visible {

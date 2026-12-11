@@ -302,7 +302,7 @@ def test_search_opens_with_slash_and_ctrl_k_and_enter_goes(shell_app: LiveApp, o
     assert combo.evaluate("el => el === document.activeElement")
     # Every page, the repos and the theme choices.
     options = palette.get_by_role("option").all_inner_texts()
-    assert any("Open runs needing you" in o for o in options)
+    assert any("Needs you: open runs needing you" in o for o in options)
     assert any("browser-pier" in o for o in options)
     assert any("Use the dark theme" in o for o in options)
     assert _axe(page) == []
@@ -322,8 +322,15 @@ def test_search_opens_with_slash_and_ctrl_k_and_enter_goes(shell_app: LiveApp, o
     assert page.locator("#typing").input_value() == "/"
     assert palette.count() == 0
     page.locator("#typing").evaluate("el => el.remove()")
-    # Filter, then Enter goes to the first match.
+    # Found by the sidebar's names and by paths too.
     page.keyboard.press("Control+k")
+    combo.fill("impact")
+    found = palette.get_by_role("option").all_inner_texts()
+    assert len(found) == 1 and found[0].startswith("Impact: see queue, capacity and cost"), found
+    combo.fill("/tokens")
+    found = palette.get_by_role("option").all_inner_texts()
+    assert [o.strip() for o in found] == ["API tokens: manage API tokens · /tokens"], found
+    # Filter, then Enter goes to the first match.
     combo.fill("repositories")
     page.keyboard.press("Enter")
     page.wait_for_url(f"{shell_app.url}/repos")
@@ -500,8 +507,8 @@ def test_sign_out_shows_with_password_login_and_posts_the_form(password_app: Liv
     sign_out.wait_for()
     wait_js(page, "document.querySelector('input[name=csrf_token]')?.value.length > 0")
     assert _axe(page) == []
-    # Nothing races the logout: no API request after the click, and no "Sign in again" page,
-    # even when /logout is slow to answer.
+    # Nothing races the logout: after the click, only the fresh token's /session request (the
+    # form waits for it), and no "Sign in again" page, even when /logout is slow to answer.
     api_after: list[str] = []
     headings: list[str] = []
     page.on("request", lambda r: api_after.append(f"{r.method} {r.url}") if "/admin/api/" in r.url else None)
@@ -517,7 +524,44 @@ def test_sign_out_shows_with_password_login_and_posts_the_form(password_app: Liv
     page.route(re.compile(r"/logout$"), slow_logout)
     sign_out.click()
     page.wait_for_url(re.compile(r"/login"))
-    assert api_after == []
+    assert api_after == [f"GET {password_app.url}/admin/api/session"]
     assert "Sign in again" not in headings, headings
     # Signed out for real: the app's API refuses this browser now.
+    assert page.context.request.get(f"{password_app.url}/admin/api/shell").status == 401
+
+
+def test_sign_out_works_in_a_tab_older_than_its_csrf_token(password_app: LiveApp, open_page: Any) -> None:
+    """A tab left open for a working day: the token it got when it loaded (and its cookie) have
+    expired. Sign out still signs out, instead of a 403 page that leaves the login in place."""
+    page, _ = open_page(f"{password_app.url}/runs", wait=None)
+    _sign_in(page, password_app, "/runs")
+    sign_out = page.get_by_role("button", name="Sign out")
+    sign_out.wait_for()
+    wait_js(page, "document.querySelector('input[name=csrf_token]')?.value.length > 0")
+    held = page.locator("input[name=csrf_token]").input_value()
+    # Every token issued so far is now past its 12 hours, and the browser has dropped the cookie.
+    csrf = password_app.app.state.csrf
+    expired: set[str] = set()
+    original_verify = csrf.verify
+
+    def verify(token: str | None, session_id: str = "", *, now: int | None = None) -> bool:
+        return token not in expired and original_verify(token, session_id, now=now)
+
+    expired.add(held)
+    try:
+        csrf.verify = verify
+        page.context.clear_cookies(name="act_ci_csrf_sid")
+        # A day of moving around the app (reads only: nothing renews the form's token).
+        nav = page.locator("nav[aria-label=Main]")
+        nav.get_by_role("link", name="API tokens").click()
+        page.get_by_role("heading", name="API tokens", exact=True).wait_for()
+        nav.get_by_role("link", name="Repositories").click()
+        page.get_by_role("heading", name="Repositories", exact=True).wait_for()
+        assert page.locator("input[name=csrf_token]").input_value() == held
+        with page.expect_navigation(url=re.compile(r"/login")) as navigation:
+            sign_out.click()
+        assert navigation.value is not None and navigation.value.ok
+        assert page.locator("input[name=password]").count() == 1
+    finally:
+        del csrf.verify
     assert page.context.request.get(f"{password_app.url}/admin/api/shell").status == 401
