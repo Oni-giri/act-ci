@@ -8,12 +8,12 @@ import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { BackToRepos, PageHead, RepoNotFound, ScrollTable } from "../../components/repos/RepoParts";
+import { UtcTime as SharedUtcTime } from "../../components/UtcTime";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
 import { usePageTitle } from "../../lib/page";
 import {
   fieldsOf,
-  formatUtc,
   repoIdParam,
   sameFields,
   scheduleBody,
@@ -102,14 +102,7 @@ function HowItWorks({ data }: { data: RepoSchedules }) {
 }
 
 function UtcTime({ iso }: { iso: string | null | undefined }) {
-  const text = formatUtc(iso);
-  if (!text || !iso) return <span className="act-rp-subtle">-</span>;
-  const local = new Date(iso);
-  return (
-    <time dateTime={iso} title={Number.isNaN(local.getTime()) ? undefined : `${local.toLocaleString()} (your time)`}>
-      {text}
-    </time>
-  );
+  return <SharedUtcTime iso={iso} empty={<span className="act-rp-subtle">-</span>} />;
 }
 
 function ScheduleList({ data, repoId }: { data: RepoSchedules; repoId: string }) {

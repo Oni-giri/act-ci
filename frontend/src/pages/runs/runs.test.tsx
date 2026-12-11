@@ -213,7 +213,7 @@ describe("Runs: row clicks", () => {
 });
 
 describe("Runs: Stop run", () => {
-  it("keeps the focus while stopping, then the heading takes it when the run ends", async () => {
+  it("keeps the focus while stopping, then its row's run link takes it when the run ends", async () => {
     const stop = later();
     let stopped = false;
     server(
@@ -234,8 +234,9 @@ describe("Runs: Stop run", () => {
     await settle();
     await frame();
     expect(btn.isConnected).toBe(false);
-    expect(active().id).toBe("runs-title");
-    expect(active().textContent).toBe("Workflow runs");
+    // The row stays (cancelled now): the focus stays in it, not at the top of the page.
+    expect(active().tagName).toBe("A");
+    expect(active().textContent).toBe("run_a");
     expect(toasts()).toEqual(["success: Run run_a stopped"]);
   });
 
@@ -271,8 +272,58 @@ describe("Runs: Stop run", () => {
     await press(btn);
     await frame();
     expect(btn.isConnected).toBe(false);
-    expect(active().id).toBe("runs-title");
+    expect(active().textContent).toBe("run_a");
     expect(document.body.textContent).toContain("Cancelled");
+  });
+
+  it("when the row leaves the list, the next row's Stop button takes the focus, else the previous row's", async () => {
+    const gone = new Set<string>();
+    server(
+      (url, method) => {
+        const id = /\/runs\/(run_\w+)\/cancel$/.exec(url)?.[1];
+        if (method === "POST" && id) {
+          gone.add(id);
+          return json(run({ id, status: "cancelled" }));
+        }
+        return undefined;
+      },
+      { runs: () => list(["run_a", "run_b", "run_c"].filter((id) => !gone.has(id)).map((id) => run({ id, status: "queued" }))) },
+    );
+    await render("/runs?status=queued");
+    await press(button("Stop run run_a"));
+    await settle();
+    await frame();
+    expect(active().getAttribute("aria-label")).toBe("Stop run run_b");
+    await press(button("Stop run run_c"));
+    await settle();
+    await frame();
+    expect(active().getAttribute("aria-label")).toBe("Stop run run_b");
+    await press(button("Stop run run_b"));
+    await settle();
+    await frame();
+    expect(active().id).toBe("runs-title");
+  });
+
+  it("when the stopped run's row leaves only with the list's next refresh, the focus moves on from its link", async () => {
+    let stopped = false;
+    const refetch = later();
+    server((url, method) => {
+      if (method === "POST" && url.endsWith("/runs/run_a/cancel")) {
+        stopped = true;
+        return json(run({ id: "run_a", status: "cancelled" }));
+      }
+      if (stopped && method === "GET" && new URL(url, "http://x").pathname === "/admin/api/runs") return refetch.promise;
+      return undefined;
+    }, { runs: () => list(["run_a", "run_b"].map((id) => run({ id, status: "queued" }))) });
+    await render("/runs?status=queued");
+    await press(button("Stop run run_a"));
+    await frame();
+    // Cancelled, but still listed until the refresh: its run link has the focus.
+    expect(active().textContent).toBe("run_a");
+    await refetch.answer(json(list([run({ id: "run_b", status: "queued" })])));
+    await settle();
+    await frame();
+    expect(active().getAttribute("aria-label")).toBe("Stop run run_b");
   });
 
   it("settles its toast even when the row went before the answer", async () => {

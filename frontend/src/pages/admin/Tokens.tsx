@@ -7,6 +7,7 @@ import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminHeader, AdminPage, RoleLabel, TableScroll } from "../../components/AdminParts";
 import { HoldAction } from "../../components/HoldAction";
+import { UtcTime } from "../../components/UtcTime";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import {
@@ -309,12 +310,10 @@ function IssuedTokens({ data }: { data: AdminTokens }) {
               <tr>
                 <th scope="col">Token</th>
                 <th scope="col">Role</th>
-                <th scope="col">Prefix</th>
                 <th scope="col">Status</th>
                 <th scope="col">Queue limits</th>
                 <th scope="col">Last used</th>
-                <th scope="col">Created</th>
-                <th scope="col" className="act-adm-right">
+                <th scope="col" className="act-adm-right act-end">
                   Action
                 </th>
               </tr>
@@ -380,11 +379,18 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
   return (
     <>
       <tr>
-        <td className="om-mono act-adm-strong">{token.name}</td>
+        <td>
+          {/* Its prefix under the name, so the action stays in view at 1280 px. */}
+          <span className="act-stack">
+            <span className="om-mono act-adm-strong act-clip act-adm-token-name" title={token.name}>
+              {token.name}
+            </span>
+            <span className="act-adm-mono-sm act-adm-muted act-line-2">{token.token_prefix}…</span>
+          </span>
+        </td>
         <td>
           <RoleLabel role={token.role} />
         </td>
-        <td className="act-adm-mono-sm act-adm-muted">{token.token_prefix}…</td>
         <td>
           <span ref={status} tabIndex={-1} className={active ? "om-st om-st-ok" : "om-st om-st-open"}>
             {active ? "Active" : "Revoked"}
@@ -432,9 +438,16 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
             <span className="act-adm-muted">-</span>
           )}
         </td>
-        <td className="act-adm-time">{token.last_used_at ?? "Never"}</td>
-        <td className="act-adm-time">{token.created_at}</td>
-        <td className="act-adm-right">
+        <td className="act-adm-time">
+          {/* Created under it, so the action stays in view at 1280 px. */}
+          <span className="act-stack">
+            <UtcTime iso={token.last_used_at} empty="Never" />
+            <span className="act-line-2">
+              Created <UtcTime iso={token.created_at} date />
+            </span>
+          </span>
+        </td>
+        <td className="act-adm-right act-end">
           {active ? (
             // One button throughout, never disabled, so focus stays on it while the server answers.
             <HoldAction
@@ -444,15 +457,22 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
               ariaLabel={`${token.name}: Hold to revoke`}
               busyAriaLabel={`${token.name}: Revoking…`}
               onConfirm={() => void doRevoke()}
+              confirm={{
+                title: `Revoke token ${token.name}?`,
+                body: "It stops working at once, and can't be turned back on.",
+                action: "Revoke",
+              }}
             />
           ) : (
-            <span className="act-adm-time">{token.revoked_at}</span>
+            <span className="act-adm-time">
+              <UtcTime iso={token.revoked_at} />
+            </span>
           )}
         </td>
       </tr>
       {error ? (
         <tr>
-          <td colSpan={8} className="act-adm-error-cell">
+          <td colSpan={6} className="act-adm-error-cell">
             <ActionError error={error} />
           </td>
         </tr>

@@ -54,7 +54,7 @@ The API and MCP always need a bearer token.
 
 The admin pages' own JSON endpoints, under `/admin/api`, follow the same rules as the pages and refuse bearer tokens. They're for the admin pages only: agents and scripts should use `/api/v1` or MCP. Requests there that change something also need the CSRF token from `/admin/api/session` (sent as `X-CSRF-Token`, with its cookie) and must come from the same site, and their bodies are limited to 1 MiB. These checks run before Act-CI reads the request body. The admin pages can't be shown inside another website (frame protection), so their buttons can't be clicked through a hidden frame.
 
-While a run is active, its page updates every 1.5 seconds and receives only new log output, not the whole log again. Each update still masks secrets across the step's whole log, and a secret added during the run is hidden in steps already shown too. If the run is deleted, access is refused, or you're signed out again within a minute, the page stops updating and says why.
+While a run is active, its page updates every 1.5 seconds and receives only new log output, not the whole log again. Each update still masks secrets across the step's whole log, and a secret added during the run is hidden in steps already shown too. If the run is deleted or access is refused, the page stops updating and says why. If you're signed out, it says so, keeps what it showed and carries on once you sign in again.
 
 Optional environment variables for standalone Linux / classic Docker deployments (unset on Umbrel, where Umbrel's own proxy handles authentication and isolates the app):
 

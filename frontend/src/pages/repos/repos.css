@@ -175,6 +175,7 @@
 
 /* Tables scroll inside their own box, never the page (390 px). Keyboard users reach it too. */
 .act-rp-scroll {
+  position: relative;
   overflow-x: auto;
   max-width: 100%;
 }
@@ -207,9 +208,18 @@
 }
 
 .act-rp-url {
-  font-size: 12.5px;
-  color: var(--ink-2);
+  font-size: 12px;
+  color: var(--ink-muted);
   overflow-wrap: anywhere;
+}
+
+.act-rp-table .act-rp-url {
+  max-width: 280px;
+}
+
+.act-rp-image {
+  max-width: 230px;
+  white-space: normal;
 }
 
 .act-rp-right {

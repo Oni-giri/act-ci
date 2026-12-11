@@ -19,7 +19,7 @@ import pytest
 
 from act_ci import github_store as store
 from tests.browser.conftest import LiveApp
-from tests.browser.test_shell import DESKTOP, PHONE, _axe, grant_clipboard, _no_sideways_scroll, _shot, open_page, wait_js  # noqa: F401
+from tests.browser.test_shell import DESKTOP, PHONE, _PAINTED_JS, _actions_out_of_view, _centre, _axe, grant_clipboard, _no_sideways_scroll, _shot, open_page, wait_js  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -224,8 +224,7 @@ def test_token_columns_queue_limits_and_hold_to_revoke(admin_app: LiveApp, open_
     page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
     page.locator("table thead th").first.wait_for()  # the heading shows before the tokens load
     headers = page.locator("table thead th").all_inner_texts()
-    assert [h.strip() for h in headers] == ["Token", "Role", "Prefix", "Status", "Queue limits",
-                                            "Last used", "Created", "Action"]
+    assert [h.strip() for h in headers] == ["Token", "Role", "Status", "Queue limits", "Last used", "Action"]
     row = page.get_by_role("row", name=re.compile(LONG_NAME))
     assert "Active" in row.inner_text() and "Never" in row.inner_text()
     revoked = page.get_by_role("row", name=re.compile("reader"))
@@ -243,25 +242,101 @@ def test_token_columns_queue_limits_and_hold_to_revoke(admin_app: LiveApp, open_
     # A bad value: the server's message, and the typed value stays.
     max_runs.fill("1001")
     max_runs.evaluate("el => el.form.noValidate = true")
+    # The toast sits above the page (bottom right, as it should): let it go first.
+    page.mouse.move(0, 0)
+    page.get_by_text(f"Queue settings saved for {LONG_NAME}").wait_for(state="detached", timeout=10_000)
     row.get_by_role("button", name=f"Save queue limits for {LONG_NAME}").click()
     page.get_by_role("alert").filter(has_text="Max active runs must be between 1 and 1000").wait_for()
     _expected_422(watch)
     assert max_runs.input_value() == "1001"
 
-    # Hold to revoke, by keyboard: a short press does nothing.
+    # Hold to revoke, by keyboard: a short press only asks (focus on Cancel); Esc gives the focus back.
     hold = row.get_by_role("button", name=re.compile("Hold to revoke"))
     hold.focus()
     page.keyboard.down(" ")
     page.wait_for_timeout(300)
     page.keyboard.up(" ")
-    page.wait_for_timeout(300)
+    question = page.get_by_role("dialog", name=f"Revoke token {LONG_NAME}?")
+    question.wait_for()
+    wait_js(page, "document.activeElement && document.activeElement.textContent === 'Cancel'")
+    page.keyboard.press("Escape")
+    question.wait_for(state="detached")
+    wait_js(page, "document.activeElement && document.activeElement.classList.contains('om-hold')")
     assert "Active" in row.inner_text()
+    # A click asks too (a screen reader's "activate" is a click); Cancel does nothing.
+    hold.click()
+    question.wait_for()
+    question.get_by_role("button", name="Cancel").click()
+    question.wait_for(state="detached")
+    assert "Active" in row.inner_text()
+    # A finished hold asks nothing.
+    hold.focus()
     page.keyboard.down(" ")
     page.wait_for_timeout(1600)
     page.keyboard.up(" ")
     page.get_by_text(f"Token {LONG_NAME} revoked").wait_for()
+    assert question.count() == 0
     assert "Revoked" in row.inner_text()
     assert next(t for t in admin_app.app.state.db.list_tokens() if t["id"] == token_id)["revoked_at"]
+
+
+def test_hold_to_revoke_asks_on_a_click_and_a_mouse_hold_does_not(admin_app: LiveApp, open_page: Any) -> None:
+    """A plain click (or a screen reader's activate) on a hold button asks in a dialog whose focus
+    starts on Cancel; confirming runs the action. A finished mouse hold runs it without asking."""
+    svc = admin_app.app.state.service
+    svc.create_token(name="click-op", role="operator")
+    svc.create_token(name="mouse-op", role="operator")
+    page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
+    row = page.get_by_role("row", name=re.compile("click-op"))
+    hold = row.get_by_role("button", name="click-op: Hold to revoke", exact=True)
+    hold.evaluate("el => el.click()")  # as assistive technology does: no pointer, detail 0
+    question = page.get_by_role("dialog", name="Revoke token click-op?")
+    question.wait_for()
+    assert "It stops working at once" in question.inner_text()
+    # Above the table: its Revoke button is what shows there, and no row's sticky action button
+    # shows above the backdrop.
+    assert page.evaluate(_PAINTED_JS, list(_centre(question.get_by_role("button", name="Revoke")))) == "dialog:Revoke"
+    for other in page.locator("td.act-end button.om-hold").all():
+        assert not page.evaluate(_PAINTED_JS, list(_centre(other))).startswith("BUTTON:")
+    assert question.locator(".act-hold-q").evaluate("el => el.scrollWidth <= el.clientWidth")
+    wait_js(page, "document.activeElement && document.activeElement.textContent === 'Cancel'")
+    assert _axe(page) == []
+    question.get_by_role("button", name="Revoke").click()
+    page.get_by_text("Token click-op revoked").wait_for()
+    assert question.count() == 0
+    assert "Revoked" in row.inner_text()
+
+    mouse_row = page.get_by_role("row", name=re.compile("mouse-op"))
+    mouse_hold = mouse_row.get_by_role("button", name="mouse-op: Hold to revoke", exact=True)
+    # The toast sits above the page (bottom right, as it should): let it go first.
+    page.mouse.move(0, 0)
+    page.get_by_text("Token click-op revoked").wait_for(state="detached", timeout=10_000)
+    mouse_hold.scroll_into_view_if_needed()
+    box = mouse_hold.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.get_by_text("Token mouse-op revoked").wait_for()
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    assert page.get_by_role("dialog").count() == 0
+    assert "Revoked" in mouse_row.inner_text()
+
+
+@pytest.mark.parametrize("width", [1280, 1440])
+def test_token_and_fork_commit_actions_are_in_view_at_desktop_widths(admin_app: LiveApp, open_page: Any,
+                                                                     width: int) -> None:
+    """Hold to revoke and Approve and run show without scrolling the table sideways."""
+    viewport = {"width": width, "height": 900}
+    page, _ = _open(open_page, f"{admin_app.url}/tokens", "API tokens", viewport=viewport)
+    tokens = page.get_by_role("region", name="Issued tokens table").locator("table")
+    tokens.get_by_role("button", name=re.compile("Hold to revoke")).first.wait_for()
+    assert _actions_out_of_view(tokens) == []
+    page, _ = _open(open_page, f"{admin_app.url}/github", "GitHub", viewport=viewport)
+    waiting = page.get_by_role("region", name="Waiting commits table").locator("table")
+    waiting.get_by_role("button", name="Approve and run").first.wait_for()
+    assert _actions_out_of_view(waiting) == []
+    _no_sideways_scroll(page)
 
 
 def test_tokens_table_scrolls_inside_its_box_at_390px(admin_app: LiveApp, open_page: Any) -> None:
@@ -425,7 +500,8 @@ def test_github_repo_settings(admin_app: LiveApp, open_page: Any) -> None:
 def test_fork_commit_approval_records_the_approver(admin_app: LiveApp, open_page: Any) -> None:
     page, watch = _open(open_page, f"{admin_app.url}/github", "GitHub")
     waiting = page.get_by_role("region", name="Waiting commits table")
-    row = waiting.get_by_role("row", name=re.compile(FORK_SHA))
+    row = waiting.get_by_role("row", name=re.compile(FORK_SHA[:12]))
+    assert row.get_by_title(FORK_SHA).inner_text() == FORK_SHA[:12]
     # The branch name is a stranger's text: shown as text.
     assert "feature/<b>bold</b>" in row.inner_text()
     assert row.locator("b").count() == 0

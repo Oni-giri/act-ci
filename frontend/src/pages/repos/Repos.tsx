@@ -786,28 +786,34 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
           <thead>
             <tr>
               <th>Repository</th>
-              <th>Clone URL</th>
               <th>Credential</th>
               <th>Runner image</th>
               <th>Timeout</th>
               <th>Queue</th>
               <th>Secrets</th>
-              <th className="act-rp-right">Actions</th>
+              <th className="act-rp-right act-end">Actions</th>
             </tr>
           </thead>
           <tbody>
             {data.repos.map((r) => (
               <tr key={r.id}>
                 <td>
-                  <span className={`om-proj act-rp-proj act-rp-proj-${r.color}`}>{r.name}</span>
+                  {/* The clone URL under the name keeps the actions in view at 1280 px. */}
+                  <span className="act-stack">
+                    <span className={`om-proj act-rp-proj act-rp-proj-${r.color}`}>{r.name}</span>
+                    <span className="om-mono act-rp-url act-clip" title={r.git_url}>
+                      {r.git_url}
+                    </span>
+                  </span>
                 </td>
-                <td className="om-mono act-rp-url">{r.git_url}</td>
                 <td>
                   <CredentialMark repo={r} connected={data.git_connection.configured} />
                 </td>
                 <td className="om-mono act-rp-xsmall">
-                  <span className="act-rp-cell-marks">
-                    {r.default_image}
+                  <span className="act-rp-cell-marks act-rp-image">
+                    <span className="act-clip" title={r.default_image}>
+                      {r.default_image}
+                    </span>
                     {allowDind && r.allow_dind ? <Mark kind="feature">dind</Mark> : null}
                     {r.reuse_max_age_hours ? <Mark kind="all">reuse {r.reuse_max_age_hours}h</Mark> : null}
                     {r.runner_build !== "off" ? <Mark kind="feature">builds image</Mark> : null}
@@ -836,7 +842,7 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                     <span className="act-rp-subtle">0 keys</span>
                   )}
                 </td>
-                <td className="act-rp-right">
+                <td className="act-rp-right act-end">
                   <span className="act-rp-row-actions">
                     <ActionButton size="sm" off={runHead.pending} onClick={() => onRun(r)} aria-label={`Run HEAD of ${r.name}`}>
                       {runHead.pending && runHead.running === r.id ? "Starting…" : "Run HEAD"}
@@ -862,6 +868,11 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                       busy={remove.pending && remove.running === r.id}
                       disabled={remove.pending}
                       onConfirm={() => onRemove(r)}
+                      confirm={{
+                        title: `Remove ${r.name}?`,
+                        body: "Its runs, logs, artifacts and schedules are deleted with it. This cannot be undone.",
+                        action: "Remove",
+                      }}
                     />
                   </span>
                 </td>
@@ -901,7 +912,17 @@ function DependencyCacheCard({ cache }: { cache: NonNullable<Repos["dependency_c
           Each repository has its own cache. Runs of the latest commit on a branch save to that branch's entries, and read them
           before the default branch's. If you clear it, later runs may be slower until it's filled again.
         </span>
-        <HoldAction label="Hold to clear cache" busyLabel="Clearing…" busy={clear.pending} onConfirm={onClear} />
+        <HoldAction
+          label="Hold to clear cache"
+          busyLabel="Clearing…"
+          busy={clear.pending}
+          onConfirm={onClear}
+          confirm={{
+            title: "Clear the dependency cache?",
+            body: "Every repository's cache is emptied. Later runs may be slower until it's filled again.",
+            action: "Clear cache",
+          }}
+        />
       </div>
     </section>
   );

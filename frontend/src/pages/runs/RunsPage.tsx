@@ -1,10 +1,11 @@
 // Runs (ACT-47): tabs, filters, columns, actions and messages.
 
-import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { useSearchParams } from "react-router";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { PageLoading } from "../../components/Loading";
+import { UtcTime } from "../../components/UtcTime";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
@@ -270,9 +271,10 @@ function RunsCard({ data, repo, status, loading }: { data: RunsList; repo: strin
                 <th scope="col">Status</th>
                 <th scope="col">Steps</th>
                 <th scope="col">Ref</th>
-                <th scope="col">Duration</th>
-                <th scope="col">Triggered by</th>
                 <th scope="col">Started</th>
+                <th scope="col" className="act-end">
+                  <span className="om-sr">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -338,8 +340,10 @@ function RunRow({ run, steps }: { run: Run; steps: RunsList["step_summaries"][st
   const open = useRowOpen(href);
   const s = steps ?? { passed: 0, failed: 0, total: 0 };
   const failedLike = run.status === "failed" || run.status === "timed_out";
+  const row = useRef<HTMLTableRowElement>(null);
+  useFocusStaysInList(row);
   return (
-    <tr className="act-row-link" onClick={open.onClick} onAuxClick={open.onAuxClick}>
+    <tr ref={row} className="act-row-link" onClick={open.onClick} onAuxClick={open.onAuxClick}>
       <td>
         <div className="act-run-cell">
           <span
@@ -347,16 +351,20 @@ function RunRow({ run, steps }: { run: Run; steps: RunsList["step_summaries"][st
             role="img"
             aria-label={`${run.status} run`}
           />
-          <AppLink href={href} className="om-mono act-run-id">
-            {run.id}
-          </AppLink>
-          <span className="act-run-repo">{run.repo}</span>
-          {run.group ? <span className="om-mark om-m-all om-mono">{run.group}</span> : null}
-          {run.private ? <span className="om-mark om-m-sealed">Private</span> : null}
-          {run.has_overlay ? <span className="om-mark om-l-feat">overlay</span> : null}
+          <div className="act-stack">
+            <span className="act-run-line">
+              <span className="act-run-repo">{run.repo}</span>
+              {run.group ? <span className="om-mark om-m-all om-mono">{run.group}</span> : null}
+              {run.private ? <span className="om-mark om-m-sealed">Private</span> : null}
+              {run.has_overlay ? <span className="om-mark om-l-feat">overlay</span> : null}
+            </span>
+            <AppLink href={href} className="om-mono act-run-id">
+              {run.id}
+            </AppLink>
+          </div>
         </div>
       </td>
-      <td>
+      <td className="act-status-cell">
         <span className={`om-st om-st-${glyphClass(run.status)}`}>{statusLabel(run.status)}</span>
         {run.partial ? (
           <span
@@ -375,23 +383,29 @@ function RunRow({ run, steps }: { run: Run; steps: RunsList["step_summaries"][st
           <div className="act-wait">{run.wait_reason}</div>
         ) : null}
       </td>
-      <td>
+      <td className="act-steps-cell">
         <StepRatio passed={s.passed} failed={s.failed} total={s.total} />
       </td>
-      <td className="om-mono act-cell-mono">
-        {run.ref}
-        {run.commit_sha ? <span className="act-subtle"> ({run.commit_sha.slice(0, 8)})</span> : null}
-      </td>
-      <td className="om-mono act-cell-mono act-num">
-        {run.duration_seconds != null ? formatSeconds(run.duration_seconds) : run.status === "running" ? "Running…" : "—"}
-      </td>
-      <td className="om-mono act-cell-mono act-muted">{triggeredBy(run.triggered_by)}</td>
-      <td className="act-started">
-        <div className="act-started-in">
-          <span>{run.started_at || run.created_at}</span>
-          {isActive(run.status) ? <StopButton runId={run.id} /> : null}
+      <td>
+        <div className="act-stack">
+          <span className="om-mono act-cell-mono act-ref act-clip" title={run.ref}>
+            {run.ref}
+          </span>
+          <span className="act-line-2 act-clip" title={`Triggered by ${triggeredBy(run.triggered_by)}`}>
+            {run.commit_sha ? <span className="om-mono">{run.commit_sha.slice(0, 8)} · </span> : null}
+            by <span className="om-mono">{triggeredBy(run.triggered_by)}</span>
+          </span>
         </div>
       </td>
+      <td className="act-started">
+        <div className="act-stack">
+          <UtcTime iso={run.started_at || run.created_at} empty="—" />
+          <span className="act-line-2 act-num">
+            {run.duration_seconds != null ? formatSeconds(run.duration_seconds) : run.status === "running" ? "Running…" : "—"}
+          </span>
+        </div>
+      </td>
+      <td className="act-end">{isActive(run.status) ? <StopButton runId={run.id} /> : null}</td>
     </tr>
   );
 }
@@ -423,11 +437,44 @@ export function StepRatio({ passed, failed, total }: { passed: number; failed: n
   );
 }
 
+/**
+ * Where the focus goes when the element that had it leaves the list: the row's own run link when
+ * only its Stop button went (the run ended), or, when the row went too (it left a filtered list),
+ * the next row's Stop button or link, else the previous row's; the page's heading only when no
+ * row is left. Keyboard users stay where they were in the list.
+ */
+function focusAfterStop(row: Element | null, next: Element | null, previous: Element | null): HTMLElement | null {
+  const inRow = (r: Element | null, stop: boolean) =>
+    r?.isConnected
+      ? ((stop ? r.querySelector<HTMLElement>(".act-end button") : null) ?? r.querySelector<HTMLElement>("a.act-run-id"))
+      : null;
+  return inRow(row, false) ?? inRow(next, true) ?? inRow(previous, true) ?? document.getElementById(RUNS_TITLE);
+}
+
+/** For a row and its Stop button (a stopped run's row may go a moment after its button). */
+function useFocusStaysInList(ref: RefObject<HTMLElement | null>) {
+  // A layout effect's cleanup runs before React takes the element out of the page, while it still
+  // knows whether it has the focus and which rows are around it.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    return () => {
+      if (!el?.contains(document.activeElement)) return;
+      const row = el.closest("tr");
+      const next = row?.nextElementSibling ?? null;
+      const previous = row?.previousElementSibling ?? null;
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active && active !== document.body && active.isConnected) return;
+        focusAfterStop(row, next, previous)?.focus();
+      });
+    };
+  }, [ref]);
+}
+
 function StopButton({ runId }: { runId: string }) {
   const cancel = useCancelRun();
   const button = useRef<HTMLButtonElement>(null);
-  // The run ended (or its row left the list): the page's heading takes the focus.
-  useFocusAfterRemoval(button, RUNS_TITLE);
+  useFocusStaysInList(button);
   return (
     <ActionButton
       ref={button}

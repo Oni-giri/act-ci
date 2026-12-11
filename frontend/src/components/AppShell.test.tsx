@@ -238,13 +238,20 @@ describe("the sidebar", () => {
     server({ session: { password_login: true } });
     const { view, client } = await render();
     const form = view.querySelector<HTMLFormElement>('.act-sidebar form[action="/logout"]')!;
-    const before = fetchMock.mock.calls.length;
-    // Whatever would be asked from now on answers 401, as after a logout.
-    fetchMock.mockImplementation(async () => json({ detail: "Admin login required", code: "login_required" }, 401));
+    let before = -1;
+    // The form first gets a fresh token (/session), then goes. Whatever would be asked from then
+    // on answers 401, as after a logout.
+    vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {
+      before = fetchMock.mock.calls.length;
+      fetchMock.mockImplementation(async () => json({ detail: "Admin login required", code: "login_required" }, 401));
+    });
+    const asked = fetchMock.mock.calls.length;
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     await settle();
+    expect(fetchMock.mock.calls.slice(asked).map((c) => String(c[0]))).toEqual(["/admin/api/session"]);
+    expect(before).toBe(asked + 1);
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
       document.dispatchEvent(new Event("visibilitychange"));
@@ -268,11 +275,13 @@ describe("the sidebar", () => {
   it("a page brought back from the back/forward cache after Sign out reloads", async () => {
     server({ session: { password_login: true } });
     const reload = vi.spyOn(browser, "reload").mockImplementation(() => {});
+    vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
     const { view } = await render();
     const form = view.querySelector<HTMLFormElement>('.act-sidebar form[action="/logout"]')!;
     await act(async () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
+    await settle();
     window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: false }));
     expect(reload).not.toHaveBeenCalled();
     window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
@@ -341,7 +350,7 @@ describe("search", () => {
     await render();
     await key({ key: "k", ctrlKey: true });
     const labels = [...palette()!.querySelectorAll('[role="option"]')].map((o) => o.textContent);
-    expect(labels).toContain("Open runs needing you/runs?status=attention");
+    expect(labels).toContain("Needs you: open runs needing you/runs?status=attention");
     expect(labels.some((l) => l?.startsWith("web appFilter runs"))).toBe(true);
     expect(labels.some((l) => l?.startsWith("Use the dark theme"))).toBe(true);
     const combo = document.activeElement as HTMLInputElement;
@@ -353,6 +362,29 @@ describe("search", () => {
     // Not an app page yet: a full load of the server's page.
     expect(assign).toHaveBeenCalledWith("/runs?repo=web%20app");
     expect(palette()).toBeNull();
+  });
+
+  it("matches the sidebar's names, the paths and the hints, as the old search did", async () => {
+    await render();
+    await key({ key: "k", ctrlKey: true });
+    const combo = document.activeElement as HTMLInputElement;
+    const search = async (text: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(combo, text);
+        combo.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      return [...palette()!.querySelectorAll('[role="option"]')].map((o) => o.textContent);
+    };
+    expect(await search("impact")).toEqual(["Impact: see queue, capacity and cost/impact"]);
+    expect(await search("BACKUP")).toEqual(["Backup: back up Act-CI/backup"]);
+    // A path: the item shows what matched.
+    expect(await search("/tokens")).toEqual(["API tokens: manage API tokens · /tokens"]);
+    expect(await search("/repos")).toEqual(["Repositories: manage repositories · /repos"]);
+    // "runs" finds the runs pages and every repository (their runs).
+    const runs = await search("runs");
+    expect(runs).toContain("Runs: open workflow runs/runs");
+    expect(runs).toContain("web app · Filter runs");
+    expect(await search("nothing like this")).toEqual([]);
   });
 
   it("sends app pages through the router", async () => {
