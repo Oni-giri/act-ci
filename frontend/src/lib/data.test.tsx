@@ -136,7 +136,7 @@ describe("polling", () => {
     const down = vi.fn(async () => {
       throw new ApiError(503, "busy", "error");
     });
-    const second = observe(down, 2_000);
+    const second = observe(down, 3_000);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(down.mock.calls.length).toBeGreaterThan(3);
     second.unsubscribe();
