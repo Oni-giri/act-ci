@@ -340,8 +340,10 @@ function RunRow({ run, steps }: { run: Run; steps: RunsList["step_summaries"][st
   const open = useRowOpen(href);
   const s = steps ?? { passed: 0, failed: 0, total: 0 };
   const failedLike = run.status === "failed" || run.status === "timed_out";
+  const row = useRef<HTMLTableRowElement>(null);
+  useFocusStaysInList(row);
   return (
-    <tr className="act-row-link" onClick={open.onClick} onAuxClick={open.onAuxClick}>
+    <tr ref={row} className="act-row-link" onClick={open.onClick} onAuxClick={open.onAuxClick}>
       <td>
         <div className="act-run-cell">
           <span
@@ -436,9 +438,10 @@ export function StepRatio({ passed, failed, total }: { passed: number; failed: n
 }
 
 /**
- * The row's own run link when its Stop button goes (the run ended), or, when the row went too
- * (it left a filtered list), the next row's Stop button or link, else the previous row's; the
- * page's heading only when no row is left. Keyboard users stay where they were in the list.
+ * Where the focus goes when the element that had it leaves the list: the row's own run link when
+ * only its Stop button went (the run ended), or, when the row went too (it left a filtered list),
+ * the next row's Stop button or link, else the previous row's; the page's heading only when no
+ * row is left. Keyboard users stay where they were in the list.
  */
 function focusAfterStop(row: Element | null, next: Element | null, previous: Element | null): HTMLElement | null {
   const inRow = (r: Element | null, stop: boolean) =>
@@ -448,8 +451,9 @@ function focusAfterStop(row: Element | null, next: Element | null, previous: Ele
   return inRow(row, false) ?? inRow(next, true) ?? inRow(previous, true) ?? document.getElementById(RUNS_TITLE);
 }
 
-function useFocusInListAfterStop(ref: RefObject<HTMLElement | null>) {
-  // A layout effect's cleanup runs before React takes the button out of the page, while it still
+/** For a row and its Stop button (a stopped run's row may go a moment after its button). */
+function useFocusStaysInList(ref: RefObject<HTMLElement | null>) {
+  // A layout effect's cleanup runs before React takes the element out of the page, while it still
   // knows whether it has the focus and which rows are around it.
   useLayoutEffect(() => {
     const el = ref.current;
@@ -470,7 +474,7 @@ function useFocusInListAfterStop(ref: RefObject<HTMLElement | null>) {
 function StopButton({ runId }: { runId: string }) {
   const cancel = useCancelRun();
   const button = useRef<HTMLButtonElement>(null);
-  useFocusInListAfterStop(button);
+  useFocusStaysInList(button);
   return (
     <ActionButton
       ref={button}

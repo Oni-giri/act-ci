@@ -304,6 +304,28 @@ describe("Runs: Stop run", () => {
     expect(active().id).toBe("runs-title");
   });
 
+  it("when the stopped run's row leaves only with the list's next refresh, the focus moves on from its link", async () => {
+    let stopped = false;
+    const refetch = later();
+    server((url, method) => {
+      if (method === "POST" && url.endsWith("/runs/run_a/cancel")) {
+        stopped = true;
+        return json(run({ id: "run_a", status: "cancelled" }));
+      }
+      if (stopped && method === "GET" && new URL(url, "http://x").pathname === "/admin/api/runs") return refetch.promise;
+      return undefined;
+    }, { runs: () => list(["run_a", "run_b"].map((id) => run({ id, status: "queued" }))) });
+    await render("/runs?status=queued");
+    await press(button("Stop run run_a"));
+    await frame();
+    // Cancelled, but still listed until the refresh: its run link has the focus.
+    expect(active().textContent).toBe("run_a");
+    await refetch.answer(json(list([run({ id: "run_b", status: "queued" })])));
+    await settle();
+    await frame();
+    expect(active().getAttribute("aria-label")).toBe("Stop run run_b");
+  });
+
   it("settles its toast even when the row went before the answer", async () => {
     const stop = later();
     let gone = false;
