@@ -336,20 +336,23 @@ def test_a_schedules_fields_line_up(tables_app: LiveApp, open_page: Any, width: 
     assert len(tops) == 4 and max(tops) - min(tops) <= 2, tops
 
 
-@pytest.mark.parametrize("width", [768, 1024, 1440, 1920])
+@pytest.mark.parametrize("width", [768, 1024, 1280, 1440, 1920])
 def test_a_fork_branch_to_approve_shows_whole(tables_app: LiveApp, open_page: Any, width: int) -> None:
     """Before approving a fork's commit, its source repository and branch can be read in full,
-    without a title (touch screens have none)."""
+    without a title (touch screens have none), on lines wide enough to read: never a few letters
+    per line."""
     page, _ = open_page(tables_app.url + "/github", wait=None)
     page.set_viewport_size({"width": width, "height": 900})
     row = page.get_by_role("region", name="Waiting commits table").locator("tbody tr").first
     row.wait_for()
     assert f"stranger_with_a_long_name/{LONG_REPO}" in row.inner_text()
-    assert "feature/a_very_long_fork_branch_name" in row.inner_text()
-    cut = row.locator('td[data-label="From"] *').evaluate_all(
-        "(els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1"
-        " || getComputedStyle(el).textOverflow === 'ellipsis').map((el) => el.outerHTML)")
+    assert "feature/a_very_long_fork_branch_name_" + "x" * 30 in row.inner_text().replace("\n", "")
+    source = row.locator(".act-adm-from")
+    cut = source.evaluate("""(el) => [el, ...el.querySelectorAll('*')].filter((e) => e.scrollWidth > e.clientWidth + 1
+      || getComputedStyle(e).textOverflow === 'ellipsis').map((e) => e.outerHTML)""")
     assert cut == []
+    # At least 10rem wide (160 px), so a usual branch name ("feature/pr-8") reads on one line.
+    assert source.evaluate("(el) => el.getBoundingClientRect().width") >= 160
 
 
 @pytest.mark.parametrize("width", [390, 1024, 1440])
@@ -374,3 +377,31 @@ def test_a_rows_field_problems_show_whole_under_it(tables_app: LiveApp, open_pag
           return r.left < box.left - 1 || r.right > box.right + 1 || el.scrollWidth > el.clientWidth + 1;
         }).map((el) => el.textContent)""")
         assert spills == [], path
+
+
+@pytest.mark.parametrize("width", [390, 1024])
+def test_a_schedule_row_checks_its_fields_before_saving(tables_app: LiveApp, open_page: Any, width: int) -> None:
+    """A blank cron or ref isn't sent: the problem shows under the row (a card line on a phone),
+    linked to its field, which takes the focus."""
+    url = tables_app.url + "/repos/{long_id}/schedules".format(**tables_app.seeded)  # type: ignore[attr-defined]
+    page, _ = open_page(url, wait=None)
+    page.set_viewport_size({"width": width, "height": 900})
+    cron = page.get_by_label("Cron expression for schedule", exact=False).first
+    cron.fill("")
+    page.get_by_role("button", name=re.compile("^Save schedule #")).first.click()
+    problem = page.get_by_text("Enter a cron expression, for example 0 3 * * *")
+    problem.wait_for()
+    assert cron.get_attribute("aria-invalid") == "true"
+    assert problem.get_attribute("id") in (cron.get_attribute("aria-describedby") or "").split()
+    assert cron.evaluate("(el) => el === document.activeElement")
+    assert page.get_by_text(re.compile("wasn't saved")).count() == 0
+    # Five fields, or a shortcut.
+    cron.fill("0 3 * *")
+    page.get_by_role("button", name=re.compile("^Save schedule #")).first.click()
+    page.get_by_text(re.compile("^Use 5 fields")).wait_for()
+    assert page.evaluate(_CHECK_JS) == []
+    # Fixed, the problem goes as the field changes, and the row saves.
+    cron.fill("0 4 * * *")
+    assert page.get_by_text(re.compile("^Use 5 fields")).count() == 0
+    page.get_by_role("button", name=re.compile("^Save schedule #")).first.click()
+    page.get_by_text("Schedule saved").wait_for()

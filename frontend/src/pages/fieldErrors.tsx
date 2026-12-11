@@ -53,7 +53,10 @@ export function unreadableNumber(form: HTMLFormElement, name: string): boolean {
 
 /** Focuses the form's first field marked invalid, bringing it into view. */
 export function focusFirstInvalid(form: HTMLFormElement | null): void {
-  const field = form?.querySelector<HTMLElement>('[aria-invalid="true"]');
+  // Fields outside the form element (form="…", as in a table row) count too.
+  const field =
+    form?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+    (form ? [...form.elements].find((el): el is HTMLElement => el.getAttribute("aria-invalid") === "true") : undefined);
   if (!field) return;
   field.focus({ preventScroll: true });
   field.scrollIntoView?.({ block: "center", behavior: "auto" });

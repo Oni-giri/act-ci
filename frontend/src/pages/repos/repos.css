@@ -379,3 +379,14 @@
 .act-rp-sched td > .om-chk {
   margin-top: 7px;
 }
+
+/* A schedule row's field problems, one per line under the row. */
+.act-tw > .om-table td.act-rp-error-cell {
+  height: auto;
+  padding: 8px 14px;
+  white-space: normal;
+}
+
+.act-rp-error-cell .act-field-error {
+  display: block;
+}

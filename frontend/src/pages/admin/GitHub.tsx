@@ -87,7 +87,6 @@ function Waiting({ commits }: { commits: PrCommit[] }) {
                 Repository
               </th>
               <th scope="col">Pull request</th>
-              <th scope="col">From</th>
               <th scope="col" className="act-c-act">
                 Approve
               </th>
@@ -106,13 +105,17 @@ function Waiting({ commits }: { commits: PrCommit[] }) {
   );
 }
 
-/** Where a commit comes from: the repository over its branch, both whole (never cut: whoever
- * approves a fork's commit must be able to read where it comes from, on touch screens too). */
+/** Where a commit comes from, whole (never cut: whoever approves a fork's commit must be able to
+ * read where it comes from, on touch screens too), under the repository's name, where the row has
+ * the most room. */
 function From({ commit }: { commit: PrCommit }) {
   return (
-    <span className="act-stack act-adm-from">
-      <span>{commit.head_repo || "(deleted fork)"}</span>
-      {commit.head_ref ? <span className="act-line-2">:{commit.head_ref}</span> : null}
+    <span className="act-adm-from">
+      from{" "}
+      <span className="act-adm-mono-sm">
+        {commit.head_repo || "(deleted fork)"}
+        {commit.head_ref ? `:${commit.head_ref}` : ""}
+      </span>
     </span>
   );
 }
@@ -159,8 +162,11 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
     <>
       <tr ref={row}>
         <td className="act-c-fill">
-          <span className="act-clip" title={commit.repo_name}>
-            {commit.repo_name}
+          <span className="act-stack">
+            <span className="act-clip" title={commit.repo_name}>
+              {commit.repo_name}
+            </span>
+            <From commit={commit} />
           </span>
         </td>
         <td className="om-mono" data-label="Pull request">
@@ -169,9 +175,6 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
             #{commit.pr_number}
             <Commit sha={commit.head_sha} />
           </span>
-        </td>
-        <td className="act-adm-mono-sm" data-label="From">
-          <From commit={commit} />
         </td>
         <td className="act-c-act">
           <form className="act-adm-inline-form" onSubmit={submit} noValidate>
@@ -199,7 +202,7 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
       </tr>
       {approve.error || problem ? (
         <tr>
-          <td colSpan={4} className="act-adm-error-cell">
+          <td colSpan={3} className="act-adm-error-cell">
             <FieldError id={problemId} problem={problem} />
             <ActionError error={approve.error} />
           </td>

@@ -107,11 +107,21 @@
   flex-wrap: wrap;
 }
 
-/* A fork's repository and branch: whole, wrapping anywhere (they're often one long word;
-   break-all, as WebKit doesn't count overflow-wrap: anywhere in a flex item's minimum width). */
+/* Where a fork's commit comes from, under the repository's name: the whole row's room, wrapping
+   anywhere only when it must (the name is often one long word). */
 .act-adm-from {
-  max-width: 14rem;
+  align-self: stretch;
+  min-width: 0;
   white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--ink-subtle);
+}
+
+/* break-all: WebKit doesn't count overflow-wrap: anywhere in a minimum width, so the long name
+   would widen the table. In the fill column it breaks only at the line's end. */
+.act-adm-from > .act-adm-mono-sm {
+  color: var(--ink-2);
   word-break: break-all;
 }
 
