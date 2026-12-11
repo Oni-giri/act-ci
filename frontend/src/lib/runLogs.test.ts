@@ -5,12 +5,19 @@ import { MAX_STEPS_PER_REQUEST, RunLogStore, type LogFetcher, type LogsResponse,
 /** A fake server: each step's full text, cut at the cursor (the offset, as a string). */
 function server(texts: Record<string, string>, cap = Infinity) {
   const calls: { job_id: string; step_id: string; cursor: string | null }[][] = [];
+  const signals: AbortSignal[] = [];
   let release: (() => void) | null = null;
   let hold = false;
-  const fetcher: LogFetcher = async (_runId, steps) => {
+  const fetcher: LogFetcher = async (_runId, steps, signal) => {
     calls.push(steps);
+    signals.push(signal);
     const seen = { ...texts };
-    if (hold) await new Promise<void>((r) => (release = r));
+    if (hold) {
+      await new Promise<void>((resolve, reject) => {
+        release = resolve;
+        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      });
+    }
     const out: LogsResponse = { run_id: "run_1", status: "running", steps: [] };
     for (const s of steps) {
       const full = seen[`${s.job_id}/${s.step_id}`];
@@ -29,9 +36,11 @@ function server(texts: Record<string, string>, cap = Infinity) {
     return out;
   };
   return {
-    fetcher, calls, texts,
+    fetcher, calls, signals, texts,
     hold() { hold = true; },
     release() { hold = false; release?.(); },
+    /** Answers the request held now, and holds the next. */
+    releaseOne() { const r = release; release = null; r?.(); },
   };
 }
 
@@ -226,5 +235,106 @@ describe("RunLogStore", () => {
     timers.shift()!();
     for (let i = 0; i < 40; i++) await tick();
     expect(store.getSnapshot().logs.get(stepKey("build", "a"))!.text).toBe("z".repeat(60));
+  });
+
+  /** Timers run by hand, as the browser would after the given delay. */
+  function manualTimers() {
+    let next = 1;
+    const timers = new Map<number, { fn: () => void; ms: number }>();
+    const env: StoreEnv = {
+      setTimeout: (fn, ms) => { timers.set(next, { fn, ms }); return next++; },
+      clearTimeout: (h) => { timers.delete(h as number); },
+      hidden: () => false,
+      onVisible: () => () => {},
+    };
+    // Shortest delay first, as the browser runs them.
+    const run = (atMost = Infinity) => {
+      for (const [id, t] of [...timers].sort((a, b) => a[1].ms - b[1].ms)) {
+        if (!timers.has(id)) continue;
+        if (t.ms > atMost) continue;
+        timers.delete(id);
+        t.fn();
+      }
+    };
+    return { env, timers, run };
+  }
+
+  it("stops a long load and aborts its request once nobody shows the logs, then goes on from its cursors", async () => {
+    const s = server({ "build/a": "z".repeat(40) }, 1);
+    const t = manualTimers();
+    const store = new RunLogStore("run_1", s.fetcher, t.env);
+    const unsubscribe = store.subscribe(() => {});
+    s.hold();
+    store.sync({ steps: [meta("a", 40, "passed")], maskerTag: "m", runEnded: true });
+    for (let i = 0; i < 5; i++) {
+      await tick();
+      s.releaseOne();
+    }
+    await tick();
+    const sent = s.calls.length;
+    expect(sent).toBe(6);
+    // The page goes: the request out now is aborted, and no more are sent.
+    unsubscribe();
+    t.run(0);
+    await tick();
+    expect(s.signals.at(-1)!.aborted).toBe(true);
+    for (let i = 0; i < 20; i++) await tick();
+    t.run();
+    for (let i = 0; i < 5; i++) await tick();
+    expect(s.calls.length).toBe(sent);
+    expect(store.getSnapshot().error).toBe(null);
+    // Shown again: it continues from the text it has, not from the start.
+    const had = store.getSnapshot().logs.get(stepKey("build", "a"))!.text.length;
+    expect(had).toBeGreaterThan(0);
+    s.release();
+    store.subscribe(() => {});
+    store.sync({ steps: [meta("a", 40, "passed")], maskerTag: "m", runEnded: true });
+    await tick();
+    expect(s.calls[sent]![0]!.cursor).toBe(String(had));
+    for (let i = 0; i < 120; i++) await tick();
+    expect(store.getSnapshot().logs.get(stepKey("build", "a"))!.text).toBe("z".repeat(40));
+  });
+
+  it("sends no retry once nobody shows the logs", async () => {
+    let calls = 0;
+    const t = manualTimers();
+    const store = new RunLogStore("run_1", async () => {
+      calls += 1;
+      throw new Error("down");
+    }, t.env);
+    const unsubscribe = store.subscribe(() => {});
+    store.sync({ steps: [meta("a", 2)], maskerTag: "m", runEnded: false });
+    await tick();
+    expect(calls).toBe(1);
+    expect(t.timers.size).toBe(1);
+    unsubscribe();
+    // The release tick, then every retry the store could have planned.
+    for (let i = 0; i < 5; i++) {
+      t.run();
+      await tick();
+    }
+    expect(calls).toBe(1);
+    expect(t.timers.size).toBe(0);
+    store.resume();
+    await tick();
+    expect(calls).toBe(1);
+  });
+
+  it("keeps loading through a remount in the same tick", async () => {
+    const s = server({ "build/a": "one\n" });
+    const t = manualTimers();
+    const store = new RunLogStore("run_1", s.fetcher, t.env);
+    const first = store.subscribe(() => {});
+    s.hold();
+    store.sync({ steps: [meta("a", 4)], maskerTag: "m", runEnded: false });
+    await tick();
+    first();
+    store.subscribe(() => {});
+    t.run(0);
+    s.release();
+    await tick();
+    await tick();
+    expect(s.signals[0]!.aborted).toBe(false);
+    expect(store.getSnapshot().logs.get(stepKey("build", "a"))!.text).toBe("one\n");
   });
 });

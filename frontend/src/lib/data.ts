@@ -238,6 +238,15 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
 }
 
 /**
+ * A refusal the same request would get again (not found, refused, invalid): not signed out (401),
+ * a timeout (408) or too many requests (429). A page mounting on one (after the first load or a
+ * hover prefetch got it) shows it without asking again; Try again does.
+ */
+export function isFinalAnswer(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
+}
+
+/**
  * True when a login proxy redirected a request. For a query the app can't continue: it's thrown
  * to the route's error page (see queryClient.ts), after one automatic reload at most. For an
  * action nothing reloads; the form shows it with <ActionError>, whose "Sign in again" link the
