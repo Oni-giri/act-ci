@@ -19,7 +19,7 @@ import pytest
 
 from act_ci import github_store as store
 from tests.browser.conftest import LiveApp
-from tests.browser.test_shell import DESKTOP, PHONE, _axe, grant_clipboard, _no_sideways_scroll, _shot, open_page, wait_js  # noqa: F401
+from tests.browser.test_shell import DESKTOP, PHONE, _actions_out_of_view, _axe, grant_clipboard, _no_sideways_scroll, _shot, open_page, wait_js  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -224,8 +224,7 @@ def test_token_columns_queue_limits_and_hold_to_revoke(admin_app: LiveApp, open_
     page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
     page.locator("table thead th").first.wait_for()  # the heading shows before the tokens load
     headers = page.locator("table thead th").all_inner_texts()
-    assert [h.strip() for h in headers] == ["Token", "Role", "Prefix", "Status", "Queue limits",
-                                            "Last used", "Created", "Action"]
+    assert [h.strip() for h in headers] == ["Token", "Role", "Status", "Queue limits", "Last used", "Action"]
     row = page.get_by_role("row", name=re.compile(LONG_NAME))
     assert "Active" in row.inner_text() and "Never" in row.inner_text()
     revoked = page.get_by_role("row", name=re.compile("reader"))
@@ -310,6 +309,22 @@ def test_hold_to_revoke_asks_on_a_click_and_a_mouse_hold_does_not(admin_app: Liv
     page.wait_for_timeout(300)
     assert page.get_by_role("dialog").count() == 0
     assert "Revoked" in mouse_row.inner_text()
+
+
+@pytest.mark.parametrize("width", [1280, 1440])
+def test_token_and_fork_commit_actions_are_in_view_at_desktop_widths(admin_app: LiveApp, open_page: Any,
+                                                                     width: int) -> None:
+    """Hold to revoke and Approve and run show without scrolling the table sideways."""
+    viewport = {"width": width, "height": 900}
+    page, _ = _open(open_page, f"{admin_app.url}/tokens", "API tokens", viewport=viewport)
+    tokens = page.get_by_role("region", name="Issued tokens table").locator("table")
+    tokens.get_by_role("button", name=re.compile("Hold to revoke")).first.wait_for()
+    assert _actions_out_of_view(tokens) == []
+    page, _ = _open(open_page, f"{admin_app.url}/github", "GitHub", viewport=viewport)
+    waiting = page.get_by_role("region", name="Waiting commits table").locator("table")
+    waiting.get_by_role("button", name="Approve and run").first.wait_for()
+    assert _actions_out_of_view(waiting) == []
+    _no_sideways_scroll(page)
 
 
 def test_tokens_table_scrolls_inside_its_box_at_390px(admin_app: LiveApp, open_page: Any) -> None:
@@ -473,7 +488,8 @@ def test_github_repo_settings(admin_app: LiveApp, open_page: Any) -> None:
 def test_fork_commit_approval_records_the_approver(admin_app: LiveApp, open_page: Any) -> None:
     page, watch = _open(open_page, f"{admin_app.url}/github", "GitHub")
     waiting = page.get_by_role("region", name="Waiting commits table")
-    row = waiting.get_by_role("row", name=re.compile(FORK_SHA))
+    row = waiting.get_by_role("row", name=re.compile(FORK_SHA[:12]))
+    assert row.get_by_title(FORK_SHA).inner_text() == FORK_SHA[:12]
     # The branch name is a stranger's text: shown as text.
     assert "feature/<b>bold</b>" in row.inner_text()
     assert row.locator("b").count() == 0

@@ -100,6 +100,10 @@
   color: var(--ink);
 }
 
+.act-adm-token-name {
+  max-width: 220px;
+}
+
 .act-adm-actions {
   display: flex;
   justify-content: flex-end;

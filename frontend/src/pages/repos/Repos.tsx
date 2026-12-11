@@ -786,28 +786,34 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
           <thead>
             <tr>
               <th>Repository</th>
-              <th>Clone URL</th>
               <th>Credential</th>
               <th>Runner image</th>
               <th>Timeout</th>
               <th>Queue</th>
               <th>Secrets</th>
-              <th className="act-rp-right">Actions</th>
+              <th className="act-rp-right act-end">Actions</th>
             </tr>
           </thead>
           <tbody>
             {data.repos.map((r) => (
               <tr key={r.id}>
                 <td>
-                  <span className={`om-proj act-rp-proj act-rp-proj-${r.color}`}>{r.name}</span>
+                  {/* The clone URL under the name keeps the actions in view at 1280 px. */}
+                  <span className="act-stack">
+                    <span className={`om-proj act-rp-proj act-rp-proj-${r.color}`}>{r.name}</span>
+                    <span className="om-mono act-rp-url act-clip" title={r.git_url}>
+                      {r.git_url}
+                    </span>
+                  </span>
                 </td>
-                <td className="om-mono act-rp-url">{r.git_url}</td>
                 <td>
                   <CredentialMark repo={r} connected={data.git_connection.configured} />
                 </td>
                 <td className="om-mono act-rp-xsmall">
-                  <span className="act-rp-cell-marks">
-                    {r.default_image}
+                  <span className="act-rp-cell-marks act-rp-image">
+                    <span className="act-clip" title={r.default_image}>
+                      {r.default_image}
+                    </span>
                     {allowDind && r.allow_dind ? <Mark kind="feature">dind</Mark> : null}
                     {r.reuse_max_age_hours ? <Mark kind="all">reuse {r.reuse_max_age_hours}h</Mark> : null}
                     {r.runner_build !== "off" ? <Mark kind="feature">builds image</Mark> : null}
@@ -836,7 +842,7 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                     <span className="act-rp-subtle">0 keys</span>
                   )}
                 </td>
-                <td className="act-rp-right">
+                <td className="act-rp-right act-end">
                   <span className="act-rp-row-actions">
                     <ActionButton size="sm" off={runHead.pending} onClick={() => onRun(r)} aria-label={`Run HEAD of ${r.name}`}>
                       {runHead.pending && runHead.running === r.id ? "Starting…" : "Run HEAD"}

@@ -215,6 +215,21 @@ def _no_sideways_scroll(page: Any) -> None:
     assert width <= inner, f"page is {width}px wide in a {inner}px window"
 
 
+def _actions_out_of_view(table: Any) -> list[str]:
+    """The row actions (buttons and button links) of ``table`` that its scrolling box hides,
+    as the box first shows them (scrolled to the start)."""
+    return table.evaluate("""t => {
+      let box = t.parentElement;
+      while (box && getComputedStyle(box).overflowX === 'visible') box = box.parentElement;
+      box.scrollLeft = 0;
+      const b = box.getBoundingClientRect();
+      return [...t.querySelectorAll('tbody button, tbody a.om-btn')].filter(x => {
+        const r = x.getBoundingClientRect();
+        return r.right > b.right + 1 || r.left < b.left - 1;
+      }).map(x => x.getAttribute('aria-label') || x.textContent.trim());
+    }""")
+
+
 # ---- Desktop ----
 
 

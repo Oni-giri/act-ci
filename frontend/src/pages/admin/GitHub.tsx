@@ -84,7 +84,7 @@ function Waiting({ commits }: { commits: PrCommit[] }) {
                 <th scope="col">Pull request</th>
                 <th scope="col">From</th>
                 <th scope="col">Commit</th>
-                <th scope="col" className="act-adm-right">
+                <th scope="col" className="act-adm-right act-end">
                   Approve
                 </th>
               </tr>
@@ -137,8 +137,10 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
         <td className="act-adm-mono-sm">
           <From commit={commit} />
         </td>
-        <td className="act-adm-mono-sm">{commit.head_sha}</td>
-        <td className="act-adm-right">
+        <td className="act-adm-mono-sm">
+          <span title={commit.head_sha}>{commit.head_sha.slice(0, 12)}</span>
+        </td>
+        <td className="act-adm-right act-end">
           <form className="act-adm-inline-form" onSubmit={(e) => void submit(e)}>
             <label className="om-sr" htmlFor={`${id}-name`}>
               Your name, to approve {commit.head_sha.slice(0, 12)} of pull request #{commit.pr_number}

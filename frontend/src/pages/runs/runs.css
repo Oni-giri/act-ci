@@ -73,8 +73,18 @@
   margin-left: auto;
 }
 
+/* Positioned, so what's absolutely positioned inside (the Actions heading, for screen readers
+   only) scrolls with the table instead of widening the page. */
 .act-table-scroll {
+  position: relative;
   overflow-x: auto;
+}
+
+/* A little tighter than Omakase's 14 px, so the whole table fits 1280 px screens. */
+.act-runs-table th,
+.act-runs-table td {
+  padding-left: 12px;
+  padding-right: 12px;
 }
 
 .act-runs-table .act-row-link {
@@ -96,6 +106,40 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
+}
+
+/* The repository and its marks, over the run's id: they wrap rather than widen the table. */
+.act-run-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  max-width: 200px;
+  white-space: normal;
+}
+
+.act-runs-table .act-status-cell {
+  white-space: normal;
+  min-width: 96px;
+  max-width: 170px;
+}
+
+.act-runs-table .act-status-cell .om-st {
+  white-space: nowrap;
+}
+
+.act-steps-cell .om-tline {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.act-runs-table .act-ref {
+  max-width: 190px;
+}
+
+.act-runs-table .act-line-2.act-clip {
+  max-width: 190px;
 }
 
 .act-run-id {
@@ -146,11 +190,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.act-started-in {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+.act-runs-table .act-end {
+  text-align: right;
 }
 
 .act-ratio-84 {

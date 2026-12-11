@@ -193,10 +193,7 @@ export function formatBytes(n: number): string {
 }
 
 /** "2026-12-10 03:00 UTC" from the server's ISO time, or null. */
-export function formatUtc(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  return `${iso.slice(0, 16).replace("T", " ")} UTC`;
-}
+export { formatUtc } from "./time";
 
 /** Like Python's '%g' for the limits pages: 1.5, 2, 0.25. */
 export function formatCpus(value: number): string {

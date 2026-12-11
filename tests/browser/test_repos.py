@@ -21,6 +21,7 @@ from tests.browser.test_shell import (  # noqa: F401 - open_page is a fixture
     wait_js,
     DESKTOP,
     PHONE,
+    _actions_out_of_view,
     _axe,
     _no_sideways_scroll,
     _shot,
@@ -167,6 +168,26 @@ def test_repositories_page(repo_app: LiveApp, open_page: Any) -> None:
     page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
     assert _axe(page) == []
     _shot(page, "repos-desktop-dark")
+
+
+@pytest.mark.parametrize("width", [1280, 1440])
+def test_repository_actions_and_names_are_in_view_at_desktop_widths(repo_app: LiveApp, open_page: Any,
+                                                                    width: int) -> None:
+    """The actions column stays in view (the columns between scroll under it), and each row's name
+    and clone URL show beside it."""
+    page, _ = open_page(f"{repo_app.url}/repos", viewport={"width": width, "height": 900}, wait="Add repository")
+    table = page.get_by_role("region", name="Configured repositories table").locator("table")
+    table.get_by_role("button", name="Run HEAD of pier").wait_for()
+    assert _actions_out_of_view(table) == []
+    end = table.locator("td.act-end").first.bounding_box()
+    name = table.locator("tbody tr").first.locator("td").first.bounding_box()
+    assert end and name and name["x"] + name["width"] <= end["x"]
+    # Scrolled to its end, the actions don't move.
+    before = end["x"]
+    table.evaluate("t => { t.parentElement.scrollLeft = t.parentElement.scrollWidth; }")
+    after = table.locator("td.act-end").first.bounding_box()
+    assert after and abs(after["x"] - before) < 1
+    _no_sideways_scroll(page)
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])

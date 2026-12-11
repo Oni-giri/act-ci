@@ -23,7 +23,16 @@ from act_ci.models import TriggerRunRequest
 from act_ci.ui_routes import ADMIN_PRINCIPAL
 from scripts.ui_bench.seed import FAILURE_TEXT
 from tests.browser.conftest import LiveApp, start_live_app
-from tests.browser.test_shell import DESKTOP, PHONE, Watch, _axe, _no_sideways_scroll, _shot, grant_clipboard
+from tests.browser.test_shell import (
+    DESKTOP,
+    PHONE,
+    Watch,
+    _actions_out_of_view,
+    _axe,
+    _no_sideways_scroll,
+    _shot,
+    grant_clipboard,
+)
 
 
 def expect(*args: Any, **kwargs: Any) -> Any:
@@ -239,7 +248,7 @@ def test_tabs_icons_counts_columns_and_marks(site: Seeded, open_page: Any) -> No
 
     table = page.locator("table.act-runs-table")
     assert [h.strip() for h in table.locator("thead th").all_inner_texts()] == [
-        "Run", "Status", "Steps", "Ref", "Duration", "Triggered by", "Started"]
+        "Run", "Status", "Steps", "Ref", "Started", "Actions"]
     row = table.locator("tr", has=page.get_by_role("link", name=site.ids["passed"]))
     assert row.locator(".om-m-sealed").inner_text() == "Private"
     assert row.locator(".om-m-all").inner_text() == "pr-1"
@@ -249,7 +258,11 @@ def test_tabs_icons_counts_columns_and_marks(site: Seeded, open_page: Any) -> No
     overlay = table.locator("tr", has=page.get_by_role("link", name=site.ids["overlay"]))
     assert "overlay" in overlay.inner_text()
     failed = table.locator("tr", has=page.get_by_role("link", name=site.ids["failed"]))
-    assert "1 passed, 1 failed" in failed.inner_text() and f"main ({SHA[:8]})" in failed.inner_text()
+    assert "1 passed, 1 failed" in failed.inner_text()
+    # The ref, then its commit and who started it under it; the start time, short, in UTC.
+    ref_lines = [t.strip() for t in failed.locator(".act-stack").nth(1).inner_text().split("\n")]
+    assert ref_lines[0] == "main" and ref_lines[1].startswith(f"{SHA[:8]} · by "), ref_lines
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d UTC", failed.locator("time").inner_text())
     assert failed.get_by_role("img", name="failed run").count() == 1
     queued = table.locator("tr", has=page.get_by_role("link", name=site.ids["queued"]))
     reason = site.svc.get_run_status(ADMIN_PRINCIPAL, site.ids["queued"]).wait_reason
@@ -488,8 +501,8 @@ def test_stop_and_clear_old_logs_by_keyboard_keep_the_focus(site: Seeded, open_p
     page, _ = open_page(f"{site.url}/runs", wait="Workflow runs")
 
     # Stop: Enter on the row's button. It keeps the focus while the server works on it, a second
-    # Enter sends nothing, and when the run has stopped and the button goes, the page's heading
-    # takes the focus (not the page itself).
+    # Enter sends nothing, and when the run has stopped and the button goes, its row's run link
+    # takes the focus (not the page itself, nor the top of the page).
     held: list[Any] = []
     page.route(f"**/admin/api/runs/{run_id}/cancel", lambda route: held.append(route))
     stop = page.get_by_role("button", name=f"Stop run {run_id}")
@@ -504,7 +517,7 @@ def test_stop_and_clear_old_logs_by_keyboard_keep_the_focus(site: Seeded, open_p
     held[0].continue_()
     page.get_by_text(f"Run {run_id} stopped").wait_for()
     expect(stop).to_have_count(0)
-    _poll(lambda: _focused(page) == 'h1#runs-title "Workflow runs"')
+    _poll(lambda: _focused(page) == f'a# "{run_id}"')
 
     # Clear old logs: Enter opens it, Space held confirms. The hold button keeps the focus while
     # it clears; then the dialog closes and gives the focus back to its opener.
@@ -534,6 +547,31 @@ def test_stop_and_clear_old_logs_by_keyboard_keep_the_focus(site: Seeded, open_p
     dialog.wait_for(state="detached")
     expect(opener).to_be_focused()
     assert site.db.get_step_log(old, "build", "1")["log_text"].startswith(LOG_CLEARED_PREFIX)
+
+    # In a list of queued runs, a stopped run's row goes: the next row's Stop button takes the
+    # focus, or the previous row's for the last row, and the heading only once the list is empty.
+    site.svc.create_repo_admin(name="focus-stop", git_url="https://example.invalid/focus-stop.git",
+                               credential_type="none")
+    for i in range(3):
+        site.trigger("focus-stop", ref=f"focus-{i}")
+    page, _ = open_page(f"{site.url}/runs?repo=focus-stop&status=queued", wait="Workflow runs")
+    links = page.locator("table.act-runs-table a.act-run-id")
+    expect(links).to_have_count(3)
+    order = links.all_inner_texts()
+
+    def stop_by_keyboard(stopped: str) -> None:
+        page.get_by_role("button", name=f"Stop run {stopped}").focus()
+        page.keyboard.press("Enter")
+        page.get_by_text(f"Run {stopped} stopped").wait_for()
+        expect(page.get_by_role("link", name=stopped)).to_have_count(0)
+
+    stop_by_keyboard(order[0])
+    _poll(lambda: _focused(page) == 'button# "Stop run"' and page.evaluate(
+        "document.activeElement.getAttribute('aria-label')") == f"Stop run {order[1]}")
+    stop_by_keyboard(order[2])
+    _poll(lambda: page.evaluate("document.activeElement.getAttribute('aria-label')") == f"Stop run {order[1]}")
+    stop_by_keyboard(order[1])
+    _poll(lambda: _focused(page) == 'h1#runs-title "Workflow runs"')
 
 
 @pytest.mark.parametrize("case", ["attention", "filtered", "no_repos"])
@@ -599,6 +637,19 @@ def test_runs_refresh_every_5s_while_active_and_never_while_hidden(site: Seeded,
     page.clock.run_for(500)
     page.wait_for_timeout(300)
     assert len(lists) > hidden_start
+
+
+@pytest.mark.parametrize("width", [1280, 1440])
+def test_runs_table_fits_with_its_stop_buttons_at_desktop_widths(site: Seeded, open_page: Any, width: int) -> None:
+    """At 1280 px and up, the whole table fits its box: no column or Stop button to scroll to."""
+    site.trigger("beta", ref="a-very-long-branch-name-that-would-widen-the-table-0123456789")
+    page, _ = open_page(f"{site.url}/runs", viewport={"width": width, "height": 900}, wait="Workflow runs")
+    table = page.locator("table.act-runs-table")
+    table.locator("tbody tr").first.wait_for()
+    assert table.locator(".act-end button").count() > 0
+    assert _actions_out_of_view(table) == []
+    assert table.evaluate("t => t.parentElement.scrollWidth <= t.parentElement.clientWidth"), "the table scrolls"
+    _no_sideways_scroll(page)
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
