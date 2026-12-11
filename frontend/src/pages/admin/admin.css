@@ -329,6 +329,25 @@
   padding: 8px 14px;
 }
 
+/* A row's field problems, one per line above its action error. */
+.act-adm-error-cell .act-field-error {
+  display: block;
+}
+.act-adm-error-cell .act-field-error + .om-alert {
+  margin-top: 6px;
+}
+
+/* A token created after leaving the page, in a dialog over the page now shown (NewTokenDialog). */
+.act-adm-token-dialog > p {
+  margin: 0;
+}
+.act-adm-token-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .act-adm .om-table td.act-adm-cell-wrap {
   white-space: normal;
 }

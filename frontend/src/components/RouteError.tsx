@@ -69,7 +69,7 @@ export function RouteError() {
   const retry = useCallback(() => {
     void navigate(location.pathname + location.search + location.hash, { replace: true, state: location.state });
   }, [navigate, location]);
-  const phase: ChunkPhase | null = chunkError ? (decision?.error === error ? decision.phase : "checking") : null;
+  const phase: ChunkPhase | null = chunkError ? (decision !== null && decision.error === error ? decision.phase : "checking") : null;
 
   // Back online: try again by itself.
   useEffect(() => {

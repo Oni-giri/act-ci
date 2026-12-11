@@ -3,14 +3,17 @@
 // dependency cache.
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router";
 import { ActionError } from "../../components/ActionError";
+import { FieldError } from "../../components/FieldError";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { HoldAction } from "../../components/HoldAction";
 import { PageHead, ScrollTable } from "../../components/repos/RepoParts";
 import { useRefreshError } from "../../lib/data";
+import { focusFirstInvalid, hasProblems, invalidProps, type FieldProblems } from "../../lib/fieldErrors";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
 import { usePageTitle } from "../../lib/page";
@@ -29,7 +32,16 @@ import {
   type Repos,
   type RunnerBuildMode,
 } from "../../lib/repos";
-import { followServer, initialRepoForm, repoFormBody, sameRepoForm, type RepoFormState } from "../../lib/repoForm";
+import {
+  followServer,
+  initialRepoForm,
+  repoFormBody,
+  repoFormProblems,
+  repoServerProblem,
+  sameRepoForm,
+  type RepoField,
+  type RepoFormState,
+} from "../../lib/repoForm";
 import { toast } from "../../lib/toasts";
 import { Mark, Select, Switch, Textarea } from "../../omakase";
 import "./repos.css";
@@ -289,10 +301,28 @@ function RepoForm({
     setForm(followServer(form, base, server));
   }
   const [problem, setProblem] = useState<string | null>(null);
+  // Each field's problem, under it: the form's own checks, then the server's (repoServerProblem).
+  const [problems, setProblems] = useState<FieldProblems<RepoField>>({});
+  const saveProblem = repoServerProblem(save.error);
+  const shown: FieldProblems<RepoField> = saveProblem ? { ...problems, [saveProblem.field]: saveProblem.problem } : problems;
+  const formEl = useRef<HTMLFormElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
   const f = (name: string) => `${id}-${name}`;
-  const set = <K extends keyof RepoFormState>(key: K, value: RepoFormState[K]) => setForm((old) => ({ ...old, [key]: value }));
+  const set = <K extends keyof RepoFormState>(key: K, value: RepoFormState[K]) => {
+    setForm((old) => ({ ...old, [key]: value }));
+    // Changing a field clears its problem (the credential's type counts for its secret).
+    const field = (key === "credential_type" ? "credential_value" : key) as RepoField;
+    setProblems((old) => {
+      if (!(field in old)) return old;
+      const next = { ...old };
+      delete next[field];
+      return next;
+    });
+    if (saveProblem?.field === field) save.reset();
+  };
+  /** A field's problem linked to it (aria-invalid, aria-describedby), with its hint if it has one. */
+  const check = (field: RepoField, fieldId: string, hint = true) => invalidProps(shown[field], `${fieldId}-e`, hint ? `${fieldId}-h` : undefined);
   const allowDind = data.defaults.allow_dind_jobs;
 
   // Edit was clicked, or the form before this one was saved or discarded: bring the form into
@@ -306,9 +336,18 @@ function RepoForm({
     el.scrollIntoView?.({ block: "start", behavior: "auto" });
   }, []);
 
-  const submit = (event: FormEvent) => {
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (save.pending || removed) return;
+    const el = event.currentTarget;
+    const found = repoFormProblems(form, base, repo, data.defaults);
+    flushSync(() => setProblems(found));
+    if (hasProblems(found)) {
+      setProblem(null);
+      save.reset();
+      focusFirstInvalid(el);
+      return;
+    }
     const result = repoFormBody(form, base, repo, allowDind);
     if ("problem" in result) {
       setProblem(result.problem);
@@ -328,6 +367,10 @@ function RepoForm({
             onAdded();
           }
         },
+        // A problem with one field: show it there, and take the user to it.
+        onError: (error) => {
+          if (repoServerProblem(error)) requestAnimationFrame(() => focusFirstInvalid(formEl.current));
+        },
       },
     );
   };
@@ -341,7 +384,7 @@ function RepoForm({
         </h2>
         {repo ? <Mark kind="feature">editing</Mark> : null}
       </div>
-      <form onSubmit={submit} noValidate>
+      <form ref={formEl} onSubmit={submit} noValidate>
         <div className="om-card-b act-rp-body">
           {removed ? (
             <div className="om-alert" role="alert">
@@ -354,7 +397,12 @@ function RepoForm({
             </p>
           ) : null}
           <div className="act-rp-grid-3">
-            <Stack id={f("name")} label="Repository name" hint="Used by API callers and MCP agents when triggering runs.">
+            <Stack
+              id={f("name")}
+              label="Repository name"
+              hint="Letters, digits, dots, dashes and underscores, up to 128. Used by API callers and MCP agents when triggering runs."
+              error={shown.name}
+            >
               <input
                 id={f("name")}
                 className="om-fld om-mono"
@@ -364,10 +412,15 @@ function RepoForm({
                 placeholder="my-service"
                 autoComplete="off"
                 spellCheck={false}
-                aria-describedby={`${f("name")}-h`}
+                {...check("name", f("name"))}
               />
             </Stack>
-            <Stack id={f("url")} label="Git clone URL" hint="Cloned read-only into a fresh workspace per run, never pushed back.">
+            <Stack
+              id={f("url")}
+              label="Git clone URL"
+              hint="Cloned read-only into a fresh workspace per run, never pushed back."
+              error={shown.git_url}
+            >
               <input
                 id={f("url")}
                 className="om-fld om-mono"
@@ -377,7 +430,7 @@ function RepoForm({
                 placeholder="https://github.com/owner/repo.git"
                 autoComplete="off"
                 spellCheck={false}
-                aria-describedby={`${f("url")}-h`}
+                {...check("git_url", f("url"))}
               />
             </Stack>
           </div>
@@ -417,11 +470,13 @@ function RepoForm({
               placeholder={credentialPlaceholder(form, repo)}
               autoComplete="off"
               spellCheck={false}
+              {...check("credential_value", f("cred-val"), false)}
             />
+            <FieldError id={`${f("cred-val")}-e`} problem={shown.credential_value} />
           </div>
 
           <div className="act-rp-grid-3-rev">
-            <Stack id={f("image")} label="Default runner container image">
+            <Stack id={f("image")} label="Default runner container image" error={shown.default_image}>
               <input
                 id={f("image")}
                 className="om-fld om-mono"
@@ -429,9 +484,10 @@ function RepoForm({
                 value={form.default_image}
                 onChange={(e) => set("default_image", e.target.value)}
                 spellCheck={false}
+                {...check("default_image", f("image"), false)}
               />
             </Stack>
-            <Stack id={f("timeout")} label="Run timeout (seconds)">
+            <Stack id={f("timeout")} label="Run timeout (seconds)" error={shown.timeout_seconds}>
               <input
                 id={f("timeout")}
                 type="text"
@@ -440,6 +496,7 @@ function RepoForm({
                 required
                 value={form.timeout_seconds}
                 onChange={(e) => set("timeout_seconds", e.target.value)}
+                {...check("timeout_seconds", f("timeout"), false)}
               />
             </Stack>
           </div>
@@ -518,6 +575,7 @@ function RepoForm({
           <Stack
             id={f("networks")}
             label="Private networks jobs may reach"
+            error={shown.job_allowed_networks}
             hint={
               <>
                 With the included Compose files, jobs can't reach private networks, the tailnet, link-local or cloud metadata
@@ -540,7 +598,7 @@ function RepoForm({
               onChange={(e) => set("job_allowed_networks", e.target.value)}
               placeholder={"192.168.1.20\n10.0.5.0/24"}
               spellCheck={false}
-              aria-describedby={`${f("networks")}-h`}
+              {...check("job_allowed_networks", f("networks"))}
             />
           </Stack>
 
@@ -571,6 +629,7 @@ function RepoForm({
           <Stack
             id={f("reuse")}
             label="Reuse a recent passing result (hours, 0 = off)"
+            error={shown.reuse_hours}
             hint={
               <>
                 If an identical run passed within this many hours, show its result instead of running again. Everything must
@@ -587,7 +646,7 @@ function RepoForm({
               className="om-fld om-mono"
               value={form.reuse_hours}
               onChange={(e) => set("reuse_hours", e.target.value)}
-              aria-describedby={`${f("reuse")}-h`}
+              {...check("reuse_hours", f("reuse"))}
             />
           </Stack>
 
@@ -595,6 +654,7 @@ function RepoForm({
             <Stack
               id={f("max")}
               label="Max active runs"
+              error={shown.max_active_runs}
               hint="Most runs of this repository that run at the same time. Others wait, and runs of other repositories go first. Blank means no limit."
             >
               <input
@@ -605,12 +665,13 @@ function RepoForm({
                 value={form.max_active_runs}
                 onChange={(e) => set("max_active_runs", e.target.value)}
                 placeholder="No limit"
-                aria-describedby={`${f("max")}-h`}
+                {...check("max_active_runs", f("max"))}
               />
             </Stack>
             <Stack
               id={f("priority")}
               label="Queue priority"
+              error={shown.queue_priority}
               hint={`From ${data.defaults.priority_min} to ${data.defaults.priority_max}, added to the token's priority. Each point lets a run go ahead of runs queued up to 10 minutes earlier.`}
             >
               <input
@@ -619,7 +680,7 @@ function RepoForm({
                 className="om-fld om-mono"
                 value={form.queue_priority}
                 onChange={(e) => set("queue_priority", e.target.value)}
-                aria-describedby={`${f("priority")}-h`}
+                {...check("queue_priority", f("priority"))}
               />
             </Stack>
           </div>
@@ -635,6 +696,7 @@ function RepoForm({
               <Stack
                 id={f("branch")}
                 label="Default branch"
+                error={shown.default_branch}
                 hint={
                   <>
                     Runs on it are never cancelled. <span className="om-mono">main</span> and{" "}
@@ -650,7 +712,7 @@ function RepoForm({
                   onChange={(e) => set("default_branch", e.target.value)}
                   placeholder="main"
                   spellCheck={false}
-                  aria-describedby={`${f("branch")}-h`}
+                  {...check("default_branch", f("branch"))}
                 />
               </Stack>
             </div>
@@ -693,10 +755,8 @@ function RepoForm({
               <span>{problem}</span>
             </div>
           ) : null}
-          <ActionError error={save.error} />
-          {save.error ? (
-            <p className="om-hint">Check the repository name, clone URL and secret lines above, then save again.</p>
-          ) : null}
+          {/* A problem with one field shows there (shown); anything else here, by the Save button. */}
+          <ActionError error={saveProblem ? null : save.error} />
           <div className="act-rp-actions">
             {repo ? (
               <AppLink href="/repos" className="om-btn om-btn-g">
@@ -714,13 +774,27 @@ function RepoForm({
 }
 
 /** A label above its control and a hint below, linked by id (the control sets aria-describedby). */
-function Stack({ id, label, hint, children }: { id: string; label: ReactNode; hint?: ReactNode; children: ReactNode }) {
+function Stack({
+  id,
+  label,
+  hint,
+  error,
+  children,
+}: {
+  id: string;
+  label: ReactNode;
+  hint?: ReactNode;
+  /** The field's problem, under it (its control links to `${id}-e`). */
+  error?: string;
+  children: ReactNode;
+}) {
   return (
     <div className="act-rp-stack">
       <label htmlFor={id} className="om-label">
         {label}
       </label>
       {children}
+      <FieldError id={`${id}-e`} problem={error} />
       {hint ? (
         <span className="om-hint" id={`${id}-h`}>
           {hint}

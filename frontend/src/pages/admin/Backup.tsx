@@ -163,7 +163,7 @@ function Download({
           Download a backup
         </h2>
       </div>
-      <form method="post" action="/backup/download" onSubmit={(e) => void submit(e)}>
+      <form method="post" action="/backup/download" onSubmit={(e) => void submit(e)} noValidate>
         <input type="hidden" name="csrf_token" defaultValue={csrf ?? ""} ref={token} />
         <div className="om-card-b act-adm-body">
           <p>

@@ -2,7 +2,7 @@
 // the pages, the repos (their runs) and the theme choices. Each is found by its label, its hint
 // and its other names: a page by its sidebar name and its path, a repo by "Filter runs".
 
-import { useLayoutEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type FormEvent } from "react";
 import { useShell } from "../lib/data";
 import { NAV, repoRunsHref, useGo } from "../lib/nav";
 import {
@@ -26,6 +26,15 @@ export function SearchPalette() {
   const go = useGo();
   // What's typed in the palette's box (Omakase keeps its own copy; this one follows its input).
   const [query, setQuery] = useState("");
+  // Closed (Esc, a choice made, or a click outside): the next opening starts with an empty box.
+  // Omakase's palette keeps what was typed while it stays mounted, so a new one is made each time
+  // (its `key`); this copy is cleared with it.
+  const [opening, setOpening] = useState(0);
+  useEffect(() => {
+    if (open) return;
+    setQuery("");
+    setOpening((n) => n + 1);
+  }, [open]);
 
   // Listening from the paint that shows the shell on (a layout effect), so the keys work as soon as
   // it's on screen.
@@ -82,6 +91,7 @@ export function SearchPalette() {
   return (
     <div className="act-search" onInput={onInput}>
       <CommandPalette
+        key={opening}
         open={open}
         onClose={closeSearch}
         groups={shown}

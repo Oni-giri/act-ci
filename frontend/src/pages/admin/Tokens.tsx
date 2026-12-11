@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
+import { FieldError } from "../../components/FieldError";
 import { AdminHeader, AdminPage, RoleLabel, TableScroll } from "../../components/AdminParts";
 import { HoldAction } from "../../components/HoldAction";
 import { UtcTime } from "../../components/UtcTime";
@@ -24,9 +25,19 @@ import {
   useDraft,
 } from "../../lib/admin";
 import { useRefreshError } from "../../lib/data";
+import {
+  focusFirstInvalid,
+  hasProblems,
+  invalidProps,
+  onlyProblems,
+  unreadableNumber,
+  wholeNumberProblem,
+  type FieldProblems,
+} from "../../lib/fieldErrors";
+import { creatingToken, showNewTokenElsewhere } from "../../lib/newToken";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";
-import { EmptyState, IconRoleImplementer, IconRoleReviewer } from "../../omakase";
+import { EmptyState, IconRoleImplementer, IconRoleReviewer, Modal } from "../../omakase";
 
 export function Component() {
   usePageTitle("API tokens");
@@ -82,9 +93,39 @@ function useForgetOnPageHide(active: boolean, forget: () => void) {
 
 function CreatedTokenCard({ created }: { created: CreatedToken }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  const [copied, setCopied] = useState<"" | "Copied" | "failed">("");
   useEffect(() => {
     heading.current?.focus();
+  }, [created]);
+  return (
+    <section className="om-card" aria-labelledby="new-token-title">
+      <div className="om-card-h">
+        <h2 className="om-card-t" id="new-token-title" tabIndex={-1} ref={heading}>
+          <span className="om-st om-st-ok">Token created</span>
+        </h2>
+        <TokenIdentity created={created} />
+      </div>
+      <div className="om-card-b act-adm-token">
+        <TokenValue created={created} describedBy="new-token-title" />
+      </div>
+    </section>
+  );
+}
+
+function TokenIdentity({ created }: { created: CreatedToken }) {
+  return (
+    <>
+      <span className="act-adm-mono-sm act-adm-muted">{created.token.name}</span>
+      <span className={created.token.role === "operator" ? "om-mark om-l-feat" : "om-mark om-m-adv om-mk-hollow"}>
+        {created.token.role}
+      </span>
+    </>
+  );
+}
+
+/** The new token's value, with Copy: shown once, on this page or in NewTokenDialog. */
+function TokenValue({ created, describedBy }: { created: CreatedToken; describedBy: string }) {
+  const [copied, setCopied] = useState<"" | "Copied" | "failed">("");
+  useEffect(() => {
     setCopied("");
   }, [created]);
   const copy = async () => {
@@ -96,33 +137,49 @@ function CreatedTokenCard({ created }: { created: CreatedToken }) {
     }
   };
   return (
-    <section className="om-card" aria-labelledby="new-token-title">
-      <div className="om-card-h">
-        <h2 className="om-card-t" id="new-token-title" tabIndex={-1} ref={heading}>
-          <span className="om-st om-st-ok">Token created</span>
-        </h2>
-        <span className="act-adm-mono-sm act-adm-muted">{created.token.name}</span>
-        <span className={created.token.role === "operator" ? "om-mark om-l-feat" : "om-mark om-m-adv om-mk-hollow"}>
-          {created.token.role}
-        </span>
+    <>
+      <p className="act-adm-strong">
+        Copy this token now. Act-CI stores only its SHA-256 hash and cannot show the value again.
+      </p>
+      <div className="om-code act-adm-code">
+        <code className="om-code-t act-adm-token-value" id="new-token-value">
+          {created.value}
+        </code>
+        <button type="button" className="om-code-b" onClick={() => void copy()} aria-describedby={describedBy}>
+          {copied === "Copied" ? "Copied" : "Copy token"}
+        </button>
       </div>
-      <div className="om-card-b act-adm-token">
-        <p className="act-adm-strong">
-          Copy this token now. Act-CI stores only its SHA-256 hash and cannot show the value again.
+      <p className="om-hint" role="status">
+        {copied === "failed" ? "Couldn't copy: select the token and copy it." : copied === "Copied" ? "Token copied." : ""}
+      </p>
+    </>
+  );
+}
+
+/**
+ * A token created after the user left this page (lib/newToken.ts): its value, once, in a dialog
+ * over the page they're on (AppShell loads this when needed). Closing it forgets the value.
+ */
+export function NewTokenDialog({ created, onDone }: { created: CreatedToken; onDone: () => void }) {
+  useForgetOnPageHide(true, onDone);
+  return (
+    <Modal
+      open
+      title={`Token ${created.token.name} created`}
+      onClose={onDone}
+      footer={
+        <button type="button" className="om-btn om-btn-p" onClick={onDone}>
+          Done
+        </button>
+      }
+    >
+      <div className="act-adm-token act-adm-token-dialog">
+        <p className="act-adm-token-who">
+          <TokenIdentity created={created} />
         </p>
-        <div className="om-code act-adm-code">
-          <code className="om-code-t act-adm-token-value" id="new-token-value">
-            {created.value}
-          </code>
-          <button type="button" className="om-code-b" onClick={() => void copy()} aria-describedby="new-token-title">
-            {copied === "Copied" ? "Copied" : "Copy token"}
-          </button>
-        </div>
-        <p className="om-hint" role="status">
-          {copied === "failed" ? "Couldn't copy: select the token and copy it." : copied === "Copied" ? "Token copied." : ""}
-        </p>
+        <TokenValue created={created} describedBy="new-token-value" />
       </div>
-    </section>
+    </Modal>
   );
 }
 
@@ -146,24 +203,63 @@ function CreateTokenForm({
   const toast = useToast();
   // What's typed stays when creating fails.
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [problems, setProblems] = useState<FieldProblems<"name" | "maxActive" | "priority">>({});
   const set = (part: Partial<Draft>) => setDraft((d) => ({ ...d, ...part }));
-  const submit = async (event: FormEvent) => {
+  const maxRuns = limits?.max_active_runs_max ?? 1000;
+  const [low, high] = [limits?.priority_min ?? -10, limits?.priority_max ?? 10];
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const form = event.currentTarget;
+    const found = onlyProblems({
+      name: draft.name.trim() ? null : "Enter a token name.",
+      maxActive: wholeNumberProblem(draft.maxActive, {
+        label: "Max active runs",
+        min: 1,
+        max: maxRuns,
+        blank: "no-limit",
+        bad: unreadableNumber(form, "max_active_runs"),
+      }),
+      priority: wholeNumberProblem(draft.priority, {
+        label: "Queue priority",
+        min: low,
+        max: high,
+        blank: "allowed",
+        bad: unreadableNumber(form, "queue_priority"),
+      }),
+    });
+    flushSync(() => setProblems(found));
+    if (hasProblems(found)) {
+      create.reset();
+      focusFirstInvalid(form);
+      return;
+    }
     const body: NewToken = {
       name: draft.name,
       role: draft.role,
       max_active_runs: wholeOrBlank(draft.maxActive),
       queue_priority: wholeOrBlank(draft.priority) ?? 0,
     };
-    const result = await create.run(body);
-    if (result) {
-      setDraft(EMPTY_DRAFT);
-      onCreated(result);
-      toast.success(`Token ${result.token.name} created`);
-    }
+    // The server makes the token even if the user leaves before it answers, and its value can't be
+    // shown again: shown here, or in a dialog over the page they went to (lib/newToken.ts). No
+    // toast there: the dialog says it.
+    let shownHere = false;
+    let done = () => {};
+    void create.run(body, {
+      onStart: () => {
+        done = creatingToken();
+      },
+      onSuccess: (result) => {
+        shownHere = true;
+        setDraft(EMPTY_DRAFT);
+        onCreated(result);
+        toast.success(`Token ${result.token.name} created`);
+      },
+      onSettled: (result) => {
+        done();
+        if (result && !shownHere) showNewTokenElsewhere(result);
+      },
+    });
   };
-  const maxRuns = limits?.max_active_runs_max ?? 1000;
-  const [low, high] = [limits?.priority_min ?? -10, limits?.priority_max ?? 10];
   return (
     <section className="om-card" aria-labelledby="create-token-title">
       <div className="om-card-h">
@@ -171,7 +267,7 @@ function CreateTokenForm({
           Create bearer token
         </h2>
       </div>
-      <form onSubmit={(e) => void submit(e)}>
+      <form onSubmit={submit} noValidate>
         <div className="om-card-b act-adm-body">
           <div className="act-adm-stack act-adm-narrow">
             <label htmlFor="tok-name" className="om-label">
@@ -186,10 +282,11 @@ function CreateTokenForm({
               maxLength={128}
               placeholder="claude-code-laptop"
               autoComplete="off"
-              aria-describedby="tok-name-hint"
+              {...invalidProps(problems.name, "tok-name-error", "tok-name-hint")}
               value={draft.name}
               onChange={(e) => set({ name: e.target.value })}
             />
+            <FieldError id="tok-name-error" problem={problems.name} />
             <span className="om-hint" id="tok-name-hint">
               Lowercase agent or tool identifier recorded on every row in the activity log.
             </span>
@@ -249,10 +346,11 @@ function CreateTokenForm({
                 step={1}
                 className="om-fld om-mono"
                 placeholder="No limit"
-                aria-describedby="tok-max-active-hint"
+                {...invalidProps(problems.maxActive, "tok-max-active-error", "tok-max-active-hint")}
                 value={draft.maxActive}
                 onChange={(e) => set({ maxActive: e.target.value })}
               />
+              <FieldError id="tok-max-active-error" problem={problems.maxActive} />
               <span className="om-hint" id="tok-max-active-hint">
                 Most runs started with this token that run at the same time. Blank means no limit.
               </span>
@@ -269,10 +367,11 @@ function CreateTokenForm({
                 max={high}
                 step={1}
                 className="om-fld om-mono"
-                aria-describedby="tok-priority-hint"
+                {...invalidProps(problems.priority, "tok-priority-error", "tok-priority-hint")}
                 value={draft.priority}
                 onChange={(e) => set({ priority: e.target.value })}
               />
+              <FieldError id="tok-priority-error" problem={problems.priority} />
               <span className="om-hint" id="tok-priority-hint">
                 From {low} to {high}, added to the repository's priority.
               </span>
@@ -280,9 +379,6 @@ function CreateTokenForm({
           </div>
 
           <ActionError error={create.error} />
-          {create.error ? (
-            <p className="om-hint">Enter a token name between 1 and 128 characters and pick a role.</p>
-          ) : null}
           <div className="act-adm-actions">
             <ActionButton type="submit" variant="primary" off={create.pending}>
               {create.pending ? "Creating…" : "Create token"}
@@ -347,35 +443,63 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
   // sends only the edited ones. A failed save keeps what's typed.
   const maxRuns = useDraft(String(token.max_active_runs ?? ""));
   const priority = useDraft(String(token.queue_priority));
-  const saveLimits = async (event: FormEvent) => {
+  const [problems, setProblems] = useState<FieldProblems<"maxRuns" | "priority">>({});
+  const saveLimits = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const form = event.currentTarget;
     revoke.reset();
+    const found = onlyProblems({
+      maxRuns: wholeNumberProblem(maxRuns.value, {
+        label: "Max active runs",
+        min: 1,
+        max: limits.max_active_runs_max,
+        blank: "no-limit",
+        bad: unreadableNumber(form, "max_active_runs"),
+      }),
+      priority: wholeNumberProblem(priority.value, {
+        label: "Queue priority",
+        min: limits.priority_min,
+        max: limits.priority_max,
+        blank: "allowed",
+        bad: unreadableNumber(form, "queue_priority"),
+      }),
+    });
+    flushSync(() => setProblems(found));
+    if (hasProblems(found)) {
+      save.reset();
+      focusFirstInvalid(form);
+      return;
+    }
     const sent = [maxRuns.edit, priority.edit] as const;
     const body: QueueLimits = {
       ...(maxRuns.dirty ? { max_active_runs: wholeOrBlank(maxRuns.value) } : {}),
       ...(priority.dirty ? { queue_priority: wholeOrBlank(priority.value) ?? 0 } : {}),
     };
-    const result = await save.run(body);
-    if (result) {
-      maxRuns.settle(sent[0]);
-      priority.settle(sent[1]);
-      toast.success(`Queue settings saved for ${token.name}`);
-    }
+    void save.run(body, {
+      onSuccess: () => {
+        maxRuns.settle(sent[0]);
+        priority.settle(sent[1]);
+        toast.success(`Queue settings saved for ${token.name}`);
+      },
+    });
   };
-  const doRevoke = async () => {
+  const doRevoke = () => {
     save.reset();
-    const result = await revoke.run(undefined);
-    if (result) {
-      toast.success(`Token ${token.name} revoked`);
-      // The button is gone: keep keyboard focus in the row, on its new status (or, if the row has
-      // gone too, on the table's heading).
-      requestAnimationFrame(() => {
-        if (status.current?.isConnected) status.current.focus();
-        else focusIfLost(document.getElementById("issued-title"));
-      });
-    }
+    setProblems({});
+    void revoke.run(undefined, {
+      onSuccess: () => {
+        toast.success(`Token ${token.name} revoked`);
+        // The button is gone: keep keyboard focus in the row, on its new status (or, if the row has
+        // gone too, on the table's heading).
+        requestAnimationFrame(() => {
+          if (status.current?.isConnected) status.current.focus();
+          else focusIfLost(document.getElementById("issued-title"));
+        });
+      },
+    });
   };
   const error = save.error ?? revoke.error;
+  const problemId = `${id}-problem`;
   return (
     <>
       <tr>
@@ -398,7 +522,7 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
         </td>
         <td>
           {token.role === "operator" && active ? (
-            <form className="act-adm-inline-form" onSubmit={(e) => void saveLimits(e)}>
+            <form className="act-adm-inline-form" onSubmit={saveLimits} noValidate>
               <label className="om-sr" htmlFor={`${id}-max`}>
                 Max active runs for {token.name}
               </label>
@@ -414,6 +538,7 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
                 onChange={(e) => maxRuns.set(e.target.value)}
                 placeholder="No limit"
                 title="Max active runs"
+                {...invalidProps(problems.maxRuns, `${problemId}-max`)}
               />
               <label className="om-sr" htmlFor={`${id}-pri`}>
                 Queue priority for {token.name}
@@ -429,6 +554,7 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
                 value={priority.value}
                 onChange={(e) => priority.set(e.target.value)}
                 title="Queue priority"
+                {...invalidProps(problems.priority, `${problemId}-pri`)}
               />
               <ActionButton type="submit" size="sm" off={save.pending} aria-label={`Save queue limits for ${token.name}`}>
                 {save.pending ? "Saving…" : "Save"}
@@ -470,9 +596,11 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
           )}
         </td>
       </tr>
-      {error ? (
+      {error || hasProblems(problems) ? (
         <tr>
           <td colSpan={6} className="act-adm-error-cell">
+            <FieldError id={`${problemId}-max`} problem={problems.maxRuns} />
+            <FieldError id={`${problemId}-pri`} problem={problems.priority} />
             <ActionError error={error} />
           </td>
         </tr>

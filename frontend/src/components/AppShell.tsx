@@ -9,6 +9,7 @@ import { useSessionRecovery } from "../lib/session";
 import { BlockedPage } from "./BlockedPage";
 import { NavProgress } from "./Loading";
 import { MobileNav } from "./MobileNav";
+import { NewTokenElsewhere } from "./NewTokenElsewhere";
 import { SearchPalette } from "./SearchPalette";
 import { Brand, SidebarNav } from "./Sidebar";
 import { SignedOutBanner } from "./SignInAgain";
@@ -48,6 +49,7 @@ export function AppShell() {
       </div>
       <MobileNav />
       <SearchPalette />
+      <NewTokenElsewhere />
       <Toaster />
     </>
   );

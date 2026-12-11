@@ -206,19 +206,23 @@ function Settings({ data, days }: { data: ImpactPage; days: number }) {
   // it never undoes a change made elsewhere. What's typed stays if saving fails.
   const rate = useDraft(data.cost.rate_per_minute === null ? "" : formatRate(data.cost.rate_per_minute));
   const chosen = useDraftSet(data.cost.repo_ids);
-  const submit = async (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault();
     const sent = [rate.edit, chosen.edit] as const;
     const ids = new Set([...data.repos.map((r) => r.id), ...data.cost.repo_ids]);
-    const result = await save.run({
-      ...(rate.dirty ? { rate_per_minute: rate.value } : {}),
-      ...(chosen.dirty ? { repo_ids: chosen.chosen([...ids].sort((a, b) => a - b)) } : {}),
-    });
-    if (result) {
-      rate.settle(sent[0]);
-      chosen.settle(sent[1]);
-      toast.success("Settings saved");
-    }
+    void save.run(
+      {
+        ...(rate.dirty ? { rate_per_minute: rate.value } : {}),
+        ...(chosen.dirty ? { repo_ids: chosen.chosen([...ids].sort((a, b) => a - b)) } : {}),
+      },
+      {
+        onSuccess: () => {
+          rate.settle(sent[0]);
+          chosen.settle(sent[1]);
+          toast.success("Settings saved");
+        },
+      },
+    );
   };
   return (
     <section className="om-card" aria-labelledby="impact-settings-title">
@@ -227,7 +231,7 @@ function Settings({ data, days }: { data: ImpactPage; days: number }) {
           Estimate settings
         </h2>
       </div>
-      <form onSubmit={(e) => void submit(e)}>
+      <form onSubmit={submit} noValidate>
         <div className="om-card-b act-adm-body">
           <div className="act-adm-stack act-adm-narrow">
             <label htmlFor="impact-rate" className="om-label">

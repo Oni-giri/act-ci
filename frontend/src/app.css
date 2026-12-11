@@ -181,6 +181,16 @@ body {
   color: var(--ink-muted);
 }
 
+/* ---- Form fields' problems (components/FieldError.tsx) ---- */
+/* Omakase's Field uses the same colour; its border tells which field at a glance. */
+.act-field-error {
+  color: var(--text-danger);
+  overflow-wrap: anywhere;
+}
+.om-fld[aria-invalid="true"] {
+  border-color: var(--text-danger);
+}
+
 /* ---- Messages (lib/toasts.ts) ---- */
 
 .act-toasts {
