@@ -112,6 +112,29 @@ def run_details(svc: CiService, signer: LogCursorSigner, run_id: str) -> dict[st
     }
 
 
+def log_text(svc: CiService, run_id: str, job_id: str | None, step_id: str | None) -> str:
+    """One step's whole masked log, or with no step the run's combined log: each step with text,
+    headed ``=== [job / step] ===``, in the order the steps started (as Plain output shows it).
+    For "Open as text", so the browser's own find and save work on a long log."""
+    row = _run_row(svc, run_id)
+    masker = svc.build_masker_for_repo(svc.db.get_repo_by_id(row["repo_id"]))
+    if job_id is not None and step_id is not None:
+        stored = svc.db.get_step_log(row["id"], job_id, step_id)
+        if stored is None:
+            raise NotFoundError("Step not found")
+        return masker.mask(stored["log_text"])
+    chunks: list[str] = []
+    for s in svc.db.list_run_step_meta(run_id):
+        if not s["log_chars"]:
+            continue
+        stored = svc.db.get_step_log(row["id"], s["job_id"], s["step_id"])
+        text = masker.mask(stored["log_text"]) if stored is not None else ""
+        if text:
+            name = f"{masker.mask(s['job_name'])} / {masker.mask(s['step_name'])}"
+            chunks.append(f"=== [{name}] ===\n{text}")
+    return "\n".join(chunks)
+
+
 def run_report(svc: CiService, run_id: str) -> dict[str, Any]:
     """The failures summary and kept artifacts. Reads every log when a step failed."""
     _run_row(svc, run_id)

@@ -747,6 +747,38 @@ def test_steps_carry_the_order_they_ran_in_across_jobs(client: TestClient) -> No
     assert len({s["seq"] for s in steps}) == len(order)
 
 
+def test_open_as_text_serves_a_step_or_the_whole_run_as_masked_plain_text(client: TestClient) -> None:
+    """"Open as text" (long logs): the browser's own find and save work on it. Never HTML."""
+    run_id = _add_run(client.app)
+    for job, step, text in [("a", "a1", f"one {SECRET}\n"), ("b", "b1", "<script>alert(1)</script>\n"),
+                            ("a", "a2", "two\n"), ("b", "b2", "")]:
+        client.app.state.service.db.upsert_step_log(
+            run_id, job_id=job, job_name=f"Job {job.upper()} {SECRET}", step_id=step,
+            step_name=f"Step {step}", status="passed", append_text=text,
+        )
+    one = client.get(f"/admin/api/runs/{run_id}/log.txt", params={"job_id": "a", "step_id": "a1"})
+    assert one.status_code == 200
+    assert one.text == "one ***\n" == _full_read(client.app, run_id, "a1", "a")
+    for resp in (one, client.get(f"/admin/api/runs/{run_id}/log.txt")):
+        assert resp.headers["content-type"] == "text/plain; charset=utf-8"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        assert resp.headers["cache-control"] == "no-store"
+        assert resp.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    # The whole run: Plain output's text, in the order the steps ran, across jobs.
+    whole = client.get(f"/admin/api/runs/{run_id}/log.txt").text
+    assert whole == (
+        "=== [Job A *** / Step a1] ===\none ***\n\n"
+        "=== [Job B *** / Step b1] ===\n<script>alert(1)</script>\n\n"
+        "=== [Job A *** / Step a2] ===\ntwo\n"
+    )
+    assert SECRET not in whole
+    missing = client.get(f"/admin/api/runs/{run_id}/log.txt", params={"job_id": "a", "step_id": "nope"})
+    assert (missing.status_code, missing.json()["code"]) == (404, "not_found")
+    assert client.get("/admin/api/runs/run_missing/log.txt").status_code == 404
+    half = client.get(f"/admin/api/runs/{run_id}/log.txt", params={"job_id": "a"})
+    assert (half.status_code, half.json()["code"]) == (422, "invalid_request")
+
+
 def test_report_has_failures_and_artifacts(client: TestClient) -> None:
     run_id = _add_run(client.app)
     _write(client.app, run_id, f"FAILED test_x - {SECRET}\n", status="failed")

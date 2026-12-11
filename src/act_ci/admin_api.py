@@ -42,7 +42,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette._utils import get_route_path
@@ -779,6 +779,40 @@ async def admin_run_logs(
     ``{"job_id", "step_id", "cursor"}``, with the cursor a previous response gave, or null."""
     wanted = _parse_steps(steps)
     return await request.app.state.log_reads.run(_logs_response, request, run_id, wanted)
+
+
+# Text, never HTML: no sniffing (on every /admin/api answer), and nothing in it can run even if
+# a browser rendered it.
+LOG_TEXT_HEADERS = {"content-security-policy": "default-src 'none'; sandbox"}
+
+
+@admin_api_router.get(
+    "/runs/{run_id}/log.txt",
+    response_class=PlainTextResponse,
+    responses={200: {"content": {"text/plain": {"schema": {"type": "string"}}}}},
+)
+async def admin_run_log_text(
+    run_id: str,
+    request: Request,
+    job_id: str | None = Query(None, max_length=MAX_STEPS_PARAM_CHARS),
+    step_id: str | None = Query(None, max_length=MAX_STEPS_PARAM_CHARS),
+) -> Response:
+    """"Open as text" for a long log: one step's whole masked log (``job_id`` and ``step_id``),
+    or without them the run's combined log, in the order the steps ran."""
+    if (job_id is None) != (step_id is None):
+        raise AdminApiError(422, "Give both job_id and step_id, or neither", "invalid_request")
+    return await request.app.state.log_reads.run(
+        _log_text_response, request, run_id, job_id, step_id
+    )
+
+
+def _log_text_response(
+    request: Request, run_id: str, job_id: str | None, step_id: str | None
+) -> Response:
+    text = live_logs.log_text(request.app.state.service, run_id, job_id, step_id)
+    return PlainTextResponse(
+        text.encode("utf-8", "replace"), headers=LOG_TEXT_HEADERS
+    )
 
 
 def _logs_response(
