@@ -237,7 +237,7 @@ function ScheduleRow({
       <td className="act-rp-small act-c-opt" data-label="Runs">
         {/* The next run over the last one, in one column so the fields keep their room. */}
         <span className="act-stack">
-          <span className="act-rp-nowrap">
+          <span>
             {schedule.enabled ? (
               <>
                 Next <UtcTime iso={schedule.next_run_at} />
