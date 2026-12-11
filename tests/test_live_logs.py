@@ -779,6 +779,32 @@ def test_open_as_text_serves_a_step_or_the_whole_run_as_masked_plain_text(client
     assert (half.status_code, half.json()["code"]) == (422, "invalid_request")
 
 
+def test_the_whole_run_as_text_is_streamed_one_step_at_a_time(client: TestClient) -> None:
+    """A run's whole log can be hundreds of MiB: it's read, masked and sent a step at a time, so
+    memory stays about one step's, not the whole log twice."""
+    import tracemalloc
+
+    run_id = _add_run(client.app)
+    step_text = (f"x{SECRET}" + "y" * 1000 + "\n") * 1000  # about 1 MiB each
+    for i in range(8):
+        _write(client.app, run_id, step_text, step=f"s{i}", status="passed")
+    resp = client.get(f"/admin/api/runs/{run_id}/log.txt")
+    assert resp.status_code == 200
+    assert "content-length" not in resp.headers  # streamed
+    assert SECRET not in resp.text and resp.text.count("=== [Build / Step s") == 8
+    plan = live_logs.run_log_text(client.app.state.service, run_id)
+    tracemalloc.start()
+    try:
+        sent = 0
+        for step in plan.steps:
+            sent += len(plan.piece(step))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert sent > 8 * len(step_text) * 0.9
+    assert peak < 4 * len(step_text), f"peak {peak} for steps of {len(step_text)}"
+
+
 def test_report_has_failures_and_artifacts(client: TestClient) -> None:
     run_id = _add_run(client.app)
     _write(client.app, run_id, f"FAILED test_x - {SECRET}\n", status="failed")

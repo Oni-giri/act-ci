@@ -112,27 +112,44 @@ def run_details(svc: CiService, signer: LogCursorSigner, run_id: str) -> dict[st
     }
 
 
-def log_text(svc: CiService, run_id: str, job_id: str | None, step_id: str | None) -> str:
-    """One step's whole masked log, or with no step the run's combined log: each step with text,
-    headed ``=== [job / step] ===``, in the order the steps started (as Plain output shows it).
-    For "Open as text", so the browser's own find and save work on a long log."""
+def step_log_text(svc: CiService, run_id: str, job_id: str, step_id: str) -> str:
+    """One step's whole masked log, for "Open as text"."""
     row = _run_row(svc, run_id)
     masker = svc.build_masker_for_repo(svc.db.get_repo_by_id(row["repo_id"]))
-    if job_id is not None and step_id is not None:
-        stored = svc.db.get_step_log(row["id"], job_id, step_id)
-        if stored is None:
-            raise NotFoundError("Step not found")
-        return masker.mask(stored["log_text"])
-    chunks: list[str] = []
-    for s in svc.db.list_run_step_meta(run_id):
-        if not s["log_chars"]:
-            continue
-        stored = svc.db.get_step_log(row["id"], s["job_id"], s["step_id"])
-        text = masker.mask(stored["log_text"]) if stored is not None else ""
-        if text:
-            name = f"{masker.mask(s['job_name'])} / {masker.mask(s['step_name'])}"
-            chunks.append(f"=== [{name}] ===\n{text}")
-    return "\n".join(chunks)
+    stored = svc.db.get_step_log(row["id"], job_id, step_id)
+    if stored is None:
+        raise NotFoundError("Step not found")
+    return masker.mask(stored["log_text"])
+
+
+@dataclass(frozen=True)
+class RunLogText:
+    """A run's combined log, as Plain output shows it, read and masked a step at a time (so a
+    run of hundreds of MiB is never held whole): each step with text, headed
+    ``=== [job / step] ===``, in the order the steps started, joined by newlines."""
+
+    svc: CiService
+    run_db_id: str
+    masker: SecretMasker
+    steps: list[dict[str, Any]]
+
+    def piece(self, step: dict[str, Any]) -> str:
+        """The step's heading and masked text, or "" when it has none."""
+        if not step["log_chars"]:
+            return ""
+        stored = self.svc.db.get_step_log(self.run_db_id, step["job_id"], step["step_id"])
+        text = self.masker.mask(stored["log_text"]) if stored is not None else ""
+        if not text:
+            return ""
+        name = f"{self.masker.mask(step['job_name'])} / {self.masker.mask(step['step_name'])}"
+        return f"=== [{name}] ===\n{text}"
+
+
+def run_log_text(svc: CiService, run_id: str) -> RunLogText:
+    """The plan for a run's combined log (raises NotFoundError for an unknown run)."""
+    row = _run_row(svc, run_id)
+    masker = svc.build_masker_for_repo(svc.db.get_repo_by_id(row["repo_id"]))
+    return RunLogText(svc, row["id"], masker, svc.db.list_run_step_meta(run_id))
 
 
 def run_report(svc: CiService, run_id: str) -> dict[str, Any]:

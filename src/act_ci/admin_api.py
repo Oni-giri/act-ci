@@ -42,7 +42,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette._utils import get_route_path
@@ -787,7 +787,9 @@ LOG_TEXT_HEADERS = {"content-security-policy": "default-src 'none'; sandbox"}
 
 
 # Not in the generated types: the app only links to it (the schema describes JSON answers).
-@admin_api_router.get("/runs/{run_id}/log.txt", response_class=PlainTextResponse, include_in_schema=False)
+@admin_api_router.get(
+    "/runs/{run_id}/log.txt", response_class=PlainTextResponse, include_in_schema=False
+)
 async def admin_run_log_text(
     run_id: str,
     request: Request,
@@ -795,21 +797,33 @@ async def admin_run_log_text(
     step_id: str | None = Query(None, max_length=MAX_STEPS_PARAM_CHARS),
 ) -> Response:
     """"Open as text" for a long log: one step's whole masked log (``job_id`` and ``step_id``),
-    or without them the run's combined log, in the order the steps ran."""
+    or without them the run's combined log, in the order the steps ran, streamed a step at a
+    time. Each step is read and masked in the log read pool."""
     if (job_id is None) != (step_id is None):
         raise AdminApiError(422, "Give both job_id and step_id, or neither", "invalid_request")
-    return await request.app.state.log_reads.run(
-        _log_text_response, request, run_id, job_id, step_id
+    svc = request.app.state.service
+    reads = request.app.state.log_reads
+    if job_id is not None and step_id is not None:
+        text = await reads.run(live_logs.step_log_text, svc, run_id, job_id, step_id)
+        return PlainTextResponse(_encode_text(text), headers=LOG_TEXT_HEADERS)
+    # Unknown run: a 404 before anything is sent.
+    plan = await reads.run(live_logs.run_log_text, svc, run_id)
+
+    async def body() -> abc.AsyncIterator[bytes]:
+        first = True
+        for step in plan.steps:
+            piece = await reads.run(plan.piece, step)
+            if piece:
+                yield _encode_text(piece if first else "\n" + piece)
+                first = False
+
+    return StreamingResponse(
+        body(), media_type=PlainTextResponse.media_type, headers=LOG_TEXT_HEADERS
     )
 
 
-def _log_text_response(
-    request: Request, run_id: str, job_id: str | None, step_id: str | None
-) -> Response:
-    text = live_logs.log_text(request.app.state.service, run_id, job_id, step_id)
-    return PlainTextResponse(
-        text.encode("utf-8", "replace"), headers=LOG_TEXT_HEADERS
-    )
+def _encode_text(text: str) -> bytes:
+    return text.encode("utf-8", "replace")
 
 
 def _logs_response(
