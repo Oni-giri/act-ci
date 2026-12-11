@@ -6,7 +6,7 @@ import { useNavigate, useSearchParams } from "react-router";
 import { ActionButton } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminCard, AdminHeader, AdminPage } from "../../components/AdminParts";
-import { TableBox } from "../../components/TableBox";
+import { TableBox } from "../TableBox";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import {

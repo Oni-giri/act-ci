@@ -8,7 +8,7 @@ import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { BackToRepos, PageHead, RepoNotFound } from "../../components/repos/RepoParts";
-import { TableBox } from "../../components/TableBox";
+import { TableBox } from "../TableBox";
 import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import {

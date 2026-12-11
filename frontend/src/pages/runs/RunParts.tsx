@@ -3,7 +3,7 @@
 import { useMemo, useRef } from "react";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
-import { TableBox } from "../../components/TableBox";
+import { TableBox } from "../TableBox";
 import { useAuthState } from "../../lib/auth";
 import { AppLink } from "../../lib/links";
 import { plainLines, plainOutput, stepKey, type StepKey, type StepLog } from "../../lib/logMerge";

@@ -10,7 +10,7 @@ import { PageError, RefreshNote } from "../../components/PageError";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { HoldAction } from "../../components/HoldAction";
 import { PageHead } from "../../components/repos/RepoParts";
-import { TableBox } from "../../components/TableBox";
+import { TableBox } from "../TableBox";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";

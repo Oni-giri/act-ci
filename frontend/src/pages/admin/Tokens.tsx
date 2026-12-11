@@ -6,7 +6,7 @@ import { flushSync } from "react-dom";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminHeader, AdminPage, RoleLabel } from "../../components/AdminParts";
-import { TableBox } from "../../components/TableBox";
+import { TableBox } from "../TableBox";
 import { HoldAction } from "../../components/HoldAction";
 import { UtcTime } from "../../components/UtcTime";
 import { PageLoading } from "../../components/Loading";

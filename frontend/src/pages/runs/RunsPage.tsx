@@ -5,7 +5,7 @@ import { useSearchParams } from "react-router";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { PageLoading } from "../../components/Loading";
-import { TableBox } from "../../components/TableBox";
+import { TableBox } from "../TableBox";
 import { UtcTime } from "../../components/UtcTime";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";

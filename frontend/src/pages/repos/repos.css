@@ -369,3 +369,13 @@
 .act-rp-alt .act-rp-result {
   max-width: none;
 }
+
+/* A schedule's row: its fields on one line at the top, whatever is under the workflow. */
+.act-tw > .act-rp-sched > tbody > tr > td {
+  vertical-align: top;
+}
+
+/* The On box, centred on a field's line. */
+.act-rp-sched td > .om-chk {
+  margin-top: 7px;
+}

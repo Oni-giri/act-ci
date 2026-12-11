@@ -3,7 +3,7 @@
 
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { cx } from "../omakase";
-import "../pages/table.css";
+import "./table.css";
 
 /**
  * A table that fits its box at every width, inside a named region. In its cells:

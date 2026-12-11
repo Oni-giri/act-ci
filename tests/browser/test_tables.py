@@ -1,7 +1,7 @@
 """Every data table, at the widths people use: phones (360, 390), a tablet (768), laptops and
 desktops (1024 to 1920).
 
-One pattern for every table (``TableBox`` in ``components/TableBox.tsx``):
+One pattern for every table (``TableBox`` in ``pages/TableBox.tsx``):
 - No sideways page scroll at any width, and no sideways table scroll at 1024 px and up.
 - Every button, link and field in a row is fully shown and on top (nothing paints over it), once
   scrolled to.
@@ -97,7 +97,7 @@ def _seed(app: Any) -> dict[str, Any]:
             )
 
     store.add_pr_commit(db, repo_id=long["id"], pr_number=4242, head_sha="f" * 40,
-                        head_ref="feature/a_very_long_fork_branch_name", base_ref="main",
+                        head_ref="feature/a_very_long_fork_branch_name_" + "x" * 30, base_ref="main",
                         head_repo=f"stranger_with_a_long_name/{LONG_REPO}", is_fork=True,
                         state="awaiting_approval", source="poll")
     store.add_pr_commit(db, repo_id=long["id"], pr_number=4241, head_sha="e" * 40, head_ref="fix",
@@ -321,3 +321,31 @@ def test_a_runs_artifacts_and_containers_keep_long_names_whole(tables_app: LiveA
             cut = box.locator(f'.act-clip[title="{name}"]')
             assert cut.count() == 1, name
             assert cut.evaluate("(el) => el.scrollWidth > el.clientWidth"), name
+
+
+@pytest.mark.parametrize("width", [768, 1024, 1180, 1440])
+def test_a_schedules_fields_line_up(tables_app: LiveApp, open_page: Any, width: int) -> None:
+    """A schedule's fields share one line, even when its runs show under the workflow."""
+    url = tables_app.url + "/repos/{long_id}/schedules".format(**tables_app.seeded)  # type: ignore[attr-defined]
+    page, _ = open_page(url, wait=None)
+    page.set_viewport_size({"width": width, "height": 900})
+    row = page.get_by_role("region", name="Schedules table").locator("tbody tr").first
+    row.wait_for()
+    tops = row.locator("input.om-fld").evaluate_all("(els) => els.map((el) => Math.round(el.getBoundingClientRect().top))")
+    assert len(tops) == 4 and max(tops) - min(tops) <= 2, tops
+
+
+@pytest.mark.parametrize("width", [768, 1024, 1440, 1920])
+def test_a_fork_branch_to_approve_shows_whole(tables_app: LiveApp, open_page: Any, width: int) -> None:
+    """Before approving a fork's commit, its source repository and branch can be read in full,
+    without a title (touch screens have none)."""
+    page, _ = open_page(tables_app.url + "/github", wait=None)
+    page.set_viewport_size({"width": width, "height": 900})
+    row = page.get_by_role("region", name="Waiting commits table").locator("tbody tr").first
+    row.wait_for()
+    assert f"stranger_with_a_long_name/{LONG_REPO}" in row.inner_text()
+    assert "feature/a_very_long_fork_branch_name" in row.inner_text()
+    cut = row.locator('td[data-label="From"] *').evaluate_all(
+        "(els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1"
+        " || getComputedStyle(el).textOverflow === 'ellipsis').map((el) => el.outerHTML)")
+    assert cut == []

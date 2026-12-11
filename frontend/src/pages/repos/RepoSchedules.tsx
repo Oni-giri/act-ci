@@ -8,7 +8,7 @@ import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { BackToRepos, PageHead, RepoNotFound } from "../../components/repos/RepoParts";
-import { TableBox } from "../../components/TableBox";
+import { TableBox } from "../TableBox";
 import { UtcTime as SharedUtcTime } from "../../components/UtcTime";
 import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
@@ -134,7 +134,7 @@ function ScheduleList({ data, repoId }: { data: RepoSchedules; repoId: string })
         </span>
       </div>
       {data.schedules.length ? (
-        <TableBox label="Schedules table">
+        <TableBox label="Schedules table" className="act-rp-sched">
           <thead>
             <tr>
               <th>Cron (UTC)</th>

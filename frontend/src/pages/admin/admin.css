@@ -107,10 +107,14 @@
   flex-wrap: wrap;
 }
 
-/* Cut with an ellipsis in their tables (the whole in a title). */
+/* A fork's repository and branch: whole, wrapping anywhere (they're often one long word). */
 .act-adm-from {
-  max-width: 9rem;
+  max-width: 14rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
+
+/* Cut with an ellipsis in their tables (the whole in a title). */
 
 .act-adm-gh {
   max-width: 13rem;

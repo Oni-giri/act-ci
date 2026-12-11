@@ -6,7 +6,7 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminCard, AdminHeader, AdminPage } from "../../components/AdminParts";
-import { TableBox } from "../../components/TableBox";
+import { TableBox } from "../TableBox";
 import { UtcTime } from "../../components/UtcTime";
 import { PageLoading } from "../../components/Loading";
 import { PageError, RefreshNote } from "../../components/PageError";
@@ -104,11 +104,13 @@ function Waiting({ commits }: { commits: PrCommit[] }) {
   );
 }
 
+/** Where a commit comes from: the repository over its branch, both whole (never cut: whoever
+ * approves a fork's commit must be able to read where it comes from, on touch screens too). */
 function From({ commit }: { commit: PrCommit }) {
-  const from = `${commit.head_repo || "(deleted fork)"}${commit.head_ref ? `:${commit.head_ref}` : ""}`;
   return (
-    <span className="act-clip act-adm-from" title={from}>
-      {from}
+    <span className="act-stack act-adm-from">
+      <span>{commit.head_repo || "(deleted fork)"}</span>
+      {commit.head_ref ? <span className="act-line-2">:{commit.head_ref}</span> : null}
     </span>
   );
 }

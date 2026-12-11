@@ -74,7 +74,7 @@ Rules the unit tests enforce (`src/structure.test.ts`):
 
 ## Tables
 
-Every data table uses `TableBox` (`src/components/TableBox.tsx`, styles in
+Every data table uses `TableBox` (`src/pages/TableBox.tsx`, styles in
 `src/pages/table.css`), so tables behave the same everywhere:
 
 - One column (`act-c-fill`, usually the name) takes the room left and cuts its text with an
