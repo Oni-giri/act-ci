@@ -786,11 +786,8 @@ async def admin_run_logs(
 LOG_TEXT_HEADERS = {"content-security-policy": "default-src 'none'; sandbox"}
 
 
-@admin_api_router.get(
-    "/runs/{run_id}/log.txt",
-    response_class=PlainTextResponse,
-    responses={200: {"content": {"text/plain": {"schema": {"type": "string"}}}}},
-)
+# Not in the generated types: the app only links to it (the schema describes JSON answers).
+@admin_api_router.get("/runs/{run_id}/log.txt", response_class=PlainTextResponse, include_in_schema=False)
 async def admin_run_log_text(
     run_id: str,
     request: Request,
