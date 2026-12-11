@@ -12,7 +12,7 @@ import "./table.css";
  * - `act-c-act` on the row actions' column (the last), which shows whole, never under anything;
  * - `act-c-opt` on less important columns, which go when the box is under 900 px;
  * - `data-label` on every other cell: its name on a phone, where each row is a card of
- *   "label value" lines (`act-c-wide` puts the label over the value, for fields and forms).
+ *   "label value" lines.
  * The region can take focus, so keyboard users can scroll it in the rare case it must scroll.
  */
 export function TableBox({ label, className, children }: { label: string; className?: string; children: ReactNode }) {

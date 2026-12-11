@@ -246,6 +246,7 @@
   .act-rp-acts {
     flex-wrap: wrap;
     width: 15.5rem;
+    padding: 6px 0;
   }
 }
 
