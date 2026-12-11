@@ -568,8 +568,10 @@
   flex-wrap: wrap;
 }
 
+/* The hint keeps a readable width: on a phone the buttons go to the next line instead. */
 .act-log-bar .om-hint {
-  flex: 1;
+  flex: 1 1 16em;
+  min-width: 0;
 }
 
 .act-log-box {
