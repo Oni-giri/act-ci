@@ -1,8 +1,57 @@
 /* The app shell's own styles, on top of omakase.css (loaded by index.html). The CSP allows no
    inline styles, so they live here, bundled with the app. Phone layout below 860px. */
 
+/* At least the window's height: the canvas's gradients are sized to the body, so a short page (the
+   sign-in-again and refused pages have no shell) would repeat them with a seam part-way down. */
 body {
   background-attachment: fixed;
+  min-height: 100vh;
+}
+
+/* ---- Long unbroken text (refs, SHAs, paths, names, error messages) ----
+   Text wraps inside its box instead of widening the page or running under its neighbour.
+   `break-word` breaks a word only where the word alone would overflow, and doesn't change how
+   wide anything is sized. Tables keep their own rules: they scroll sideways. */
+body {
+  overflow-wrap: break-word;
+}
+
+.om-table {
+  overflow-wrap: normal;
+}
+
+/* In a flex row a box is never narrower than its longest word (min-width: auto), so the word
+   pushes it out of its parent. These text slots may shrink (min-width: 0), and break anywhere so
+   their sizing knows it. A wrapping row still moves a long one onto a line of its own first. */
+.om-page-t,
+.om-card-t,
+.om-section-t,
+.om-crumbs > *,
+.om-modal-h > h2,
+.om-alert > :not(svg),
+.om-prop > :last-child,
+.om-step > span:not(.om-st, .om-spin-d, .om-step-t),
+.om-empty > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The close button keeps its size beside a long title. */
+.om-modal-h > button {
+  flex: none;
+}
+
+/* A property's name stays whole; its value takes the rest of the row and wraps, right-aligned. */
+.om-prop > .om-prop-k {
+  flex: none;
+}
+
+.om-prop > :last-child {
+  text-align: right;
+}
+
+.om-crumbs {
+  flex-wrap: wrap;
 }
 
 .om-page-col {
@@ -56,11 +105,22 @@ body {
   flex: none;
 }
 
+/* A repo: its colour square, then its name cut with an ellipsis (the whole name is in the title).
+   The ellipsis needs a box of its own: a flex container's bare text can't take one. */
 .act-proj {
+  min-width: 0;
+}
+
+.act-proj-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Omakase's colour square never gives way to a long name. */
+.om-proj::before {
+  flex: none;
 }
 
 .act-proj-sky {
@@ -104,8 +164,17 @@ body {
   color: var(--ink-2);
 }
 
+/* The choices share what the label leaves, so the control ends where the sign-out button does
+   (the sidebar's 220 px, and the phone menu's sheet). */
+.act-theme .om-seg-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
 .act-theme .om-seg {
-  padding: 0 8px;
+  flex: 1;
+  justify-content: center;
+  padding: 0 4px;
   min-height: 28px;
   font-size: 12.5px;
 }
@@ -342,6 +411,20 @@ body {
   color: var(--ink-muted) !important;
 }
 
+/* A palette row: the label wraps beside its hint, which is cut to 40% of the row (at 320 px it
+   took all but a word's width of it). */
+.om-palette-it > span[style*="flex"] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.om-palette-it > span[style*="--ink-subtle"] {
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* In the phone menu the workspace group follows straight on (no gap down to the bottom). */
 .act-sheet-nav .om-nav-group-end {
   margin-top: 0;
@@ -409,4 +492,94 @@ body {
   text-align: left;
   font-size: 13.5px;
   color: var(--ink-2);
+}
+
+/* ---- Forced colours (Windows High Contrast and the like) ----
+   The browser replaces every background colour with the system's and drops gradients, so marks
+   drawn only with a background vanish: the step ratio bars, the priority bars, the hold's
+   progress, the switch's knob, the unread dot; and the selected tab, choice, page and search
+   row look like the rest. Draw them with the system's colours instead. */
+@media (forced-colors: active) {
+  .om-ratio {
+    border: 1px solid CanvasText;
+  }
+
+  .om-ratio > span,
+  .om-pri,
+  .om-unread,
+  .om-hold-fill,
+  .om-switch,
+  .om-switch::after,
+  .om-stab-on::after,
+  .om-seg-on,
+  .act-progress {
+    forced-color-adjust: none;
+  }
+
+  .om-r-pass,
+  .om-unread,
+  .om-stab-on::after,
+  .om-switch-on,
+  .act-progress {
+    background: Highlight;
+  }
+
+  .om-r-fail {
+    background: CanvasText;
+  }
+
+  /* The hold's progress: a bar along the button's foot, clear of its label. */
+  .om-hold-fill {
+    top: auto;
+    height: 3px;
+    background: Highlight;
+  }
+
+  .om-r-sealed {
+    background: GrayText;
+  }
+
+  /* The priority bars are gradients of --b1 to --b3, set from these two. */
+  .om-pri {
+    --ink-2: CanvasText;
+    --mark-neutral: GrayText;
+  }
+
+  .om-pri-urgent {
+    background: CanvasText;
+  }
+
+  .om-pri-urgent::before,
+  .om-pri-urgent::after {
+    background: Canvas;
+  }
+
+  .om-seg-on {
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  /* The current page in the sidebar and the phone bar, and the search's chosen row: a frame. */
+  .om-nav-on,
+  .act-mnav-on,
+  .om-palette-it[aria-selected="true"] {
+    outline: 2px solid;
+    outline-offset: -2px;
+  }
+
+  .om-switch {
+    box-sizing: border-box;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+
+  .om-switch::after {
+    top: 1px;
+    left: 1px;
+    background: CanvasText;
+  }
+
+  .om-switch-on::after {
+    background: HighlightText;
+  }
 }

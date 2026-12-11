@@ -208,10 +208,15 @@
   padding: 4px 0;
 }
 
+/* A feed row: the sentence takes the room, a long reference wraps in at most a third of it, and
+   the time stays whole. */
 .act-adm-feed-ref {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 12px;
   color: var(--ink-muted);
+  min-width: 0;
+  max-width: 33%;
+  overflow-wrap: anywhere;
 }
 
 .act-adm-feed-time {
@@ -220,6 +225,7 @@
   color: var(--ink-subtle);
   min-width: 140px;
   text-align: right;
+  flex: none;
 }
 
 .act-adm-feed-text {
@@ -266,6 +272,14 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* A long repo name wraps beside its box. */
+.act-adm-check > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .act-adm-period {
@@ -294,8 +308,25 @@
     max-width: none;
   }
 
+  /* The sentence gets the first line, beside its status mark; the reference and the time follow,
+     lined up under it (the mark sits in the row's left padding). With a flex-basis of 0 the row
+     kept them all on one line and squeezed the sentence to a letter a line. */
   .act-adm-feed .om-act {
     flex-wrap: wrap;
+    row-gap: 4px;
+    padding-left: 42px;
+  }
+
+  .act-adm-feed .om-act > .om-st:first-child {
+    margin-left: -26px;
+  }
+
+  .act-adm-feed-text {
+    flex-basis: calc(100% - 1px);
+  }
+
+  .act-adm-feed-ref {
+    max-width: none;
   }
 
   .act-adm-feed-time {

@@ -90,7 +90,9 @@ export function SidebarNav() {
                 active={repo === r.name}
                 count={r.run_count}
               >
-                <span className={`om-proj act-proj act-proj-${r.color}`}>{r.name}</span>
+                <span className={`om-proj act-proj act-proj-${r.color}`} title={r.name}>
+                  <span className="act-proj-name">{r.name}</span>
+                </span>
               </NavItem>
             ))}
           </NavGroup>

@@ -241,7 +241,11 @@ function RunsCard({ data, repo, status, loading }: { data: RunsList; repo: strin
           <span className="om-cond">
             <span className="om-cond-k">Repository</span>
             <span className="om-cond-op">is</span>
-            <span>{selectedRepo}</span>
+            <span className="act-cond-v">
+              <span className="act-clip" title={selectedRepo}>
+                {selectedRepo}
+              </span>
+            </span>
             <AppLink className="om-cond-x act-cond-x" href={runsHref("", selectedStatus)} aria-label="Clear repository filter">
               ×
             </AppLink>
