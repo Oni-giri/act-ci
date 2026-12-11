@@ -844,6 +844,138 @@ def test_cleared_shortened_empty_and_missing_logs_and_an_unknown_run(site: Seede
     _expect_http_error(watch, 404)
 
 
+def test_an_unknown_run_is_read_once_on_a_direct_load(site: Seeded, open_page: Any) -> None:
+    page, watch = open_page("about:blank")
+    reads: list[str] = []
+    page.on("request", lambda r: reads.append(r.url) if "/admin/api/runs/" in r.url else None)
+    page.goto(f"{site.url}/runs/run_doesnotexist")
+    page.get_by_role("alert").filter(has_text="Not found").wait_for()
+    page.wait_for_timeout(500)
+    assert reads == [f"{site.url}/admin/api/runs/run_doesnotexist"], reads
+    _expect_http_error(watch, 404)
+
+
+def test_plain_output_follows_the_order_steps_ran_across_jobs(site: Seeded, open_page: Any) -> None:
+    """As the Jinja page's combined log: parallel jobs interleave, as they ran."""
+    run_id = site.trigger(ref="parallel")
+    order = [("lint", "1", "Lint setup"), ("test", "1", "Test setup"), ("lint", "2", "Lint run"),
+             ("test", "2", "Test run")]
+    for job, step_id, name in order:
+        site.step(run_id, job, step_id, name, "passed", f"{name} output\n")
+    site.db.finish_run(run_id, status="passed", exit_code=0)
+    page, _ = open_page(f"{site.url}/runs/{run_id}", wait=re.compile("^alpha"))
+    page.get_by_role("radio", name="Plain output").click()
+    plain = page.get_by_role("region", name="Combined plain-text log")
+    heads = [f"=== [{job.title()} / {name}] ===" for job, _, name in order]
+    for head in heads:
+        expect(plain.locator("pre")).to_contain_text(head)
+    text = plain.locator("pre").inner_text()
+    assert [text.index(h) for h in heads] == sorted(text.index(h) for h in heads), text
+
+
+def test_leaving_run_details_stops_loading_its_logs(site: Seeded, open_page: Any) -> None:
+    """A big Plain output still loading when the user leaves: the request out is dropped, and
+    nothing more is asked for (it went on for 31 MiB before)."""
+    run_id = site.trigger(ref="leave")
+    big = "".join(f"step output line {i:06d} with some padding text here....\n" for i in range(18_000))
+    for i in range(12):
+        site.step(run_id, "build", str(i), f"S{i}", "passed", big)
+    site.db.finish_run(run_id, status="passed", exit_code=0)
+    page, _ = open_page(f"{site.url}/runs/{run_id}", wait=re.compile("^alpha"))
+    page.wait_for_timeout(500)
+
+    def slow(route: Any) -> None:
+        time.sleep(0.3)
+        try:
+            route.continue_()
+        except Exception:  # noqa: BLE001 (the page aborted it)
+            pass
+
+    page.route("**/admin/api/runs/*/logs?*", slow)
+    sent: list[float] = []
+    page.on("request", lambda r: sent.append(time.monotonic()) if "/logs?" in r.url else None)
+    page.get_by_role("radio", name="Plain output").click()
+    page.wait_for_timeout(700)
+    assert sent, "Plain output asked for no logs"
+    left = time.monotonic()
+    page.locator("nav[aria-label=Main]").get_by_role("link", name="API tokens").click()
+    page.wait_for_url("**/tokens")
+    page.wait_for_timeout(4_000)
+    after = [t for t in sent if t > left + 0.5]
+    assert after == [], f"{len(after)} log requests after leaving"
+    page.unroute("**/admin/api/runs/*/logs?*")
+
+
+def test_find_in_a_long_log_and_open_it_as_text(site: Seeded, open_page: Any) -> None:
+    """Long logs render only the lines in view, so the browser's own find can't see the rest:
+    Find in log searches every line, jumps to each match and highlights it; Open as text gives
+    the whole log as text/plain."""
+    run_id = site.trigger(ref="find")
+    lines = [f"{i:07d} " + "x" * 56 for i in range(30_000)]
+    lines[3] = "0000003 FIRST-NEEDLE <b>not markup</b>"
+    lines[12_000] = "0012000 a needle in the middle"
+    lines[25_000] = "0025000 LAST-NEEDLE and a needle"
+    site.step(run_id, "build", "1", "Huge", "passed", "\n".join(lines) + "\n")
+    site.step(run_id, "build", "2", "After", "passed", "after\n")
+    site.db.finish_run(run_id, status="passed", exit_code=0)
+    init = """
+      window.__long = [];
+      if (PerformanceObserver.supportedEntryTypes.includes('longtask'))
+        new PerformanceObserver((list) => { for (const e of list.getEntries()) window.__long.push(e.duration); })
+          .observe({ type: 'longtask', buffered: true });
+    """
+    page, _ = open_page(f"{site.url}/runs/{run_id}", init=init, wait=re.compile("^alpha"))
+    _toggle(page, "1").click()
+    step = _step(page, "1")
+    box = step.get_by_role("region", name="Log of Build / Huge")
+    box.locator(".act-log-line").first.wait_for()
+    box.evaluate("el => { el.scrollTop = el.scrollHeight; }")
+    page.wait_for_timeout(200)
+    # The browser's find can't see a line out of view.
+    assert "FIRST-NEEDLE" not in page.locator("body").inner_text()
+    page.evaluate("window.__long = []")
+    find = step.get_by_role("searchbox", name="Find in log")
+    find.fill("needle")
+    status = step.get_by_role("status").filter(has_text=re.compile(r"of|No matches"))
+    expect(status).to_have_text("1 of 3")
+    # Typing started at the bottom: the first match is the one at or after the top line in view,
+    # so it wraps to the first line.
+    now = box.locator(".act-log-now")
+    expect(now).to_have_text("0000003 FIRST-NEEDLE <b>not markup</b>")
+    assert now.locator("mark").first.inner_text() == "NEEDLE"
+    assert box.locator("b").count() == 0
+    assert box.evaluate("""el => { const r = el.querySelector('.act-log-now').getBoundingClientRect();
+        const b = el.getBoundingClientRect(); return r.top >= b.top && r.bottom <= b.bottom; }""")
+    find.press("Enter")
+    expect(status).to_have_text("2 of 3")
+    expect(now).to_contain_text("in the middle")
+    find.press("Shift+Enter")
+    find.press("Shift+Enter")
+    expect(status).to_have_text("3 of 3")
+    expect(now).to_contain_text("LAST-NEEDLE")
+    step.get_by_role("button", name="Next").click()
+    step.get_by_role("button", name="Next").click()
+    expect(status).to_have_text("2 of 3")
+    find.fill("nothing like this")
+    expect(status).to_have_text("No matches")
+    longest = max(page.evaluate("window.__long") or [0])
+    assert longest < 200, f"a task took {longest} ms"
+
+    # Open as text: the whole step as text/plain, never rendered as HTML.
+    with page.context.expect_page() as opened:
+        step.get_by_role("link", name="Open as text").click()
+    text_page = opened.value
+    text_page.wait_for_load_state()
+    assert text_page.url == f"{site.url}/admin/api/runs/{run_id}/log.txt?job_id=build&step_id=1"
+    body = text_page.locator("body").inner_text()
+    assert "0000003 FIRST-NEEDLE <b>not markup</b>" in body and "0025000 LAST-NEEDLE" in body
+    assert text_page.locator("b").count() == 0
+    response = text_page.request.get(text_page.url)
+    assert response.headers["content-type"] == "text/plain; charset=utf-8"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    text_page.close()
+
+
 def test_reused_run_offers_run_again(site: Seeded, open_page: Any) -> None:
     page, _ = open_page(f"{site.url}/runs/{site.ids['reused']}", wait=re.compile("^beta"))
     page.get_by_text("Reused result: nothing ran").wait_for()
@@ -945,6 +1077,24 @@ def test_a_live_update_of_1kb_in_a_2mib_step_is_small(site: Seeded, open_page: A
     new = bodies[before:]
     assert new and max(new) < 10 * 1024, new
     site.db.finish_run(run_id, status="cancelled")
+
+
+def test_slot_lifecycle_text_never_overlaps_on_a_phone(site: Seeded, open_page: Any) -> None:
+    """At 390 px the run ID wraps instead of running under the timestamp."""
+    page, _ = open_page(f"{site.url}/runs/{site.ids['running']}", viewport=PHONE, wait=re.compile("^alpha"))
+    page.get_by_role("list", name="Slot lifecycle").wait_for()
+    overlaps = page.evaluate("""() => [...document.querySelectorAll('[aria-label="Slot lifecycle"] li')].flatMap((li) => {
+        const leaves = [...li.querySelectorAll('*')].filter((e) => e.children.length === 0 && e.textContent.trim());
+        const boxes = leaves.map((e) => [e.textContent.trim().slice(0, 24), e.getBoundingClientRect()]);
+        const out = [];
+        for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+          const [n, a] = boxes[i], [m, b] = boxes[j];
+          if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) out.push(n + ' X ' + m);
+        }
+        return out;
+      })""")
+    assert overlaps == []
+    _no_sideways_scroll(page)
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
