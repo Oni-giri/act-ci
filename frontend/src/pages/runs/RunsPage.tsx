@@ -11,7 +11,7 @@ import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
 import { usePageTitle } from "../../lib/page";
 import { plural, ratioWidths, statusGlyph, statusLabel, triggeredBy, isActive } from "../../lib/runFormat";
-import { runHref, runsHref, runsOffset, useCancelRun, useRuns, useSetDrain, type Run, type RunsList } from "../../lib/runs";
+import { runHref, runsHref, runsCursor, useCancelRun, useRuns, useSetDrain, type Run, type RunsList } from "../../lib/runs";
 import { openSearch } from "../../lib/search";
 import { dialogOpen, isTypingTarget } from "../../lib/shortcuts";
 import { cx, IconIssues, IconSearch, Kbd, Select, StatusTabs, type Status, type TabItem } from "../../omakase";
@@ -44,7 +44,7 @@ export function Component() {
   const [params] = useSearchParams();
   const repo = params.get("repo")?.trim() ?? "";
   const status = params.get("status")?.trim() ?? "";
-  const runs = useRuns(repo, status, runsOffset(params));
+  const runs = useRuns(repo, status, runsCursor(params));
   const refreshError = useRefreshError(runs);
   const [triggerOpen, setTriggerOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);

@@ -46,6 +46,13 @@ def _rows(page: Any) -> int:
     return page.locator("table.act-runs-table tbody tr").count()
 
 
+def _newest(site: Seeded, n: int) -> str:
+    """The id of the n-th newest run: the last on its page of the runs list."""
+    with site.db.connection() as conn:
+        return conn.execute("SELECT id FROM runs ORDER BY created_at DESC, rowid DESC LIMIT 1 OFFSET ?",
+                            (n - 1,)).fetchone()[0]
+
+
 def _visible_and_clickable(page: Any, locator: Any) -> None:
     """Fully in the window, and the element a click there reaches."""
     assert locator.evaluate("""el => {
@@ -72,7 +79,7 @@ def test_the_runs_list_pages_through_every_run_the_tabs_and_sidebar_count(site: 
     expect(pager.get_by_role("status")).to_have_text(f"Showing 1–100 of {total} runs")
     assert pager.get_by_role("link", name="Newer").count() == 0
     pager.get_by_role("link", name="Older").click()
-    page.wait_for_url(re.compile(r"/runs\?offset=100$"))
+    page.wait_for_url(f"**/runs?before={_newest(site, 100)}")
     expect(pager.get_by_role("status")).to_have_text(f"Showing 101–200 of {total} runs")
     pager.get_by_role("link", name="Older").click()
     expect(pager.get_by_role("status")).to_have_text(f"Showing 201–{total} of {total} runs")
@@ -83,7 +90,7 @@ def test_the_runs_list_pages_through_every_run_the_tabs_and_sidebar_count(site: 
     page.go_back()
     expect(pager.get_by_role("status")).to_have_text(f"Showing 101–200 of {total} runs")
     # A filter starts from its first page.
-    page.goto(f"{site.url}/runs?offset=200&repo=beta")
+    page.goto(f"{site.url}/runs?before={site.ids['colours']}&repo=beta")
     page.get_by_text("Nothing this far back: 1 run matches").wait_for()
     page.get_by_role("navigation", name="Runs pages").get_by_role("link", name="Newer").click()
     page.wait_for_url(re.compile(r"/runs\?repo=beta$"))
@@ -92,7 +99,7 @@ def test_the_runs_list_pages_through_every_run_the_tabs_and_sidebar_count(site: 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_the_pager_fits_and_its_links_can_be_clicked_at_every_width(site: Seeded, open_page: Any, scheme: str) -> None:
-    page, _ = open_page(f"{site.url}/runs?offset=100", scheme=scheme, wait="Workflow runs")
+    page, _ = open_page(f"{site.url}/runs?before={_newest(site, 100)}", scheme=scheme, wait="Workflow runs")
     pager = page.get_by_role("navigation", name="Runs pages")
     expect(pager.get_by_role("status")).to_have_text(re.compile("^Showing 101–200"))
     for width in WIDTHS:

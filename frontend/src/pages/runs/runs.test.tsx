@@ -199,23 +199,23 @@ describe("Runs: pages", () => {
   const pager = () => document.querySelector<HTMLElement>('nav[aria-label="Runs pages"]');
   const link = (text: string) => [...(pager()?.querySelectorAll("a") ?? [])].find((a) => a.textContent === text);
 
-  it("says which runs it shows and links Older and Newer, below the table", async () => {
+  it("says which runs it shows and links Older and Newer from its own runs, below the table", async () => {
     server(() => undefined, {
-      runs: () => ({ ...list(many(100)), selected_status: "passed", total: 1234, tab_total: 2000, offset: 100 }),
+      runs: () => ({ ...list(many(100, 200)), selected_status: "passed", total: 1234, tab_total: 2000, offset: 200 }),
     });
-    await render("/runs?status=passed&offset=100");
-    expect(sent("GET", "/admin/api/runs?status=passed&offset=100")).toHaveLength(1);
+    await render("/runs?status=passed&before=run_199");
+    expect(sent("GET", "/admin/api/runs?status=passed&before=run_199")).toHaveLength(1);
     const nav = pager()!;
-    expect(nav.querySelector('[role="status"]')!.textContent).toBe(`Showing 101–200 of ${(1234).toLocaleString()} runs`);
-    expect(link("Newer")!.getAttribute("href")).toBe("/runs?status=passed");
-    expect(link("Older")!.getAttribute("href")).toBe("/runs?status=passed&offset=200");
+    expect(nav.querySelector('[role="status"]')!.textContent).toBe(`Showing 201–300 of ${(1234).toLocaleString()} runs`);
+    expect(link("Newer")!.getAttribute("href")).toBe("/runs?status=passed&after=run_200");
+    expect(link("Older")!.getAttribute("href")).toBe("/runs?status=passed&before=run_299");
     // Below the table, above the keyboard hints.
     const table = document.querySelector("table.act-runs-table")!;
     expect(table.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(nav.nextElementSibling?.className).toBe("act-runs-foot");
   });
 
-  it("has no pager when every run fits on one page, and only Newer on the last", async () => {
+  it("has no pager when every run fits on one page; Newer within a page of the top goes to the first page", async () => {
     server(() => undefined, { runs: () => list(many(3)) });
     await render("/runs");
     expect(pager()).toBeNull();
@@ -223,31 +223,32 @@ describe("Runs: pages", () => {
     root = null;
     container?.remove();
     server(() => undefined, { runs: () => ({ ...list(many(20, 100)), total: 120, offset: 100 }) });
-    await render("/runs?offset=100");
+    await render("/runs?before=run_99");
     expect(pager()!.querySelector('[role="status"]')!.textContent).toBe("Showing 101–120 of 120 runs");
     expect(link("Older")).toBeUndefined();
     expect(link("Newer")!.getAttribute("href")).toBe("/runs");
   });
 
-  it("only the first page refreshes: older pages stay still while you read them", async () => {
-    server(() => undefined, { runs: () => ({ ...list(many(100, 100)), total: 300, offset: 100 }) });
-    await render("/runs?offset=100");
-    await settle(65_000);
-    expect(sent("GET", "/admin/api/runs?offset=100")).toHaveLength(1);
-    await act(async () => root!.unmount());
-    root = null;
-    container?.remove();
-    server(() => undefined, { runs: () => ({ ...list(many(100)), total: 300 }) });
-    await render("/runs");
-    await settle(65_000);
-    expect(sent("GET", "/admin/api/runs").length).toBeGreaterThan(1);
+  it("an older page refreshes too: its runs stay put, their status follows", async () => {
+    let status: Run["status"] = "running";
+    server(() => undefined, {
+      runs: () => ({ ...list([run({ id: "run_150", status }), ...many(99, 151)]), total: 300, offset: 150 }),
+    });
+    await render("/runs?before=run_149");
+    const row = () => document.querySelector("table.act-runs-table tbody tr")!.textContent;
+    expect(row()).toContain("Running");
+    status = "passed";
+    await settle(6_000);
+    expect(sent("GET", "/admin/api/runs?before=run_149").length).toBeGreaterThan(1);
+    expect(row()).toContain("Passed");
+    expect(row()).toContain("run_150");
   });
 
   it("past the last run, says so and links back", async () => {
-    server(() => undefined, { runs: () => ({ ...list([]), total: 120, offset: 900 }) });
-    await render("/runs?offset=900");
+    server(() => undefined, { runs: () => ({ ...list([]), total: 120, offset: 120 }) });
+    await render("/runs?before=run_x");
     expect(pager()!.querySelector('[role="status"]')!.textContent).toBe("Nothing this far back: 120 runs match");
-    expect(link("Newer")!.getAttribute("href")).toBe("/runs?offset=20");
+    expect(link("Newer")!.getAttribute("href")).toBe("/runs");
     expect(document.querySelector(".om-empty")).toBeNull();
   });
 });

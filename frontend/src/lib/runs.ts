@@ -37,26 +37,38 @@ export type RunsFilter = RunsList["selected_status"];
 export const RUNS_ACTIVE_POLL_MS = 5_000;
 export const RUNS_IDLE_POLL_MS = 30_000;
 
-/** The filters and the page as they go in the URL and the request: blanks and 0 left out. */
-export function runsSearch(repo: string, status: string, offset = 0): string {
+/** A page of runs: the newest before one run, or the oldest after one. None: the first page. */
+export type RunsCursor = { before: string } | { after: string } | null;
+
+/** As long as the server takes a run id in a cursor. */
+const MAX_CURSOR_CHARS = 64;
+
+/** The filters and the page as they go in the URL and the request: blanks left out. */
+export function runsSearch(repo: string, status: string, cursor: RunsCursor = null): string {
   const params = new URLSearchParams();
   if (repo) params.set("repo", repo);
   if (status) params.set("status", status);
-  if (offset > 0) params.set("offset", String(offset));
+  if (cursor && "before" in cursor) params.set("before", cursor.before);
+  else if (cursor) params.set("after", cursor.after);
   const text = params.toString();
   return text ? `?${text}` : "";
 }
 
-/** The Runs page's address for these filters, from its first page unless `offset` says. */
-export function runsHref(repo: string, status: string, offset = 0): string {
-  return `/runs${runsSearch(repo, status, offset)}`;
+/** The Runs page's address for these filters, from its first page unless `cursor` says. */
+export function runsHref(repo: string, status: string, cursor: RunsCursor = null): string {
+  return `/runs${runsSearch(repo, status, cursor)}`;
 }
 
-/** The address's `offset`: a whole number of runs to skip, else 0 (the first page). */
-export function runsOffset(params: URLSearchParams): number {
-  const raw = params.get("offset")?.trim() ?? "";
-  if (!/^\d{1,15}$/.test(raw)) return 0;
-  return Number(raw);
+/** The address's page: `before` or `after` a run id, else the first page. */
+export function runsCursor(params: URLSearchParams): RunsCursor {
+  const at = (name: string) => {
+    const raw = params.get(name)?.trim() ?? "";
+    return raw && raw.length <= MAX_CURSOR_CHARS ? raw : null;
+  };
+  const before = at("before");
+  if (before) return { before };
+  const after = at("after");
+  return after ? { after } : null;
 }
 
 export function runHref(runId: string): string {
@@ -73,8 +85,8 @@ export function runsPollMs(data: RunsList | undefined): number {
   return runsAreActive(data) ? RUNS_ACTIVE_POLL_MS : RUNS_IDLE_POLL_MS;
 }
 
-export function runsQuery(repo: string, status: string, offset = 0) {
-  const path = `/runs${runsSearch(repo, status, offset)}`;
+export function runsQuery(repo: string, status: string, cursor: RunsCursor = null) {
+  const path = `/runs${runsSearch(repo, status, cursor)}`;
   const base = queryOptions({
     queryKey: ["admin-api", path] as const,
     queryFn: whileSignedIn(({ signal }) => apiRequest<RunsList>(path, { signal })),
@@ -83,17 +95,11 @@ export function runsQuery(repo: string, status: string, offset = 0) {
 }
 
 /**
- * One page of runs. Only the first page refreshes: older pages are counted from the newest run,
- * so each new run would move their rows under the reader. They stay still (as Activity's older
- * pages do), and actions on them still refresh them.
+ * One page of runs. Every page refreshes: an older page is the runs before (or after) one run,
+ * so new runs never move its rows, while their status and times stay live.
  */
-export function useRuns(repo: string, status: string, offset = 0) {
-  const query = runsQuery(repo, status, offset);
-  return useQuery({
-    ...query,
-    refetchInterval: offset === 0 ? query.refetchInterval : false,
-    placeholderData: (previous) => previous,
-  });
+export function useRuns(repo: string, status: string, cursor: RunsCursor = null) {
+  return useQuery({ ...runsQuery(repo, status, cursor), placeholderData: (previous) => previous });
 }
 
 /** Cached run lists and run details; with `everything`, reports and actions too. */

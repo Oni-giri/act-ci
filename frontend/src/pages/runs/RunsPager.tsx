@@ -7,7 +7,7 @@ import { formatCount, plural } from "../../lib/runFormat";
 import { runsHref, type RunsList } from "../../lib/runs";
 
 /**
- * From the page the server answered (data.offset, data.limit), never from the address alone:
+ * From the page the server answered (its runs, data.offset, data.limit), never the address alone:
  * while the next page loads, the last one is still shown. Focus stays in the pager when the link
  * that was used goes (first or last page), and the new range is announced.
  */
@@ -18,8 +18,11 @@ export function RunsPager({ data, loading }: { data: RunsList; loading: boolean 
   const last = offset + shown;
   const repo = data.selected_repo;
   const status = data.selected_status;
-  const newer = offset > 0 ? runsHref(repo, status, Math.max(0, Math.min(offset, total) - limit)) : null;
-  const older = shown > 0 && last < total ? runsHref(repo, status, last) : null;
+  // Within a page of the top, Newer is the first page, so it lines up with the newest run.
+  const top = data.runs[0];
+  const newer = offset <= 0 ? null : !top || offset <= limit ? runsHref(repo, status) : runsHref(repo, status, { after: top.id });
+  const bottom = data.runs[shown - 1];
+  const older = bottom && last < total ? runsHref(repo, status, { before: bottom.id }) : null;
   const note = useRef<HTMLSpanElement>(null);
   const used = useRef(false);
   useEffect(() => {

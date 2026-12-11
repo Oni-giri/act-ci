@@ -264,7 +264,7 @@
           "admin-api"
         ],
         "summary": "Admin Runs",
-        "description": "The Runs page: one page of runs, tab counts, Needs you, step results and the queue (sync:\na worker thread). Polled every 5 s while a run is active, else every 30 s. Reads no logs.",
+        "description": "The Runs page: one page of runs (from the run ``before`` or ``after`` it), tab counts, Needs you, step results and the queue (sync:\na worker thread). Polled every 5 s while a run is active, else every 30 s. Reads no logs.",
         "operationId": "admin_runs",
         "parameters": [
           {
@@ -302,15 +302,37 @@
             }
           },
           {
-            "name": "offset",
+            "name": "before",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "maximum": 4611686018427387904,
-              "minimum": 0,
-              "default": 0,
-              "title": "Offset"
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
             }
           }
         ],
@@ -4247,7 +4269,7 @@
             },
             "type": "array",
             "title": "Runs",
-            "description": "One page of the runs that match the filters, newest first: `limit` at most, from `offset`."
+            "description": "One page of the runs that match the filters, newest first: `limit` at most, the newest before the run `before`, or the oldest after the run `after`."
           },
           "repos": {
             "items": {
@@ -4304,7 +4326,7 @@
           "offset": {
             "type": "integer",
             "title": "Offset",
-            "description": "Where this page starts among them."
+            "description": "How many of them are newer than this page's first run."
           },
           "limit": {
             "type": "integer",
