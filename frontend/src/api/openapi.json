@@ -264,7 +264,7 @@
           "admin-api"
         ],
         "summary": "Admin Runs",
-        "description": "The Runs page: runs, tab counts, Needs you, step results and the queue (sync: a worker\nthread). Polled every 5 s while a run is active, else every 30 s. Reads no logs.",
+        "description": "The Runs page: one page of runs (from the run ``before`` or ``after`` it), tab counts, Needs you, step results and the queue (sync:\na worker thread). Polled every 5 s while a run is active, else every 30 s. Reads no logs.",
         "operationId": "admin_runs",
         "parameters": [
           {
@@ -299,6 +299,40 @@
                 }
               ],
               "title": "Status"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
             }
           }
         ],
@@ -4235,7 +4269,7 @@
             },
             "type": "array",
             "title": "Runs",
-            "description": "The newest 100 runs that match the filters."
+            "description": "One page of the runs that match the filters, newest first: `limit` at most, the newest before the run `before`, or the oldest after the run `after`."
           },
           "repos": {
             "items": {
@@ -4267,21 +4301,37 @@
           },
           "tab_counts": {
             "$ref": "#/components/schemas/RunTabCounts",
-            "description": "Among the newest 200 runs of the selected repo."
+            "description": "Every run of the selected repo, by status."
           },
           "tab_total": {
             "type": "integer",
-            "title": "Tab Total"
+            "title": "Tab Total",
+            "description": "Every run of the selected repo."
           },
           "attention_count": {
             "type": "integer",
             "title": "Attention Count",
-            "description": "Runs that need you, among the same 200."
+            "description": "Runs that need you, among the newest 500 of the selected repo."
           },
           "attention_has_failed": {
             "type": "boolean",
             "title": "Attention Has Failed",
             "description": "True when one of them failed or timed out: show the count, in red."
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "How many runs match the filters: the selected tab's count."
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset",
+            "description": "How many of them are newer than this page's first run."
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit",
+            "description": "The most runs a page has."
           },
           "step_summaries": {
             "additionalProperties": {
@@ -4305,6 +4355,9 @@
           "tab_total",
           "attention_count",
           "attention_has_failed",
+          "total",
+          "offset",
+          "limit",
           "step_summaries",
           "queue"
         ],
@@ -6427,7 +6480,7 @@
           "runs": {
             "type": "integer",
             "title": "Runs",
-            "description": "Runs counted: the newest 500 at most."
+            "description": "Every run."
           },
           "needs_you": {
             "type": "integer",
@@ -6485,7 +6538,7 @@
           "run_count": {
             "type": "integer",
             "title": "Run Count",
-            "description": "Its runs among the newest 500."
+            "description": "All its runs."
           }
         },
         "type": "object",

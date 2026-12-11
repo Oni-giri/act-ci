@@ -365,3 +365,58 @@ describe("Run details: resources", () => {
     expect(prop(res, "Peak RAM incl. cache")).toBe("512.0 MB");
   });
 });
+
+describe("Run details: times and counts", () => {
+  const base = { jobs: [], replacement_workflow: null, masker_tag: "m" };
+
+  it("shows Slot lifecycle and artifact expiry times like the rest of the app, with the exact time in <time>", async () => {
+    server({
+      details: { ...base, run: run({ created_at: "2026-12-11T10:54:03.211525Z", started_at: "2026-12-11T10:54:04.5Z", finished_at: "2026-12-11T10:55:00.000001Z" }) },
+      report: {
+        ...emptyReport(),
+        artifacts: {
+          ...emptyReport().artifacts,
+          keeping_enabled: true,
+          kept_at: "2026-12-11T10:55:00Z",
+          expires_at: "2026-12-18T11:44:06.696839Z",
+          total_bytes: 2048,
+          files: [{ id: 1, artifact: "dist", path: "a.txt", size_bytes: 2048, download_url: "/x" }],
+        },
+      } as RunReport,
+    });
+    await render("/runs/run_a");
+    const slot = document.querySelector<HTMLElement>('ol[aria-label="Slot lifecycle"]')!;
+    const times = [...slot.querySelectorAll("time")];
+    expect(times.map((t) => t.textContent)).toEqual(["2026-12-11 10:54 UTC", "2026-12-11 10:54 UTC", "2026-12-11 10:55 UTC"]);
+    expect(times[0]!.getAttribute("datetime")).toBe("2026-12-11T10:54:03.211525Z");
+    expect(slot.textContent).not.toContain(".211525");
+    const artifacts = document.querySelector<HTMLElement>('section[aria-label="Artifacts"]')!;
+    const expiry = artifacts.querySelector(".om-card-h time")!;
+    expect(expiry.textContent).toBe("2026-12-18 11:44 UTC");
+    expect(expiry.getAttribute("datetime")).toBe("2026-12-18T11:44:06.696839Z");
+    expect(artifacts.querySelector(".om-card-h")!.textContent).toContain("2.0 KB · deleted after 2026-12-18 11:44 UTC");
+  });
+
+  it("a running run's Timing counts up each second", async () => {
+    server({ details: { ...base, run: run({ status: "running", started_at: "2026-12-10T11:59:50Z", finished_at: null, duration_seconds: null }) } });
+    await render("/runs/run_a");
+    const value = () => rail().querySelector(".om-stat .om-stat-v")!.textContent;
+    const first = value();
+    expect(first).toMatch(/^1\d s$/);
+    await settle(2_000);
+    expect(Number(value()!.split(" ")[0])).toBe(Number(first!.split(" ")[0]) + 2);
+  });
+
+  it("says 1 sample, not 1 samples", async () => {
+    server({
+      details: {
+        ...base,
+        run: run({
+          resources: { slot_id: "slot-0", sample_count: 1, measurement_source: "docker_stats", sampled: true, oom_killed: false, peak_ram_bytes: MB },
+        } as Partial<Run>),
+      },
+    });
+    await render("/runs/run_a");
+    expect(usage()!.textContent).toContain("Sampled via sidecar Docker API (1 sample);");
+  });
+});

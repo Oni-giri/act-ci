@@ -40,6 +40,8 @@ from act_ci.service import CiService
 # The age the Clear old logs dialog selects first.
 DEFAULT_LOG_RETENTION_DAYS = 30
 MAX_FILTER_CHARS = 256
+# Run IDs are "run_" and 16 hex digits; a cursor is one.
+MAX_RUN_ID_CHARS = 64
 
 router = new_admin_api_router()
 
@@ -70,11 +72,13 @@ def admin_runs(
     request: Request,
     repo: str | None = Query(default=None, max_length=MAX_FILTER_CHARS),
     status: str | None = Query(default=None, max_length=MAX_FILTER_CHARS),
+    before: str | None = Query(default=None, max_length=MAX_RUN_ID_CHARS),
+    after: str | None = Query(default=None, max_length=MAX_RUN_ID_CHARS),
 ) -> Response:
-    """The Runs page: runs, tab counts, Needs you, step results and the queue (sync: a worker
-    thread). Polled every 5 s while a run is active, else every 30 s. Reads no logs."""
+    """The Runs page: one page of runs (from the run ``before`` or ``after`` it), tab counts, Needs you, step results and the queue (sync:
+    a worker thread). Polled every 5 s while a run is active, else every 30 s. Reads no logs."""
     svc = _svc(request)
-    data = runs_list(svc, ADMIN_PRINCIPAL, repo, status)
+    data = runs_list(svc, ADMIN_PRINCIPAL, repo, status, before=before or None, after=after or None)
     return json_response(
         {
             "runs": [r.model_dump() for r in data.runs],
@@ -85,6 +89,9 @@ def admin_runs(
             "tab_total": data.tab_total,
             "attention_count": data.attention_count,
             "attention_has_failed": data.attention_has_failed,
+            "total": data.total,
+            "offset": data.offset,
+            "limit": data.limit,
             "step_summaries": {
                 run_id: {"passed": s.passed, "failed": s.failed, "total": s.total}
                 for run_id, s in data.step_summaries.items()

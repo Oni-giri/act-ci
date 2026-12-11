@@ -67,6 +67,19 @@
   align-items: center;
   justify-content: center;
   text-decoration: none;
+  flex: none;
+}
+
+/* A filter chip fits the row: a long repo name is cut with an ellipsis (the select above has it
+   whole), and the × keeps its 30 px. */
+.act-filters .om-cond {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.act-cond-v {
+  min-width: 0;
 }
 
 .act-reset {
@@ -426,11 +439,42 @@
 .act-slot {
   padding-top: 8px;
   padding-bottom: 8px;
+  container-type: inline-size;
+}
+
+/* In a narrow card (phones), each step's time goes under its sentence instead of squeezing it. */
+@container (max-width: 440px) {
+  .act-slot .om-step {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .act-slot .om-step-t {
+    flex: 1 0 100%;
+    margin-left: 0;
+    padding-left: 24px; /* the mark (14 px) and the gap (10 px) */
+    box-sizing: border-box;
+  }
 }
 
 /* The run ID wraps rather than running under the timestamp on phones. */
 .act-slot .om-mono {
   overflow-wrap: anywhere;
+}
+
+.act-slot-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.act-slot-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.act-slot .om-step-t {
+  white-space: nowrap;
 }
 
 /* Steps: a disclosure button per step (open steps load their logs). */
@@ -539,7 +583,8 @@
   color: var(--ink-subtle);
 }
 
-.act-log-long {
+.act-log-long,
+.act-log-short {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -552,8 +597,10 @@
   flex-wrap: wrap;
 }
 
+/* The hint keeps a readable width: on a phone the buttons go to the next line instead. */
 .act-log-bar .om-hint {
-  flex: 1;
+  flex: 1 1 16em;
+  min-width: 0;
 }
 
 .act-log-box {
@@ -643,4 +690,241 @@
   .act-run-rail {
     position: static;
   }
+}
+
+/* Below the runs list: which runs it shows, Newer and Older. */
+.act-runs-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.act-runs-pager-note {
+  min-width: 0;
+}
+
+.act-runs-pager-note:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.act-runs-pager-links {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* Terminal colours in logs (lib/ansi.ts), readable on the log's background in both themes. */
+.act-log-pre,
+.act-log-box {
+  --act-ansi-0: #27272a;
+  --act-ansi-1: #b91c1c;
+  --act-ansi-2: #15803d;
+  --act-ansi-3: #a16207;
+  --act-ansi-4: #1d4ed8;
+  --act-ansi-5: #a21caf;
+  --act-ansi-6: #0e7490;
+  --act-ansi-7: #52525b;
+  --act-ansi-8: #71717a;
+  --act-ansi-9: #be123c;
+  --act-ansi-10: #047857;
+  --act-ansi-11: #92400e;
+  --act-ansi-12: #2563eb;
+  --act-ansi-13: #9333ea;
+  --act-ansi-14: #0f766e;
+  --act-ansi-15: #3f3f46;
+}
+
+[data-theme="dark"] .act-log-pre,
+[data-theme="dark"] .act-log-box {
+  --act-ansi-0: #8d8d96;
+  --act-ansi-1: #f87171;
+  --act-ansi-2: #4ade80;
+  --act-ansi-3: #facc15;
+  --act-ansi-4: #60a5fa;
+  --act-ansi-5: #e879f9;
+  --act-ansi-6: #22d3ee;
+  --act-ansi-7: #d4d4d8;
+  --act-ansi-8: #a1a1aa;
+  --act-ansi-9: #fca5a5;
+  --act-ansi-10: #86efac;
+  --act-ansi-11: #fde047;
+  --act-ansi-12: #93c5fd;
+  --act-ansi-13: #f0abfc;
+  --act-ansi-14: #67e8f9;
+  --act-ansi-15: #fafafa;
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-theme="auto"] .act-log-pre,
+  [data-theme="auto"] .act-log-box {
+    --act-ansi-0: #8d8d96;
+    --act-ansi-1: #f87171;
+    --act-ansi-2: #4ade80;
+    --act-ansi-3: #facc15;
+    --act-ansi-4: #60a5fa;
+    --act-ansi-5: #e879f9;
+    --act-ansi-6: #22d3ee;
+    --act-ansi-7: #d4d4d8;
+    --act-ansi-8: #a1a1aa;
+    --act-ansi-9: #fca5a5;
+    --act-ansi-10: #86efac;
+    --act-ansi-11: #fde047;
+    --act-ansi-12: #93c5fd;
+    --act-ansi-13: #f0abfc;
+    --act-ansi-14: #67e8f9;
+    --act-ansi-15: #fafafa;
+  }
+}
+.act-ansi-f0 {
+  color: var(--act-ansi-0);
+}
+
+.act-ansi-f1 {
+  color: var(--act-ansi-1);
+}
+
+.act-ansi-f2 {
+  color: var(--act-ansi-2);
+}
+
+.act-ansi-f3 {
+  color: var(--act-ansi-3);
+}
+
+.act-ansi-f4 {
+  color: var(--act-ansi-4);
+}
+
+.act-ansi-f5 {
+  color: var(--act-ansi-5);
+}
+
+.act-ansi-f6 {
+  color: var(--act-ansi-6);
+}
+
+.act-ansi-f7 {
+  color: var(--act-ansi-7);
+}
+
+.act-ansi-f8 {
+  color: var(--act-ansi-8);
+}
+
+.act-ansi-f9 {
+  color: var(--act-ansi-9);
+}
+
+.act-ansi-f10 {
+  color: var(--act-ansi-10);
+}
+
+.act-ansi-f11 {
+  color: var(--act-ansi-11);
+}
+
+.act-ansi-f12 {
+  color: var(--act-ansi-12);
+}
+
+.act-ansi-f13 {
+  color: var(--act-ansi-13);
+}
+
+.act-ansi-f14 {
+  color: var(--act-ansi-14);
+}
+
+.act-ansi-f15 {
+  color: var(--act-ansi-15);
+}
+
+.act-ansi-g0 {
+  background: color-mix(in srgb, var(--act-ansi-0) 22%, transparent);
+}
+
+.act-ansi-g1 {
+  background: color-mix(in srgb, var(--act-ansi-1) 22%, transparent);
+}
+
+.act-ansi-g2 {
+  background: color-mix(in srgb, var(--act-ansi-2) 22%, transparent);
+}
+
+.act-ansi-g3 {
+  background: color-mix(in srgb, var(--act-ansi-3) 22%, transparent);
+}
+
+.act-ansi-g4 {
+  background: color-mix(in srgb, var(--act-ansi-4) 22%, transparent);
+}
+
+.act-ansi-g5 {
+  background: color-mix(in srgb, var(--act-ansi-5) 22%, transparent);
+}
+
+.act-ansi-g6 {
+  background: color-mix(in srgb, var(--act-ansi-6) 22%, transparent);
+}
+
+.act-ansi-g7 {
+  background: color-mix(in srgb, var(--act-ansi-7) 22%, transparent);
+}
+
+.act-ansi-g8 {
+  background: color-mix(in srgb, var(--act-ansi-8) 22%, transparent);
+}
+
+.act-ansi-g9 {
+  background: color-mix(in srgb, var(--act-ansi-9) 22%, transparent);
+}
+
+.act-ansi-g10 {
+  background: color-mix(in srgb, var(--act-ansi-10) 22%, transparent);
+}
+
+.act-ansi-g11 {
+  background: color-mix(in srgb, var(--act-ansi-11) 22%, transparent);
+}
+
+.act-ansi-g12 {
+  background: color-mix(in srgb, var(--act-ansi-12) 22%, transparent);
+}
+
+.act-ansi-g13 {
+  background: color-mix(in srgb, var(--act-ansi-13) 22%, transparent);
+}
+
+.act-ansi-g14 {
+  background: color-mix(in srgb, var(--act-ansi-14) 22%, transparent);
+}
+
+.act-ansi-g15 {
+  background: color-mix(in srgb, var(--act-ansi-15) 22%, transparent);
+}
+
+.act-ansi-b {
+  font-weight: 700;
+}
+
+.act-ansi-d {
+  opacity: 0.7;
+}
+
+.act-ansi-i {
+  font-style: italic;
+}
+
+.act-ansi-u {
+  text-decoration: underline;
+}
+
+/* "Copied" for a moment after Copy log. */
+.act-log-copy[data-copied="done"] {
+  color: var(--text-success);
 }
