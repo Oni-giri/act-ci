@@ -732,6 +732,122 @@ def test_job_status_comes_from_step_metadata(client: TestClient) -> None:
     } == {"a": "running", "b": "failed", "c": "skipped", "d": "cancelled", "e": "passed"}
 
 
+def test_steps_carry_the_order_they_ran_in_across_jobs(client: TestClient) -> None:
+    """Plain output follows the order steps started, across jobs, as the Jinja page's combined
+    log did (``list_run_steps`` by ``seq``); run details group them by job, so each has its seq."""
+    run_id = _add_run(client.app)
+    order = [("a", "a1"), ("b", "b1"), ("a", "a2"), ("c", "c1"), ("b", "b2")]
+    for job, step in order:
+        _write(client.app, run_id, f"{step}\n", job=job, step=step, status="passed")
+    data = client.get(f"/admin/api/runs/{run_id}").json()
+    steps = [s for j in data["jobs"] for s in j["steps"]]
+    assert [s["step_id"] for s in steps] == ["a1", "a2", "b1", "b2", "c1"]
+    by_seq = sorted(steps, key=lambda s: s["seq"])
+    assert [(s["job_id"], s["step_id"]) for s in by_seq] == order
+    assert len({s["seq"] for s in steps}) == len(order)
+
+
+def test_open_as_text_serves_a_step_or_the_whole_run_as_masked_plain_text(client: TestClient) -> None:
+    """"Open as text" (long logs): the browser's own find and save work on it. Never HTML."""
+    run_id = _add_run(client.app)
+    for job, step, text in [("a", "a1", f"one {SECRET}\n"), ("b", "b1", "<script>alert(1)</script>\n"),
+                            ("a", "a2", "two\n"), ("b", "b2", "")]:
+        client.app.state.service.db.upsert_step_log(
+            run_id, job_id=job, job_name=f"Job {job.upper()} {SECRET}", step_id=step,
+            step_name=f"Step {step}", status="passed", append_text=text,
+        )
+    one = client.get(f"/admin/api/runs/{run_id}/log.txt", params={"job_id": "a", "step_id": "a1"})
+    assert one.status_code == 200
+    assert one.text == "one ***\n" == _full_read(client.app, run_id, "a1", "a")
+    for resp in (one, client.get(f"/admin/api/runs/{run_id}/log.txt")):
+        assert resp.headers["content-type"] == "text/plain; charset=utf-8"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        assert resp.headers["cache-control"] == "no-store"
+        assert resp.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    # The whole run: Plain output's text, in the order the steps ran, across jobs.
+    whole = client.get(f"/admin/api/runs/{run_id}/log.txt").text
+    assert whole == (
+        "=== [Job A *** / Step a1] ===\none ***\n\n"
+        "=== [Job B *** / Step b1] ===\n<script>alert(1)</script>\n\n"
+        "=== [Job A *** / Step a2] ===\ntwo\n"
+    )
+    assert SECRET not in whole
+    missing = client.get(f"/admin/api/runs/{run_id}/log.txt", params={"job_id": "a", "step_id": "nope"})
+    assert (missing.status_code, missing.json()["code"]) == (404, "not_found")
+    assert client.get("/admin/api/runs/run_missing/log.txt").status_code == 404
+    half = client.get(f"/admin/api/runs/{run_id}/log.txt", params={"job_id": "a"})
+    assert (half.status_code, half.json()["code"]) == (422, "invalid_request")
+
+
+def test_the_whole_run_as_text_is_streamed_one_step_at_a_time(client: TestClient) -> None:
+    """A run's whole log can be hundreds of MiB: it's read, masked and sent a step at a time, so
+    memory stays about one step's, not the whole log twice."""
+    import tracemalloc
+
+    run_id = _add_run(client.app)
+    step_text = (f"x{SECRET}" + "y" * 1000 + "\n") * 1000  # about 1 MiB each
+    for i in range(8):
+        _write(client.app, run_id, step_text, step=f"s{i}", status="passed")
+    resp = client.get(f"/admin/api/runs/{run_id}/log.txt")
+    assert resp.status_code == 200
+    assert "content-length" not in resp.headers  # streamed
+    assert SECRET not in resp.text and resp.text.count("=== [Build / Step s") == 8
+    plan = live_logs.run_log_text(client.app.state.service, run_id)
+    tracemalloc.start()
+    try:
+        sent = 0
+        for step in plan.steps:
+            sent += len(plan.piece(step))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert sent > 8 * len(step_text) * 0.9
+    assert peak < 4 * len(step_text), f"peak {peak} for steps of {len(step_text)}"
+
+
+def test_a_read_failing_partway_through_the_streamed_log_is_marked_and_logged(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Once the text is streaming, an error can't become a 500: the cut must show in the text
+    (the browser would show a dropped stream as the whole log), and the server logs it."""
+    run_id = _add_run(client.app)
+    for i in range(6):
+        _write(client.app, run_id, f"output of step {i}\n", step=f"s{i}", status="passed")
+    real = live_logs.RunLogText.piece
+
+    def piece(self: live_logs.RunLogText, step: dict[str, Any]) -> str:
+        if step["step_id"] == "s3":
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(self, step)
+
+    monkeypatch.setattr(live_logs.RunLogText, "piece", piece)
+    with caplog.at_level("ERROR"):
+        resp = client.get(f"/admin/api/runs/{run_id}/log.txt")
+    assert resp.status_code == 200
+    assert resp.text.endswith("output of step 2\n\n[Act-CI: the log could not be read past this point]\n")
+    assert "step 3" not in resp.text and "step 4" not in resp.text
+    assert any("disk I/O error" in r.getMessage() or (r.exc_info and "disk I/O error" in str(r.exc_info[1]))
+               for r in caplog.records), caplog.records
+
+
+def test_a_step_whose_log_is_gone_says_so(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's logs were cleared or deleted while the text was being sent."""
+    run_id = _add_run(client.app)
+    for i in range(3):
+        _write(client.app, run_id, f"output of step {i}\n", step=f"s{i}", status="passed")
+    db = client.app.state.service.db
+    real = db.get_step_log
+    monkeypatch.setattr(db, "get_step_log", lambda r, j, s: None if s == "s1" else real(r, j, s))
+    text = client.get(f"/admin/api/runs/{run_id}/log.txt").text
+    assert text == (
+        "=== [Build / Step s0] ===\noutput of step 0\n\n"
+        "=== [Build / Step s1] ===\n[Act-CI: this step's log is no longer available]\n\n"
+        "=== [Build / Step s2] ===\noutput of step 2\n"
+    )
+
+
 def test_report_has_failures_and_artifacts(client: TestClient) -> None:
     run_id = _add_run(client.app)
     _write(client.app, run_id, f"FAILED test_x - {SECRET}\n", status="failed")

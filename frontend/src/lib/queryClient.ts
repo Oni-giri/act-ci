@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { isLoginRedirect, shouldRetry } from "./data";
+import { isFinalAnswer, isLoginRedirect, shouldRetry } from "./data";
 
 export function createQueryClient(): QueryClient {
   // Actions go through useAction (lib/action.ts), never TanStack mutations: it refreshes the
@@ -11,6 +11,8 @@ export function createQueryClient(): QueryClient {
         staleTime: 5_000,
         gcTime: 5 * 60_000,
         retry: shouldRetry,
+        // An unknown run or repository is read once on a direct load, not again as its page mounts.
+        retryOnMount: (query) => !(query.state.status === "error" && isFinalAnswer(query.state.error)),
         refetchOnWindowFocus: true,
         // A login redirect stops the app: show the full-page error rather than a stale page.
         throwOnError: (error) => isLoginRedirect(error),

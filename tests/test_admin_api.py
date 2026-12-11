@@ -95,7 +95,7 @@ def test_every_route_is_covered() -> None:
     assert paths == {
         "/admin/api/session", "/admin/api/shell",
         "/admin/api/runs/{run_id}", "/admin/api/runs/{run_id}/report",
-        "/admin/api/runs/{run_id}/logs",
+        "/admin/api/runs/{run_id}/logs", "/admin/api/runs/{run_id}/log.txt",
     }
     assert all(isinstance(r, APIRoute) and r.methods == {"GET"} for r in admin_api_router.routes)
 

@@ -456,8 +456,15 @@ def _schedule_rows(app: LiveApp, repo_id: int) -> list[dict[str, Any]]:
 
 def test_unknown_repository_pages(repo_app: LiveApp, open_page: Any) -> None:
     for path, title in (("/repos/987654/limits", "Limits"), ("/repos/987654/schedules", "Schedules")):
-        page, watch = open_page(f"{repo_app.url}{path}", wait=title)
+        page, watch = open_page("about:blank", wait=None)
+        reads: list[str] = []
+        page.on("request", lambda r, reads=reads: reads.append(r.url) if "/admin/api/repos/" in r.url else None)
+        page.goto(f"{repo_app.url}{path}")
+        page.get_by_role("heading", name=title).first.wait_for()
         page.get_by_text("This repository doesn't exist, or was removed.").wait_for()
+        # Read once on a direct load: the page doesn't ask again for what the first load got.
+        page.wait_for_timeout(500)
+        assert reads == [f"{repo_app.url}/admin/api{path}"], reads
         assert _axe(page) == []
         _expect_refusals(watch, 404)
 

@@ -143,8 +143,8 @@ export function pollFailureCount(queryKey: QueryKey): number {
 /**
  * Makes a query poll: every `every` ms (or a function of the data, e.g. faster while a run is
  * active). Polling pauses while the tab is hidden and refreshes as soon as it's visible again,
- * waits longer after errors (up to 30 s), and keeps showing the cached data when a refresh fails
- * (see refreshError).
+ * waits longer after errors (up to 30 s), stops once Act-CI says it doesn't exist (isFinalAnswer),
+ * and keeps showing the cached data when a refresh fails (see refreshError).
  */
 export function polling<TOptions extends { queryKey: QueryKey; queryFn?: unknown }>(
   options: TOptions,
@@ -167,7 +167,9 @@ export function polling<TOptions extends { queryKey: QueryKey; queryFn?: unknown
   return {
     ...options,
     queryFn: counted as TOptions["queryFn"],
-    refetchInterval: (query: { queryHash: string; state: { data: unknown } }) => {
+    refetchInterval: (query: { queryHash: string; state: { data: unknown; status: string; error: unknown } }) => {
+      // A deleted or unknown run won't come back: the page says so and stops (RefreshNote).
+      if (query.state.status === "error" && isFinalAnswer(query.state.error)) return false;
       const data = query.state.data as PolledData<TOptions> | undefined;
       const base = typeof every === "function" ? every(data) : every;
       return pollDelay(base, pollFailures.get(query.queryHash) ?? 0);
@@ -235,6 +237,16 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
   if (failureCount >= 2) return false;
   if (error instanceof ApiError) return error.status === 0 ? false : error.status >= 500;
   return true;
+}
+
+/**
+ * Act-CI itself said the thing doesn't exist (a deleted or unknown run or repository): its JSON
+ * error with code "not_found". Asking again won't change it, so a page mounting on it shows it
+ * without asking again, and polling stops (Try again, focus or a new visit still ask). A 404
+ * without that code isn't final: it may be a proxy's while Act-CI restarts, so polling goes on.
+ */
+export function isFinalAnswer(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.code === "not_found";
 }
 
 /**

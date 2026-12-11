@@ -13,6 +13,9 @@
 //   a failure: the fetcher waits for sign-in (lib/runs.ts), and `resume` cuts a wait short then.
 // - Steps still incomplete after MAX_ROUNDS go on after a short pause, so a finished run's logs
 //   don't stay partial.
+// - Only while shown: once the page stops showing the logs (its last subscriber goes, a tick
+//   later so a remount keeps them), the request out is aborted and nothing more is sent, retries
+//   included. The next `sync` goes on from the text already loaded.
 
 import { pollDelay } from "./data";
 import {
@@ -90,6 +93,11 @@ export class RunLogStore {
   private retryTimer: unknown = null;
   private stopVisible: (() => void) | null = null;
   private readonly controller = new AbortController();
+  /** Shown by a page (or about to be): `sync` sets it, the last subscriber going clears it. */
+  private wanted = false;
+  private releaseTimer: unknown = null;
+  /** The request out now, aborted when the logs stop being shown. */
+  private request: AbortController | null = null;
   private loading: Promise<void> = Promise.resolve();
   /** Requests sent, for tests and measurements. */
   requests = 0;
@@ -102,7 +110,16 @@ export class RunLogStore {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    this.cancelRelease();
+    return () => {
+      this.listeners.delete(listener);
+      if (this.listeners.size > 0 || this.releaseTimer !== null || this.controller.signal.aborted) return;
+      // A tick later, so a remount (or the first render after loadRunPage) keeps loading.
+      this.releaseTimer = this.env.setTimeout(() => {
+        this.releaseTimer = null;
+        if (this.listeners.size === 0) this.release();
+      }, 0);
+    };
   };
 
   getSnapshot = (): LogsSnapshot => this.snapshot;
@@ -111,6 +128,8 @@ export class RunLogStore {
   sync(input: SyncInput): void {
     this.latest = input;
     if (this.controller.signal.aborted) return;
+    this.wanted = true;
+    this.cancelRelease();
     // Waiting before a retry: the retry will use this input.
     if (this.retryTimer !== null || this.stopVisible !== null) return;
     if (this.running) {
@@ -127,7 +146,7 @@ export class RunLogStore {
 
   /** Signed in again: a retry waiting from an earlier failure goes now (not while hidden). */
   resume(): void {
-    if (this.retryTimer === null || this.env.hidden()) return;
+    if (!this.wanted || this.retryTimer === null || this.env.hidden()) return;
     this.clearRetry();
     if (this.latest) this.sync(this.latest);
   }
@@ -135,8 +154,23 @@ export class RunLogStore {
   /** Stops for good: nothing more is sent, answers still out are dropped. */
   dispose(): void {
     this.controller.abort();
+    this.request?.abort();
     this.clearRetry();
+    this.cancelRelease();
     this.listeners.clear();
+  }
+
+  /** Nobody shows the logs any more: abort the request out, and send nothing more until `sync`. */
+  private release(): void {
+    this.wanted = false;
+    this.dirty = false;
+    this.clearRetry();
+    this.request?.abort();
+  }
+
+  private cancelRelease(): void {
+    if (this.releaseTimer !== null) this.env.clearTimeout(this.releaseTimer);
+    this.releaseTimer = null;
   }
 
   private set(next: Partial<LogsSnapshot>): void {
@@ -155,6 +189,7 @@ export class RunLogStore {
     this.clearRetry();
     const fire = () => {
       this.retryTimer = null;
+      if (!this.wanted) return;
       if (this.env.hidden()) {
         // Paused while hidden; try again as soon as the tab is shown.
         this.stopVisible = this.env.onVisible(() => {
@@ -175,6 +210,7 @@ export class RunLogStore {
       do {
         this.dirty = false;
         const result = await this.load();
+        if (result === "stopped") continue;
         if (result === "failed") {
           this.failures += 1;
           if (!this.controller.signal.aborted) this.scheduleRetry(this.failures);
@@ -185,19 +221,22 @@ export class RunLogStore {
           if (!this.controller.signal.aborted) this.scheduleRetry(0);
           return;
         }
-      } while (this.dirty && !this.controller.signal.aborted);
+      } while (this.dirty && this.wanted && !this.controller.signal.aborted);
     } finally {
       this.running = false;
     }
   }
 
-  /** Loads what the latest input needs: "more" when steps are left after MAX_ROUNDS. */
-  private async load(): Promise<"done" | "failed" | "more"> {
+  /**
+   * Loads what the latest input needs: "more" when steps are left after MAX_ROUNDS, "stopped"
+   * when the logs stopped being shown (or the store was disposed).
+   */
+  private async load(): Promise<"done" | "failed" | "more" | "stopped"> {
     // What needs loading is decided once, from the input at the start (a later change is the
     // caller's next go, through `dirty`); each round drops the steps no longer shown.
     let queue: StepKey[] | null = null;
     for (let round = 0; ; round++) {
-      if (this.controller.signal.aborted) return "done";
+      if (!this.wanted || this.controller.signal.aborted) return "stopped";
       const input = this.latest!;
       const metas = new Map(input.steps.map((m) => [stepKey(m.jobId, m.stepId), m]));
       queue ??= [...metas.entries()]
@@ -227,14 +266,25 @@ export class RunLogStore {
       });
       this.set({ loading: new Set(batch) });
       let data: LogsResponse;
+      const request = new AbortController();
+      this.request = request;
       try {
         this.requests += 1;
-        data = await this.fetcher(this.runId, query, this.controller.signal);
+        data = await this.fetcher(this.runId, query, request.signal);
       } catch (error) {
-        if (!this.controller.signal.aborted) this.set({ loading: new Set(), error });
+        if (request.signal.aborted) {
+          if (!this.controller.signal.aborted) this.set({ loading: new Set() });
+          return "stopped";
+        }
+        this.set({ loading: new Set(), error });
         return "failed";
+      } finally {
+        if (this.request === request) this.request = null;
       }
-      if (this.controller.signal.aborted) return "done";
+      if (request.signal.aborted) {
+        if (!this.controller.signal.aborted) this.set({ loading: new Set() });
+        return "stopped";
+      }
       const logs = new Map(this.snapshot.logs);
       // Steps the server cut short (or deferred) go first next round.
       const again: StepKey[] = [];

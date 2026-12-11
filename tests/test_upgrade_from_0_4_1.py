@@ -163,8 +163,13 @@ def test_every_page_and_admin_api_read_works_on_old_data(
             for url in _fill(path, ids, app):
                 resp = client.get(url)
                 assert resp.status_code == 200, (url, resp.text[:300])
-                assert resp.headers["content-type"].startswith("application/json"), url
                 _no_secrets(resp.text, url)
+                if path.endswith("/log.txt"):
+                    # "Open as text": the run's whole log, masked, as text.
+                    assert resp.headers["content-type"] == "text/plain; charset=utf-8", url
+                    bodies[url] = resp.text
+                    continue
+                assert resp.headers["content-type"].startswith("application/json"), url
                 bodies[url] = resp.json()
 
     failed, web = ids["failed"], ids["web"]
@@ -183,6 +188,7 @@ def test_every_page_and_admin_api_read_works_on_old_data(
     assert detail["run"]["status"] == "failed"
     assert detail["run"]["resources"]["oom_killed"] is True
     assert detail["run"]["reruns"][0]["status"] == "passed"
+    assert "test_login" in bodies[f"/admin/api/runs/{failed}/log.txt"]
     report = bodies[f"/admin/api/runs/{failed}/report"]
     assert [t["name"] for t in report["failures"]["failed_tests"]] == ["test_login"]
     assert report["artifacts"]["total_bytes"] == 2168

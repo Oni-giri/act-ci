@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import re
 import types
 from collections import abc
@@ -42,7 +43,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette._utils import get_route_path
@@ -74,6 +75,8 @@ from act_ci.log_cursors import CURSOR_CHARS
 from act_ci.log_reads import json_response
 from act_ci.models import ApiError
 from act_ci.security import CsrfSigner
+
+logger = logging.getLogger(__name__)
 
 ADMIN_API_PREFIX = "/admin/api"
 
@@ -779,6 +782,57 @@ async def admin_run_logs(
     ``{"job_id", "step_id", "cursor"}``, with the cursor a previous response gave, or null."""
     wanted = _parse_steps(steps)
     return await request.app.state.log_reads.run(_logs_response, request, run_id, wanted)
+
+
+# Text, never HTML: no sniffing (on every /admin/api answer), and nothing in it can run even if
+# a browser rendered it.
+LOG_TEXT_HEADERS = {"content-security-policy": "default-src 'none'; sandbox"}
+
+
+# Not in the generated types: the app only links to it (the schema describes JSON answers).
+@admin_api_router.get(
+    "/runs/{run_id}/log.txt", response_class=PlainTextResponse, include_in_schema=False
+)
+async def admin_run_log_text(
+    run_id: str,
+    request: Request,
+    job_id: str | None = Query(None, max_length=MAX_STEPS_PARAM_CHARS),
+    step_id: str | None = Query(None, max_length=MAX_STEPS_PARAM_CHARS),
+) -> Response:
+    """"Open as text" for a long log: one step's whole masked log (``job_id`` and ``step_id``),
+    or without them the run's combined log, in the order the steps ran, streamed a step at a
+    time. Each step is read and masked in the log read pool."""
+    if (job_id is None) != (step_id is None):
+        raise AdminApiError(422, "Give both job_id and step_id, or neither", "invalid_request")
+    svc = request.app.state.service
+    reads = request.app.state.log_reads
+    if job_id is not None and step_id is not None:
+        text = await reads.run(live_logs.step_log_text, svc, run_id, job_id, step_id)
+        return PlainTextResponse(_encode_text(text), headers=LOG_TEXT_HEADERS)
+    # Unknown run: a 404 before anything is sent.
+    plan = await reads.run(live_logs.run_log_text, svc, run_id)
+
+    async def body() -> abc.AsyncIterator[bytes]:
+        first = True
+        for step in plan.steps:
+            try:
+                piece = await reads.run(plan.piece, step)
+            except Exception:  # noqa: BLE001 - the status is sent: the text must show the cut
+                logger.exception("Couldn't read the log of run %s past step %s/%s",
+                                 run_id, step["job_id"], step["step_id"])
+                yield _encode_text(("" if first else "\n") + live_logs.LOG_CUT + "\n")
+                return
+            if piece:
+                yield _encode_text(piece if first else "\n" + piece)
+                first = False
+
+    return StreamingResponse(
+        body(), media_type=PlainTextResponse.media_type, headers=LOG_TEXT_HEADERS
+    )
+
+
+def _encode_text(text: str) -> bytes:
+    return text.encode("utf-8", "replace")
 
 
 def _logs_response(

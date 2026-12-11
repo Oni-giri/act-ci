@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from act_ci.cli import KEEP_ALIVE_SECONDS
 from act_ci.config import Settings
 
 
@@ -161,7 +162,8 @@ class BenchServer:
         self.port = self._sock.getsockname()[1]
         self.base_url = f"http://127.0.0.1:{self.port}"
         self._server = uvicorn.Server(
-            uvicorn.Config(self.timing, log_level="warning", access_log=False, lifespan="on")
+            uvicorn.Config(self.timing, log_level="warning", access_log=False, lifespan="on",
+                           timeout_keep_alive=KEEP_ALIVE_SECONDS)
         )
         self._thread = threading.Thread(
             target=self._server.run, kwargs={"sockets": [self._sock]}, name="ui-bench-server", daemon=True

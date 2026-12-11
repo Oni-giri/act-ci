@@ -69,6 +69,8 @@ def password_app(browser_name: str) -> Iterator[LiveApp]:
 # WebKit reports a fetch it cancels because the page is leaving (a reload or a full page load)
 # as a page error with this text. It isn't the app's: the app's own aborts never show it.
 WEBKIT_CANCELLED_FETCH = re.compile(r"Fetch API cannot load (\S+) due to access control checks\.")
+# Firefox's error for a font whose load was cancelled (NS_BINDING_ABORTED), as when the page is left.
+FIREFOX_CANCELLED_FONT = re.compile(r'downloadable font: download failed .* status=2152398850 source: ([^"\s]+)')
 
 
 class Watch:
@@ -83,7 +85,13 @@ class Watch:
         # because the page was leaving.
         self.requests: list[str] = []
         self.cancelled_fetches: list[str] = []
+        # Every failed request, with when it was sent and how it failed: a console error alone
+        # doesn't say which URL ("Connection terminated unexpectedly").
+        self.failed_requests: list[str] = []
+        self.started = time.monotonic()
         page.on("request", self._request)
+        page.on("requestfailed", lambda r: self.failed_requests.append(
+            f"{time.monotonic() - self.started:.3f}s {r.method} {r.url}: {r.failure}"))
         page.on("response", lambda r: self.not_found_documents.add(r.url)
                 if r.status == 404 and r.request.is_navigation_request() and r.frame == page.main_frame
                 else None)
@@ -106,6 +114,10 @@ class Watch:
             return
         if (message.text.startswith("Failed to load resource")
                 and message.location.get("url") in self.not_found_documents):
+            return
+        cancelled = FIREFOX_CANCELLED_FONT.search(message.text)
+        if cancelled:
+            self.cancelled_fetches.append(cancelled.group(1))
             return
         self.errors.append(f"{message.type}: {message.text}")
 
@@ -130,7 +142,7 @@ class Watch:
 
     def check(self) -> None:
         assert self.page.evaluate("window.__csp") == []
-        assert self.errors == []
+        assert self.errors == [], self.failed_requests
         assert [u for u in self.cancelled_fetches if not self._left_while_loading(u)] == []
 
 

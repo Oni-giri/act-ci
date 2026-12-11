@@ -20,7 +20,7 @@ import {
   triggeredBy,
 } from "../../lib/runFormat";
 import type { LogsSnapshot } from "../../lib/runLogs";
-import { runHref, useCancelRun, useRunAgain, type Run, type RunDetails, type RunJob, type RunReport } from "../../lib/runs";
+import { runHref, runLogTextHref, useCancelRun, useRunAgain, type Run, type RunDetails, type RunJob, type RunReport } from "../../lib/runs";
 import { toast } from "../../lib/toasts";
 import { RunSteps, StatusGlyph } from "../../omakase";
 import { LogView } from "./LogView";
@@ -397,13 +397,25 @@ export function StepsView({
         </p>
       ) : null}
       {details.jobs.map((job) => (
-        <JobCard key={job.job_id} job={job} open={open} onToggle={onToggle} logs={logs} />
+        <JobCard key={job.job_id} runId={details.run.id} job={job} open={open} onToggle={onToggle} logs={logs} />
       ))}
     </>
   );
 }
 
-function JobCard({ job, open, onToggle, logs }: { job: RunJob; open: ReadonlySet<StepKey>; onToggle: (key: StepKey) => void; logs: LogsSnapshot }) {
+function JobCard({
+  runId,
+  job,
+  open,
+  onToggle,
+  logs,
+}: {
+  runId: string;
+  job: RunJob;
+  open: ReadonlySet<StepKey>;
+  onToggle: (key: StepKey) => void;
+  logs: LogsSnapshot;
+}) {
   return (
     <section className="om-card" aria-label={`Job ${job.job_name}`}>
       <div className="om-card-h">
@@ -440,7 +452,12 @@ function JobCard({ job, open, onToggle, logs }: { job: RunJob; open: ReadonlySet
               </button>
               {isOpen ? (
                 <div className="act-step-body" id={bodyId}>
-                  <StepLogBody log={logs.logs.get(key)} label={`Log of ${job.job_name} / ${step.step_name}`} running={step.status === "running"} />
+                  <StepLogBody
+                    log={logs.logs.get(key)}
+                    label={`Log of ${job.job_name} / ${step.step_name}`}
+                    running={step.status === "running"}
+                    textHref={runLogTextHref(runId, { jobId: step.job_id, stepId: step.step_id })}
+                  />
                 </div>
               ) : null}
             </div>
@@ -451,7 +468,7 @@ function JobCard({ job, open, onToggle, logs }: { job: RunJob; open: ReadonlySet
   );
 }
 
-function StepLogBody({ log, label, running }: { log: StepLog | undefined; label: string; running: boolean }) {
+function StepLogBody({ log, label, running, textHref }: { log: StepLog | undefined; label: string; running: boolean; textHref: string }) {
   if (!log || !log.loaded) {
     return (
       <pre className="om-log-pre act-log-pre act-log-loading" aria-busy="true">
@@ -459,7 +476,7 @@ function StepLogBody({ log, label, running }: { log: StepLog | undefined; label:
       </pre>
     );
   }
-  return <LogView lines={log.lines} text={() => log.text} chars={log.text.length} label={label} follow={running} />;
+  return <LogView lines={log.lines} text={() => log.text} chars={log.text.length} label={label} follow={running} textHref={textHref} />;
 }
 
 /** The last log request failed. Not while signed out: the banner says so, and logs wait for sign-in. */
@@ -492,7 +509,13 @@ export function PlainOutput({ details, logs }: { details: RunDetails; logs: Logs
             Couldn't load some logs. It'll try again.
           </p>
         ) : null}
-        <LogView lines={lines} text={() => plainOutput(details.jobs, map)} chars={chars} label="Combined plain-text log" />
+        <LogView
+          lines={lines}
+          text={() => plainOutput(details.jobs, map)}
+          chars={chars}
+          label="Combined plain-text log"
+          textHref={runLogTextHref(details.run.id)}
+        />
       </div>
     </section>
   );

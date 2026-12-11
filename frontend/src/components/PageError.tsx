@@ -2,7 +2,7 @@
 // place of their content (the sidebar and heading stay). The login ending isn't shown here: the
 // shell's banner (or full-page message) covers it.
 
-import { isAppBlocking, isLoginRedirect } from "../lib/data";
+import { isAppBlocking, isFinalAnswer, isLoginRedirect } from "../lib/data";
 import { InlineAlert } from "../omakase";
 import { ActionButton } from "./ActionButton";
 
@@ -39,12 +39,16 @@ export function PageError({ error, onRetry, retrying }: { error: unknown; onRetr
   );
 }
 
-/** "Couldn't refresh" under data that's still shown (lib/data.ts useRefreshError). */
+/**
+ * "Couldn't refresh" under data that's still shown (lib/data.ts useRefreshError). Polling stops
+ * only when Act-CI says it doesn't exist (isFinalAnswer); otherwise it tries again.
+ */
 export function RefreshNote({ error }: { error: Error | null }) {
   if (!error) return null;
   return (
     <p className="act-refresh-note" role="status">
-      Couldn't refresh: {describeError(error).title.toLowerCase()}. Showing what was loaded before; it'll try again.
+      Couldn't refresh: {describeError(error).title.toLowerCase()}. Showing what was loaded before;{" "}
+      {isFinalAnswer(error) ? "it stopped updating." : "it'll try again."}
     </p>
   );
 }
