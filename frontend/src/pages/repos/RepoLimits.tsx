@@ -444,6 +444,13 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
                       all workflows (repository default)
                     </span>
                   )}
+                  {/* The Measured runs and Highest peak columns', while they're gone. */}
+                  <span className="act-line-2 act-alt">
+                    <span className="act-rp-cell-marks">
+                      {sg.runs} measured run(s), peak {sg.peak_mb ? `${sg.peak_mb} MB` : "-"}
+                      {sg.oom_runs ? <Mark kind="blocking">{sg.oom_runs} out of memory</Mark> : null}
+                    </span>
+                  </span>
                 </td>
                 <td className="om-mono act-rp-small" data-label="Event">
                   {sg.event}

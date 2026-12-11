@@ -225,6 +225,10 @@ function ScheduleRow({
       <td className="act-c-fill" data-label="Workflow">
         <input form={formId} className="om-fld om-mono" value={fields.workflow} placeholder="All workflows"
           onChange={(e) => set("workflow", e.target.value)} aria-label={`Workflow for schedule #${n}`} spellCheck={false} />
+        {/* The Runs column's, while it's gone. */}
+        <span className="act-alt act-rp-alt">
+          <ScheduleRuns schedule={schedule} />
+        </span>
       </td>
       <td data-label="Event">
         <input form={formId} className="om-fld om-mono act-rp-fld-event" value={fields.event} placeholder="push"
@@ -235,36 +239,7 @@ function ScheduleRow({
           onChange={(e) => set("enabled", e.target.checked)} aria-label={`Schedule #${n} is on`} />
       </td>
       <td className="act-rp-small act-c-opt" data-label="Runs">
-        {/* The next run over the last one, in one column so the fields keep their room. */}
-        <span className="act-stack">
-          <span>
-            {schedule.enabled ? (
-              <>
-                Next <UtcTime iso={schedule.next_run_at} />
-              </>
-            ) : (
-              <span className="act-rp-subtle">off</span>
-            )}
-          </span>
-          {schedule.last_run_id ? (
-            <>
-              <span className="act-line-2 act-rp-last">
-                Last{" "}
-                <AppLink
-                  href={`/runs/${encodeURIComponent(schedule.last_run_id)}`}
-                  className="om-link om-mono act-clip act-rp-last-run"
-                  title={schedule.last_run_id}
-                >
-                  {schedule.last_run_id}
-                </AppLink>
-              </span>
-              <span className="act-line-2">
-                <UtcTime iso={schedule.last_run_at} />
-              </span>
-            </>
-          ) : null}
-          {schedule.last_result ? <span className="om-hint act-rp-hint-wrap act-rp-result">{schedule.last_result}</span> : null}
-        </span>
+        <ScheduleRuns schedule={schedule} />
       </td>
       <td className="act-c-act">
         <span className="act-acts">
@@ -381,5 +356,40 @@ function AddSchedule({ data, repoId }: { data: RepoSchedules; repoId: string }) 
         </div>
       </div>
     </form>
+  );
+}
+
+/** A schedule's next run over its last one (and what that last one did). */
+function ScheduleRuns({ schedule }: { schedule: Schedule }) {
+  return (
+    <span className="act-stack">
+      <span>
+        {schedule.enabled ? (
+          <>
+            Next <UtcTime iso={schedule.next_run_at} />
+          </>
+        ) : (
+          <span className="act-rp-subtle">off</span>
+        )}
+      </span>
+      {schedule.last_run_id ? (
+        <>
+          <span className="act-line-2 act-rp-last">
+            Last{" "}
+            <AppLink
+              href={`/runs/${encodeURIComponent(schedule.last_run_id)}`}
+              className="om-link om-mono act-clip act-rp-last-run"
+              title={schedule.last_run_id}
+            >
+              {schedule.last_run_id}
+            </AppLink>
+          </span>
+          <span className="act-line-2">
+            <UtcTime iso={schedule.last_run_at} />
+          </span>
+        </>
+      ) : null}
+      {schedule.last_result ? <span className="om-hint act-rp-hint-wrap act-rp-result">{schedule.last_result}</span> : null}
+    </span>
   );
 }

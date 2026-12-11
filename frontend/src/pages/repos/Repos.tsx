@@ -811,6 +811,16 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                         {r.git_url}
                       </span>
                     </span>
+                    {/* The Queue and Secrets columns', while they're gone. */}
+                    <span className="act-line-2 act-alt">
+                      <span className="act-rp-cell-marks">
+                        <span>Queue</span>
+                        <QueueMarks repo={r} />
+                        <span>
+                          · Secrets: <SecretCount repo={r} />
+                        </span>
+                      </span>
+                    </span>
                   </span>
                 </td>
                 <td data-label="Runner">
@@ -829,25 +839,13 @@ function RepoTable({ data, editing }: { data: Repos; editing: number | null }) {
                 </td>
                 <td className="act-c-opt act-rp-small" data-label="Queue">
                   <span className="act-rp-cell-marks">
-                    {r.max_active_runs == null && !r.queue_priority && !r.cancel_outdated_branches ? (
-                      <span className="act-rp-subtle">default</span>
-                    ) : null}
-                    {r.max_active_runs != null ? <Mark kind="all">max {r.max_active_runs}</Mark> : null}
-                    {r.queue_priority ? (
-                      <Mark kind="feature">priority {r.queue_priority > 0 ? `+${r.queue_priority}` : r.queue_priority}</Mark>
-                    ) : null}
-                    {r.cancel_outdated_branches ? <Mark kind="feature">cancels outdated</Mark> : null}
+                    <QueueMarks repo={r} />
                   </span>
                 </td>
                 <td className="act-c-opt act-rp-num" data-label="Secrets">
-                  {r.secret_keys.length ? (
-                    <span className="act-rp-secrets">
-                      {r.secret_keys.length} key(s)
-                      {r.default_branch_secret_keys.length ? ` · ${r.default_branch_secret_keys.length} default branch only` : ""}
-                    </span>
-                  ) : (
-                    <span className="act-rp-subtle">0 keys</span>
-                  )}
+                  <span className="act-rp-secrets">
+                    <SecretCount repo={r} />
+                  </span>
                 </td>
                 <td className="act-c-act">
                   <span className="act-acts act-rp-acts">
@@ -932,5 +930,32 @@ function DependencyCacheCard({ cache }: { cache: NonNullable<Repos["dependency_c
         />
       </div>
     </section>
+  );
+}
+
+/** A repository's queue settings, as marks ("default" when it has none). */
+function QueueMarks({ repo: r }: { repo: Repo }) {
+  return (
+    <>
+      {r.max_active_runs == null && !r.queue_priority && !r.cancel_outdated_branches ? (
+        <span className="act-rp-subtle">default</span>
+      ) : null}
+      {r.max_active_runs != null ? <Mark kind="all">max {r.max_active_runs}</Mark> : null}
+      {r.queue_priority ? (
+        <Mark kind="feature">priority {r.queue_priority > 0 ? `+${r.queue_priority}` : r.queue_priority}</Mark>
+      ) : null}
+      {r.cancel_outdated_branches ? <Mark kind="feature">cancels outdated</Mark> : null}
+    </>
+  );
+}
+
+/** How many secrets a repository has, and how many only reach its default branch. */
+function SecretCount({ repo: r }: { repo: Repo }) {
+  if (!r.secret_keys.length) return <span className="act-rp-subtle">0 keys</span>;
+  return (
+    <>
+      {r.secret_keys.length} key(s)
+      {r.default_branch_secret_keys.length ? ` · ${r.default_branch_secret_keys.length} default branch only` : ""}
+    </>
   );
 }

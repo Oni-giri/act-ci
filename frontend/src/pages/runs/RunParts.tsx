@@ -3,6 +3,7 @@
 import { useMemo, useRef } from "react";
 import { ActionButton, useFocusAfterRemoval } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
+import { TableBox } from "../../components/TableBox";
 import { useAuthState } from "../../lib/auth";
 import { AppLink } from "../../lib/links";
 import { plainLines, plainOutput, stepKey, type StepKey, type StepLog } from "../../lib/logMerge";
@@ -59,7 +60,13 @@ export function RunMarks({ details }: { details: RunDetails }) {
   return (
     <div className="act-run-marks">
       <Glyph status={run.status} />
-      {run.group ? <span className="om-mark om-m-all om-mono">{run.group}</span> : null}
+      {run.group ? (
+        <span className="om-mark om-m-all om-mono act-mark-clip">
+          <span className="act-clip" title={run.group}>
+            {run.group}
+          </span>
+        </span>
+      ) : null}
       {run.private ? <span className="om-mark om-m-sealed">Private</span> : null}
       {run.has_overlay ? <span className="om-mark om-l-feat">overlay</span> : null}
       {run.has_replacement_workflow ? <span className="om-mark om-m-adv om-mk-hollow">Replacement workflow</span> : null}
@@ -332,37 +339,47 @@ export function ArtifactsCard({ report, isPrivate }: { report: RunReport | undef
         </div>
       ) : null}
       {a.files.length > 0 ? (
-        <div className="act-table-scroll">
-          <table className="om-table">
-            <thead>
-              <tr>
-                <th scope="col">Artifact</th>
-                <th scope="col">File</th>
-                <th scope="col" className="act-right">
-                  Size
-                </th>
-                <th scope="col">
-                  <span className="om-sr">Download</span>
-                </th>
+        <TableBox label="Kept artifacts table">
+          <thead>
+            <tr>
+              <th scope="col">Artifact</th>
+              <th scope="col" className="act-c-fill">
+                File
+              </th>
+              <th scope="col" className="act-right">
+                Size
+              </th>
+              <th scope="col" className="act-c-act">
+                <span className="om-sr">Download</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {a.files.map((f) => (
+              <tr key={f.id}>
+                <td className="om-mono act-cell-mono" data-label="Artifact">
+                  <span className="act-clip act-name-clip" title={f.artifact}>
+                    {f.artifact}
+                  </span>
+                </td>
+                <td className="om-mono act-cell-mono act-c-fill" data-label="File">
+                  <span className="act-clip" title={f.path}>
+                    {f.path}
+                  </span>
+                </td>
+                <td className="om-mono act-cell-mono act-right" data-label="Size">
+                  {formatBytes(f.size_bytes)}
+                </td>
+                <td className="act-c-act">
+                  {/* A real link: the download is a cookie-authenticated GET, never fetch. */}
+                  <a className="om-link" href={f.download_url} download aria-label={`Download ${f.path}`}>
+                    Download
+                  </a>
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {a.files.map((f) => (
-                <tr key={f.id}>
-                  <td className="om-mono act-cell-mono">{f.artifact}</td>
-                  <td className="om-mono act-cell-mono">{f.path}</td>
-                  <td className="om-mono act-cell-mono act-right">{formatBytes(f.size_bytes)}</td>
-                  <td>
-                    {/* A real link: the download is a cookie-authenticated GET, never fetch. */}
-                    <a className="om-link" href={f.download_url} download aria-label={`Download ${f.path}`}>
-                      Download
-                    </a>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </TableBox>
       ) : null}
     </section>
   );
@@ -571,32 +588,44 @@ export function ContainersCard({ run }: { run: Run }) {
         <h2 className="om-card-t">Peak RAM per container</h2>
         <span className="om-mark om-m-all">Sampled</span>
       </div>
-      <div className="act-table-scroll">
-        <table className="om-table">
-          <thead>
-            <tr>
-              <th scope="col">Container</th>
-              <th scope="col">Image</th>
-              <th scope="col" className="act-right">
-                Peak RAM
-              </th>
-              <th scope="col" className="act-right">
-                Peak CPU
-              </th>
+      <TableBox label="Peak RAM per container table">
+        <thead>
+          <tr>
+            <th scope="col">Container</th>
+            <th scope="col" className="act-c-fill">
+              Image
+            </th>
+            <th scope="col" className="act-right">
+              Peak RAM
+            </th>
+            <th scope="col" className="act-right">
+              Peak CPU
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {containers.map((c) => (
+            <tr key={c.name}>
+              <td className="om-mono act-cell-sm" data-label="Container">
+                <span className="act-clip act-name-clip" title={c.name}>
+                  {c.name}
+                </span>
+              </td>
+              <td className="om-mono act-cell-sm act-subtle act-c-fill" data-label="Image">
+                <span className="act-clip" title={c.image}>
+                  {c.image}
+                </span>
+              </td>
+              <td className="om-mono act-cell-mono act-right" data-label="Peak RAM">
+                {formatBytes(c.peak_ram_bytes)}
+              </td>
+              <td className="om-mono act-cell-mono act-right" data-label="Peak CPU">
+                {formatPercent(c.peak_cpu_percent)}
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {containers.map((c) => (
-              <tr key={c.name}>
-                <td className="om-mono act-cell-sm">{c.name}</td>
-                <td className="om-mono act-cell-sm act-subtle">{c.image}</td>
-                <td className="om-mono act-cell-mono act-right">{formatBytes(c.peak_ram_bytes)}</td>
-                <td className="om-mono act-cell-mono act-right">{formatPercent(c.peak_cpu_percent)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+          ))}
+        </tbody>
+      </TableBox>
       <p className="om-hint act-containers-note">
         RAM in use as Docker reports it, without page cache the kernel can free. Sampled every few seconds, so short spikes can be missed.
       </p>

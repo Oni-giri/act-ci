@@ -86,9 +86,6 @@ function Waiting({ commits }: { commits: PrCommit[] }) {
               </th>
               <th scope="col">Pull request</th>
               <th scope="col">From</th>
-              <th scope="col" className="act-c-opt">
-                Commit
-              </th>
               <th scope="col" className="act-c-act">
                 Approve
               </th>
@@ -112,6 +109,15 @@ function From({ commit }: { commit: PrCommit }) {
   return (
     <span className="act-clip act-adm-from" title={from}>
       {from}
+    </span>
+  );
+}
+
+function Commit({ sha }: { sha: string }) {
+  return (
+    <span className="act-adm-mono-sm act-line-2">
+      <span className="om-sr">commit </span>
+      <span title={sha}>{sha.slice(0, 12)}</span>
     </span>
   );
 }
@@ -142,13 +148,14 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
           </span>
         </td>
         <td className="om-mono" data-label="Pull request">
-          #{commit.pr_number}
+          {/* The commit being approved, always beside its button. */}
+          <span className="act-stack">
+            #{commit.pr_number}
+            <Commit sha={commit.head_sha} />
+          </span>
         </td>
         <td className="act-adm-mono-sm" data-label="From">
           <From commit={commit} />
-        </td>
-        <td className="act-adm-mono-sm act-c-opt" data-label="Commit">
-          <span title={commit.head_sha}>{commit.head_sha.slice(0, 12)}</span>
         </td>
         <td className="act-c-act">
           <form className="act-adm-inline-form" onSubmit={(e) => void submit(e)}>
@@ -175,7 +182,7 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
       </tr>
       {approve.error ? (
         <tr>
-          <td colSpan={5} className="act-adm-error-cell">
+          <td colSpan={4} className="act-adm-error-cell">
             <ActionError error={approve.error} />
           </td>
         </tr>
@@ -528,9 +535,6 @@ function Recent({ commits }: { commits: PrCommit[] }) {
                 Repository
               </th>
               <th scope="col">PR</th>
-              <th scope="col" className="act-c-opt">
-                Commit
-              </th>
               <th scope="col">From</th>
               <th scope="col">State</th>
               <th scope="col" className="act-c-opt">
@@ -543,15 +547,23 @@ function Recent({ commits }: { commits: PrCommit[] }) {
             {commits.map((c) => (
               <tr key={c.id}>
                 <td className="act-c-fill">
-                  <span className="act-clip" title={c.repo_name}>
-                    {c.repo_name}
+                  <span className="act-stack">
+                    <span className="act-clip" title={c.repo_name}>
+                      {c.repo_name}
+                    </span>
+                    {/* The Approved by column's, while it's gone. */}
+                    {c.approved_by ? (
+                      <span className="act-line-2 act-alt">
+                        Approved by {c.approved_by} · <UtcTime iso={c.approved_at} date />
+                      </span>
+                    ) : null}
                   </span>
                 </td>
                 <td className="om-mono" data-label="PR">
-                  #{c.pr_number}
-                </td>
-                <td className="act-adm-mono-sm act-c-opt" data-label="Commit">
-                  {c.head_sha.slice(0, 12)}
+                  <span className="act-stack">
+                    #{c.pr_number}
+                    <Commit sha={c.head_sha} />
+                  </span>
                 </td>
                 <td data-label="From">
                   {c.is_fork ? (

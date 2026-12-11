@@ -389,6 +389,10 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
               {token.name}
             </span>
             <span className="act-adm-mono-sm act-adm-muted act-line-2">{token.token_prefix}…</span>
+            {/* The Last used column's, while it's gone. */}
+            <span className="act-line-2 act-alt">
+              Last used <UtcTime iso={token.last_used_at} empty="never" /> · created <UtcTime iso={token.created_at} date />
+            </span>
           </span>
         </td>
         <td data-label="Role">

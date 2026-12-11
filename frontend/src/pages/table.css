@@ -2,10 +2,12 @@
 
    A table fits its box. Its .act-c-fill column takes the room left and cuts its text with an
    ellipsis (.act-clip, the whole text in a title); other columns size to their content; the row
-   actions (.act-c-act) come last, whole, with nothing over them. Under 900 px of box the less
-   important columns (.act-c-opt) go; under 640 px (phones) each row is a card of "label value"
-   lines, the labels from data-label. The box scrolls sideways only when a table can't fit even
-   so (never at 1024 px and up). No sticky columns: they hid the columns under them. */
+   actions (.act-c-act) come last, whole, with nothing over them. Under 940 px of box the less
+   important columns (.act-c-opt) go, and what they held shows in the row instead, as a line
+   under its name (.act-alt): nothing is lost. Under 640 px (phones) each row is a card of
+   "label value" lines, the labels from data-label, and nothing is cut: values wrap. The box
+   scrolls sideways only when a table can't fit even so (never at 1024 px and up). No sticky
+   columns: they hid the columns under them. */
 
 .act-tw {
   container: act-tw / inline-size;
@@ -46,6 +48,13 @@
   white-space: nowrap;
 }
 
+/* What a column that went held, shown in the row instead (only while that column is gone). */
+.act-tw .act-alt {
+  display: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* A row's buttons, on one line unless the page says otherwise. */
 .act-acts {
   display: inline-flex;
@@ -55,9 +64,13 @@
   vertical-align: middle;
 }
 
-@container act-tw (max-width: 899px) {
+@container act-tw (max-width: 939px) {
   .act-tw .act-c-opt {
     display: none;
+  }
+
+  .act-tw .act-alt {
+    display: block;
   }
 
   .act-tw > .om-table > * > tr > th,
@@ -74,6 +87,9 @@
     display: block;
   }
 
+  /* The headings stay, out of sight, every one of them (the optional ones too, as their cells
+     are back), so a screen reader still pairs each cell with its column heading; the labels
+     below are drawn, not read. */
   .act-tw > .om-table > thead {
     position: absolute;
     width: 1px;
@@ -81,6 +97,10 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+
+  .act-tw > .om-table > thead > tr > th.act-c-opt {
+    display: table-cell;
   }
 
   .act-tw > .om-table > tbody > tr {
@@ -130,6 +150,7 @@
   /* The label: in the page's own font, whatever the value's (mono cells). */
   .act-tw > .om-table > tbody > tr > td[data-label]::before {
     content: attr(data-label);
+    content: attr(data-label) / "";
     float: left;
     width: 7rem;
     margin: 2px 0 0 calc(-7rem - 12px);
@@ -150,9 +171,17 @@
     flex-wrap: wrap;
   }
 
-  /* Text cut to a set width in the table: to the card's width here. */
+  /* Nothing is cut on a card: text cut to a set width in the table wraps here instead. */
   .act-tw > .om-table td .act-clip {
     max-width: 100%;
+    overflow: visible;
+    white-space: normal;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+
+  .act-tw .act-alt {
+    display: none;
   }
 
   .act-tw td[data-label] > .om-fld {
@@ -160,8 +189,13 @@
     min-width: 0;
   }
 
-  /* Nothing to show (a finished run's Stop, an empty field): no line at all. */
+  /* Nothing to show (a finished run's Stop, an empty field): no line, but the cell stays, so
+     the cells still pair with their headings. */
   .act-tw > .om-table > tbody > tr > td:empty {
-    display: none;
+    padding: 0;
+  }
+
+  .act-tw > .om-table > tbody > tr > td:empty::before {
+    content: none;
   }
 }

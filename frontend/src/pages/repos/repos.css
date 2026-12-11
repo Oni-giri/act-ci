@@ -231,8 +231,10 @@
   min-width: 0;
 }
 
+/* A schedule's last result: server text, maybe one long word, so it may break anywhere. */
 .act-rp-result {
   max-width: 13rem;
+  overflow-wrap: anywhere;
 }
 
 .act-rp-secrets {
@@ -357,4 +359,13 @@
   .act-rp-row {
     align-items: flex-start;
   }
+}
+
+/* A schedule's runs under its workflow, while the Runs column is gone. */
+.act-rp-alt {
+  padding-top: 4px;
+}
+
+.act-rp-alt .act-rp-result {
+  max-width: none;
 }

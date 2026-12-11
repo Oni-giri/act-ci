@@ -109,7 +109,7 @@
 
 /* Cut with an ellipsis in their tables (the whole in a title). */
 .act-adm-from {
-  max-width: 11rem;
+  max-width: 9rem;
 }
 
 .act-adm-gh {
@@ -194,6 +194,12 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 14px;
+}
+
+/* A tile's bar and its label: the label goes under the bar when the tile is narrow. */
+.act-adm-stats .om-tline {
+  flex-wrap: wrap;
+  white-space: normal;
 }
 
 .act-adm-stat-unit {

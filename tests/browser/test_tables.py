@@ -5,14 +5,21 @@ One pattern for every table (``TableBox`` in ``components/TableBox.tsx``):
 - No sideways page scroll at any width, and no sideways table scroll at 1024 px and up.
 - Every button, link and field in a row is fully shown and on top (nothing paints over it), once
   scrolled to.
-- No cell's content spills out of it; text cut short ends with an ellipsis and keeps the whole of
-  it in a title.
+- No cell's content spills out of it. In a table row, text cut short ends with an ellipsis and
+  keeps the whole of it in a title; on a phone card nothing is cut: values wrap.
 - Rows are cards of label and value lines on phones, and table rows from 1024 px.
+- No data is lost at any width: a column that goes on a narrow box shows its text in the row
+  (a line under the row's name).
+- The header cells pair with the row's cells, also in cards (for screen readers), and a card's
+  visual label isn't read a second time.
 - The box takes the focus (to scroll by keyboard) only when it scrolls.
+- Long unbroken text (underscores, SHAs, paths) in every field a user or the API sets.
 """
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from typing import Any, Iterator
 
 import pytest
@@ -23,11 +30,18 @@ from tests.browser.test_shell import open_page  # noqa: F401 - a fixture
 
 pytestmark = pytest.mark.browser
 
-LONG_REPO = "a-very-long-repository-name-that-keeps-going-and-going-to-test-wrapping"
-LONG_TOKEN = "token-24-" + "x" * 72
-LONG_REF = "feature/a-very-long-branch-name-that-would-widen-the-table-0123456789"
-LONG_WF = ".github/workflows/a-very-long-workflow-file-name-for-nightly-integration.yml"
-WIDTHS = (360, 390, 768, 960, 1024, 1280, 1440, 1920)
+# Underscores and hex aren't break opportunities: most of these are one long word.
+LONG_REPO = "a_very_long_repository_name_that_keeps_going_and_going_to_test_wrapping"
+LONG_TOKEN = "token_24_" + "x" * 72
+LONG_REF = "feature/a_very_long_branch_name_that_would_widen_the_table_0123456789"
+LONG_GROUP = "dependabot/npm_and_yarn/" + "a_very_long_package_name_" * 4
+LONG_WF = ".github/workflows/a_very_long_workflow_file_name_for_nightly_integration.yml"
+LONG_IMAGE = "ghcr.io/example_organisation/a_very_long_runner_image_name_for_tests:ubuntu_22.04_full"
+LONG_ARTIFACT = "coverage_report_for_" + "a_very_long_module_name_" * 3
+LONG_FILE = "index_" + "abcdef0123456789" * 6 + ".html"
+LONG_CONTAINER = "act-CI-" + "a_very_long_job_name_" * 4 + "1"
+LONG_RESULT = "skipped:_the_repository's_queue_was_full_" + "x" * 40
+WIDTHS = (360, 390, 768, 960, 1024, 1180, 1280, 1440, 1920)
 
 
 def _seed(app: Any) -> dict[str, Any]:
@@ -39,7 +53,7 @@ def _seed(app: Any) -> dict[str, Any]:
 
     svc, db = app.state.service, app.state.db
     long = svc.create_repo_admin(
-        name=LONG_REPO, git_url=f"https://github.com/example-organisation/{LONG_REPO}.git",
+        name=LONG_REPO, git_url=f"https://github.com/example_organisation/{LONG_REPO}.git", default_image=LONG_IMAGE,
         credential_type="token", credential_value="github_pat_tables_seed",
         secrets_dict={"NPM_TOKEN": "s1", "DEPLOY_KEY": "s2"}, default_branch_secret_keys=["DEPLOY_KEY"],
     )
@@ -59,7 +73,7 @@ def _seed(app: Any) -> dict[str, Any]:
         finished.append(run_id)
     for i in range(4):
         db.finish_run(trigger("api-gateway", "main", workflow=LONG_WF), status="passed", exit_code=0)
-    running = trigger(LONG_REPO, LONG_REF)
+    running = trigger(LONG_REPO, LONG_REF, group=LONG_GROUP)
     with db.connection(write=True) as conn:
         conn.execute("UPDATE runs SET status = 'running', started_at = created_at WHERE id = ?", (running,))
     trigger("api-gateway", LONG_REF)  # queued: active too
@@ -79,18 +93,18 @@ def _seed(app: Any) -> dict[str, Any]:
             conn.execute(
                 "UPDATE run_schedules SET last_run_id = ?, last_run_at = '2026-12-11T10:00:00Z', last_result = ? "
                 "WHERE id = ?",
-                (finished[0], "Started run, which then failed on a step", made["id"]),
+                (finished[0], LONG_RESULT, made["id"]),
             )
 
     store.add_pr_commit(db, repo_id=long["id"], pr_number=4242, head_sha="f" * 40,
-                        head_ref="feature/a-very-long-fork-branch-name", base_ref="main",
-                        head_repo=f"stranger-with-a-long-name/{LONG_REPO}", is_fork=True,
+                        head_ref="feature/a_very_long_fork_branch_name", base_ref="main",
+                        head_repo=f"stranger_with_a_long_name/{LONG_REPO}", is_fork=True,
                         state="awaiting_approval", source="poll")
     store.add_pr_commit(db, repo_id=long["id"], pr_number=4241, head_sha="e" * 40, head_ref="fix",
-                        base_ref="main", head_repo=f"example-organisation/{LONG_REPO}", is_fork=False,
+                        base_ref="main", head_repo=f"example_organisation/{LONG_REPO}", is_fork=False,
                         state="started", source="poll", run_id=finished[1])
     with db.connection(write=True) as conn:
-        conn.execute("UPDATE github_pr_commits SET approved_by = 'a-maintainer-with-a-long-name', "
+        conn.execute("UPDATE github_pr_commits SET approved_by = 'a_maintainer_with_a_long_name', "
                      "approved_at = '2026-12-11T10:00:00Z' WHERE pr_number = 4241")
 
     for i in range(12):
@@ -98,12 +112,22 @@ def _seed(app: Any) -> dict[str, Any]:
                         role="operator", action="runs.trigger" if i % 2 else "backup.download",
                         repo_name=LONG_REPO if i % 2 else None, run_id=finished[0] if i % 4 == 1 else None,
                         result="ok" if i % 5 else "error:500")
-    return {"long_id": long["id"]}
+    # A run's kept artifacts and its containers' peaks, with long names (the run page's tables).
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "1" / LONG_ARTIFACT / "reports" / LONG_FILE
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"<html>report</html>")
+        svc.artifact_store().collect(finished[0], Path(td))
+    db.record_sampled_peaks(finished[0], sampled_peak_ram_bytes=900 * MIB, containers=[
+        {"container_id": "c1", "name": LONG_CONTAINER, "image": LONG_IMAGE, "peak_ram_bytes": 800 * MIB,
+         "peak_cpu_percent": 150.0},
+    ])
+    return {"long_id": long["id"], "run_id": finished[0]}
 
 
 @pytest.fixture(scope="module")
 def tables_app(browser_name: str) -> Iterator[LiveApp]:
-    with start_live_app() as live:
+    with start_live_app(artifacts_max_mb=50) as live:
         live.seeded = _seed(live.app)  # type: ignore[attr-defined]
         yield live
 
@@ -127,14 +151,28 @@ _CHECK_JS = r"""() => {
     if (innerWidth >= 1024 && scrolls) problems.push(`${name}: scrolls sideways (${box.scrollWidth} > ${box.clientWidth})`);
     // Focusable only when it scrolls: keyboard users can scroll it, and it's no extra stop otherwise.
     if (scrolls !== (box.getAttribute('tabindex') === '0')) problems.push(`${name}: scrolls ${scrolls}, tabindex ${box.getAttribute('tabindex')}`);
-    if (display === 'table-row' && table.tHead) {
-      const heads = [...table.querySelectorAll('thead th')].filter(shown).length;
+    // Header cells pair with the row's cells, in cards too (screen readers still read a table).
+    const displayed = (el) => getComputedStyle(el).display !== 'none';
+    if (table.tHead) {
+      const heads = [...table.querySelectorAll('thead th')].filter(displayed).length;
       for (const tr of table.querySelectorAll('tbody tr')) {
-        const cells = [...tr.children].filter(shown);
+        const cells = [...tr.children].filter(displayed);
         if (cells.length === 1 && cells[0].colSpan > 1) continue;
         if (cells.length !== heads) { problems.push(`${name}: ${heads} headings over ${cells.length} cells`); break; }
       }
-    } else {
+    }
+    // No data lost: a cell that goes shows its text elsewhere in the row.
+    for (const tr of table.querySelectorAll('tbody tr')) {
+      const seen = tr.innerText.toLowerCase();
+      for (const td of [...tr.children].filter((c) => !displayed(c))) {
+        const words = [];
+        const walk = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) words.push(...walk.currentNode.data.toLowerCase().split(/\s+/));
+        const missing = words.filter((w) => w.length > 1 && !seen.includes(w));
+        if (missing.length) { problems.push(`${name}: ${td.dataset.label || 'a cell'} is nowhere to see (${missing.slice(0, 3).join(' ')})`); break; }
+      }
+    }
+    if (display !== 'table-row') {
       for (const td of table.querySelectorAll('tbody td[data-label]')) {
         if (!shown(td) || !td.textContent.trim()) continue;
         if (!getComputedStyle(td, '::before').content.includes(td.dataset.label)) {
@@ -178,6 +216,7 @@ _CHECK_JS = r"""() => {
           continue;
         }
         const whole = el.textContent.trim();
+        if (display !== 'table-row') { problems.push(`${name}: cut on a phone card: ${whole.slice(0, 50)}`); continue; }
         if (style.textOverflow !== 'ellipsis') problems.push(`${name}: cut without an ellipsis: ${whole.slice(0, 50)}`);
         const titled = el.closest('[title]');
         if (!titled || !titled.title.includes(whole)) problems.push(`${name}: cut, and the whole isn't in a title: ${whole.slice(0, 50)}`);
@@ -207,10 +246,11 @@ PAGES = [
     ("/repos/{long_id}/schedules", "Schedules"),
     ("/repos/{long_id}/limits", "Limits"),
     ("/activity", "Activity log"),
+    ("/runs/{run_id}", "@ main"),
 ]
 
 
-@pytest.mark.parametrize("path,title", PAGES, ids=[p.split("/")[-1] or "runs" for p, _ in PAGES])
+@pytest.mark.parametrize("path,title", PAGES, ids=[p.split("/")[-1].strip("{}") or "runs" for p, _ in PAGES])
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_every_table_fits_at_every_width(tables_app: LiveApp, open_page: Any, path: str, title: str,
                                          scheme: str) -> None:
@@ -229,3 +269,55 @@ def test_a_long_name_is_cut_with_an_ellipsis_and_kept_whole(tables_app: LiveApp,
     name.wait_for()
     assert name.evaluate("el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'")
     page.get_by_role("button", name=f"Run HEAD of {LONG_REPO}").wait_for()
+
+
+@pytest.mark.parametrize("path,title", PAGES, ids=[p.split("/")[-1].strip("{}") or "runs" for p, _ in PAGES])
+def test_no_table_scrolls_from_1024_px(tables_app: LiveApp, open_page: Any, path: str, title: str) -> None:
+    """Every 10 px from 1024 to 1920 (the boxes cross 640 and 900 px of width on the way): no table
+    scrolls sideways, and the page never does at any width from 300 px."""
+    url = tables_app.url + path.format(**tables_app.seeded)  # type: ignore[attr-defined]
+    page, _ = open_page(url, wait=None)
+    page.get_by_role("heading", name=title, level=1).first.wait_for()
+    page.locator("main .act-tw tbody tr").first.wait_for()
+    found = {}
+    for width in [*range(300, 1024, 20), *range(1024, 1930, 10)]:
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_timeout(30)
+        wide = page.evaluate("""(w) => {
+          const out = [];
+          const root = document.documentElement;
+          if (root.scrollWidth > root.clientWidth) out.push('page ' + root.scrollWidth);
+          if (w >= 1024) for (const b of document.querySelectorAll('main .act-tw')) {
+            if (b.scrollWidth > b.clientWidth + 1) out.push(b.getAttribute('aria-label') + ' ' + b.scrollWidth + '/' + b.clientWidth);
+          }
+          return out;
+        }""", width)
+        if wide:
+            found[width] = wide
+    assert found == {}
+
+
+def test_card_labels_are_read_once_and_cells_keep_their_headers(tables_app: LiveApp, open_page: Any) -> None:
+    """On a phone the cards keep the table's header and cell pairing, and a cell's name is its
+    value alone: the visible label isn't read again."""
+    page, _ = open_page(f"{tables_app.url}/tokens", viewport={"width": 360, "height": 800}, wait=None)
+    table = page.get_by_role("region", name="Issued tokens table").locator("table")
+    table.locator("tbody tr").first.wait_for()
+    snapshot = table.aria_snapshot()
+    assert 'columnheader "Last used"' in snapshot, snapshot
+    assert 'cell "Status' not in snapshot and 'cell "Role' not in snapshot, snapshot
+
+
+def test_a_runs_artifacts_and_containers_keep_long_names_whole(tables_app: LiveApp, open_page: Any) -> None:
+    """The run page's two tables cut a long file, artifact, container or image name, and keep it
+    whole in its title."""
+    url = tables_app.url + "/runs/{run_id}".format(**tables_app.seeded)  # type: ignore[attr-defined]
+    page, _ = open_page(url, wait=None)
+    artifacts = page.get_by_role("region", name="Kept artifacts table")
+    containers = page.get_by_role("region", name="Peak RAM per container table")
+    artifacts.wait_for()
+    for box, names in ((artifacts, (LONG_ARTIFACT, f"reports/{LONG_FILE}")), (containers, (LONG_CONTAINER, LONG_IMAGE))):
+        for name in names:
+            cut = box.locator(f'.act-clip[title="{name}"]')
+            assert cut.count() == 1, name
+            assert cut.evaluate("(el) => el.scrollWidth > el.clientWidth"), name

@@ -376,7 +376,13 @@ function RunRow({
               <span className="act-run-repo act-clip" title={run.repo}>
                 {run.repo}
               </span>
-              {run.group ? <span className="om-mark om-m-all om-mono">{run.group}</span> : null}
+              {run.group ? (
+                <span className="om-mark om-m-all om-mono act-mark-clip">
+                  <span className="act-clip" title={run.group}>
+                    {run.group}
+                  </span>
+                </span>
+              ) : null}
               {run.private ? <span className="om-mark om-m-sealed">Private</span> : null}
               {run.has_overlay ? <span className="om-mark om-l-feat">overlay</span> : null}
             </span>
@@ -404,6 +410,8 @@ function RunRow({
         {run.status === "queued" && run.wait_reason && run.wait_reason !== "Ready to start" ? (
           <div className="act-wait">{run.wait_reason}</div>
         ) : null}
+        {/* The Steps column's, while it's gone. */}
+        <span className="act-line-2 act-alt">{stepsText(s.passed, s.failed, s.total)}</span>
       </td>
       <td className="act-steps-cell act-c-opt" data-label="Steps">
         <StepRatio passed={s.passed} failed={s.failed} total={s.total} />
@@ -447,7 +455,7 @@ export function StepRatio({ passed, failed, total }: { passed: number; failed: n
     return (
       <span className="om-tline">
         <span className="om-ratio act-ratio-84" aria-hidden="true" />
-        <span className="act-subtle">0 steps</span>
+        <span className="act-subtle">{stepsText(passed, failed, total)}</span>
       </span>
     );
   }
@@ -457,9 +465,14 @@ export function StepRatio({ passed, failed, total }: { passed: number; failed: n
         {w.pass > 0 ? <span className="om-r-pass" style={{ width: `${w.pass}%` }} /> : null}
         {w.fail > 0 ? <span className="om-r-fail" style={{ width: `${w.fail}%` }} /> : null}
       </span>
-      {failed > 0 ? `${passed} passed, ${failed} failed` : `${passed} of ${total} steps`}
+      {stepsText(passed, failed, total)}
     </span>
   );
+}
+
+function stepsText(passed: number, failed: number, total: number): string {
+  if (total <= 0) return "0 steps";
+  return failed > 0 ? `${passed} passed, ${failed} failed` : `${passed} of ${total} steps`;
 }
 
 /**

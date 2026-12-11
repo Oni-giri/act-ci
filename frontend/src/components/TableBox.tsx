@@ -10,9 +10,11 @@ import "../pages/table.css";
  * - `act-c-fill` on the column that takes the room left (usually the name): cut its text with
  *   `act-clip` and a `title` holding the whole of it;
  * - `act-c-act` on the row actions' column (the last), which shows whole, never under anything;
- * - `act-c-opt` on less important columns, which go when the box is under 900 px;
+ * - `act-c-opt` on less important columns, which go when the box is under 940 px; what they
+ *   hold then shows in the row instead, in an `act-alt` line (usually under the name), so
+ *   nothing is lost;
  * - `data-label` on every other cell: its name on a phone, where each row is a card of
- *   "label value" lines.
+ *   "label value" lines, nothing cut (`act-clip` text wraps there).
  * In the rare case the box must scroll sideways, it takes the focus too, so keyboard users can
  * scroll it; otherwise it's no extra stop on the way to the rows.
  */

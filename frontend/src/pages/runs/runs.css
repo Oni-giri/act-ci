@@ -86,11 +86,9 @@
   margin-left: auto;
 }
 
-/* Positioned, so what's absolutely positioned inside (the Actions heading, for screen readers
-   only) scrolls with the table instead of widening the page. */
-.act-table-scroll {
-  position: relative;
-  overflow-x: auto;
+/* A name cut to a set width in a run's tables (an artifact, a container); the whole in its title. */
+.act-name-clip {
+  max-width: 12rem;
 }
 
 .act-runs-table .act-row-link {

@@ -485,6 +485,11 @@ body {
   white-space: nowrap;
   vertical-align: bottom;
 }
+/* A mark holding user text (a run's group): cut to the line it is on, the whole in the title. */
+.act-mark-clip {
+  max-width: 100%;
+  min-width: 0;
+}
 /* HoldAction's question after a plain click. */
 .act-hold-q {
   margin: 0;

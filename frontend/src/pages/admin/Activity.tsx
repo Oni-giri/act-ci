@@ -157,9 +157,6 @@ function AuditTable({ entries }: { entries: ActivityEntry[] }) {
                 Surface
               </th>
               <th scope="col">Token</th>
-              <th scope="col" className="act-c-opt">
-                Role
-              </th>
               <th scope="col">Action</th>
               <th scope="col" className="act-c-fill">
                 Target
@@ -178,12 +175,21 @@ function AuditTable({ entries }: { entries: ActivityEntry[] }) {
                   <span className={row.source === "mcp" ? "om-mark om-l-feat" : "om-mark om-m-all"}>{row.source}</span>
                 </td>
                 <td className="act-adm-mono-sm" data-label="Token">
-                  <span className="act-clip act-adm-audit-token" title={row.token_name}>
-                    {row.token_name}
+                  <span className="act-stack">
+                    <span className="act-clip act-adm-audit-token" title={row.token_name}>
+                      {row.token_name}
+                    </span>
+                    {/* Its role under it. */}
+                    {row.role ? (
+                      <span className="act-line-2">
+                        <RoleLabel role={row.role} />
+                      </span>
+                    ) : null}
+                    {/* The Event and Surface columns', while they're gone. */}
+                    <span className="act-line-2 act-alt">
+                      #{row.id} · {row.source}
+                    </span>
                   </span>
-                </td>
-                <td className="act-c-opt" data-label="Role">
-                  <RoleLabel role={row.role ?? ""} />
                 </td>
                 <td className="act-adm-mono-sm" data-label="Action">
                   {row.action}
