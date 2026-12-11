@@ -11,7 +11,8 @@ from typing import Any, Literal
 
 from act_ci.db import VALID_RUN_STATUSES, Database
 
-# The sidebar counts the newest runs only (the Runs page's tabs count 200, and list 100).
+# Needs you looks at the newest runs only (the Runs page's Needs you tab too). Run counts count
+# every run, as the Runs page's tabs do, so each count is what its list can reach.
 SIDEBAR_RUN_LIMIT = 500
 # "Activity log" shows how many of the newest audit entries were blocked.
 SIDEBAR_AUDIT_LIMIT = 200
@@ -77,7 +78,7 @@ class ShellSummary:
     """Everything the sidebar shows, on every admin page."""
 
     repos: list[SidebarRepo]
-    # Runs among the newest SIDEBAR_RUN_LIMIT.
+    # Every run.
     runs: int
     needs_you: int
     # True when "Needs you" has an unresolved failure, so its count shows (in red).
@@ -90,7 +91,7 @@ class ShellSummary:
 
 
 def shell_summary(db: Database) -> ShellSummary:
-    """The sidebar's repos and counts: four small queries on one connection, no logs."""
+    """The sidebar's repos and counts: five small queries on one connection, no logs."""
     with db.connection(write=False) as conn:
         repo_rows = conn.execute("SELECT id, name FROM repos ORDER BY name ASC").fetchall()
         # Only the columns "Needs you" and the counts use; the same rows and order as
@@ -103,6 +104,10 @@ def shell_summary(db: Database) -> ShellSummary:
             """,
             (SIDEBAR_RUN_LIMIT,),
         ).fetchall()
+        # From idx_runs_repo_created alone (a covering index), without reading the runs.
+        count_rows = conn.execute(
+            "SELECT repo_name, COUNT(*) FROM runs GROUP BY repo_name"
+        ).fetchall()
         active_tokens = conn.execute(
             "SELECT COUNT(*) FROM tokens WHERE revoked_at IS NULL OR revoked_at = ''"
         ).fetchone()[0]
@@ -111,10 +116,9 @@ def shell_summary(db: Database) -> ShellSummary:
         ).fetchall()
 
     runs = [dict(r) for r in run_rows]
-    run_counts_by_repo: dict[str, int] = {}
+    run_counts_by_repo = {str(name): int(n) for name, n in count_rows}
     status_counts: dict[str, int] = {s: 0 for s in VALID_RUN_STATUSES}
     for r in runs:
-        run_counts_by_repo[r["repo_name"]] = run_counts_by_repo.get(r["repo_name"], 0) + 1
         if r["status"] in status_counts:
             status_counts[r["status"]] += 1
     attention = filter_attention_runs(runs)
@@ -128,7 +132,7 @@ def shell_summary(db: Database) -> ShellSummary:
             )
             for idx, row in enumerate(repo_rows)
         ],
-        runs=len(runs),
+        runs=sum(run_counts_by_repo.values()),
         needs_you=len(attention),
         needs_you_failed=any(r["status"] in ("failed", "timed_out") for r in attention),
         repo_count=len(repo_rows),

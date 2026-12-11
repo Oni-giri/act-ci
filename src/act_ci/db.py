@@ -1706,6 +1706,7 @@ class Database:
         repo_name: str | None = None,
         status: str | None = None,
         limit: int = 50,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -1717,13 +1718,14 @@ class Database:
             params.append(status)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(max(1, min(limit, 500)))
+        params.append(max(0, offset))
         with self.connection(write=False) as conn:
             rows = conn.execute(
                 f"""
                 SELECT * FROM runs
                 {where_sql}
                 ORDER BY created_at DESC, rowid DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
                 params,
             ).fetchall()

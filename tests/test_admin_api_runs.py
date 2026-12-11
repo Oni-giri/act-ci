@@ -188,16 +188,71 @@ def test_runs_list_matches_the_shared_view(api: TestClient, app: FastAPI) -> Non
         assert got["tab_counts"] == expected.tab_counts
 
 
-def test_runs_list_limits_are_100_listed_and_200_counted(api: TestClient, app: FastAPI) -> None:
+def _add_bare_runs(app: FastAPI, n: int, repo: str = "alpha", ref: str = "main",
+                   status: str | None = None) -> list[str]:
     db = app.state.db
-    repo = db.get_repo_by_name("alpha")
-    for i in range(210):
-        db.create_run(repo_id=repo["id"], repo_name="alpha", requested_ref="main", workflow_path=None,
-                      event_name=None, is_private=False, has_overlay=False,
-                      has_replacement_workflow=False, encrypted_payload="", callback_url=None,
-                      triggered_by="t")
-    data = api.get("/admin/api/runs").json()
-    assert len(data["runs"]) == 100 and data["tab_total"] == 200
+    row = db.get_repo_by_name(repo)
+    made = []
+    for _ in range(n):
+        run_id = db.create_run(repo_id=row["id"], repo_name=repo, requested_ref=ref,
+                               workflow_path=None, event_name=None, is_private=False,
+                               has_overlay=False, has_replacement_workflow=False,
+                               encrypted_payload="", callback_url=None, triggered_by="t")["id"]
+        if status:
+            _set_status(app, run_id, status)
+        made.append(run_id)
+    return made
+
+
+def _pages(api: TestClient, **params: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """Every page of a filter, following Older until the last."""
+    ids: list[str] = []
+    pages = []
+    offset = 0
+    while True:
+        page = api.get("/admin/api/runs", params={**params, "offset": str(offset)}).json()
+        pages.append(page)
+        ids += [r["id"] for r in page["runs"]]
+        offset = page["offset"] + len(page["runs"])
+        if not page["runs"] or offset >= page["total"]:
+            return ids, pages
+
+
+def test_runs_list_pages_reach_every_run_its_tab_counts(api: TestClient, app: FastAPI) -> None:
+    made = _add_bare_runs(app, 230) + _add_bare_runs(app, 20, "beta", status="passed")
+    first = api.get("/admin/api/runs").json()
+    assert len(first["runs"]) == 100 and (first["offset"], first["limit"]) == (0, 100)
+    # The tabs and the list count every run, not only the newest 200.
+    assert first["tab_total"] == first["total"] == 250
+    assert first["tab_counts"]["queued"] == 230 and first["tab_counts"]["passed"] == 20
+    ids, pages = _pages(api)
+    assert ids == made[::-1] and [len(p["runs"]) for p in pages] == [100, 100, 50]
+    # A status tab and a repo filter page the same way.
+    queued, _ = _pages(api, status="queued")
+    assert queued == made[:230][::-1]
+    beta, beta_pages = _pages(api, repo="beta")
+    assert beta == made[230:][::-1] and beta_pages[0]["total"] == beta_pages[0]["tab_total"] == 20
+    # Past the end: no runs, the same counts.
+    past = api.get("/admin/api/runs", params={"offset": 900}).json()
+    assert past["runs"] == [] and past["total"] == 250 and past["offset"] == 900
+    # The shared view gives the same pages.
+    view = runs_list(app.state.service, ADMIN_PRINCIPAL, None, None, 100)
+    assert [r.id for r in view.runs] == [r["id"] for r in pages[1]["runs"]]
+
+
+def test_needs_you_pages_and_matches_its_count(api: TestClient, app: FastAPI) -> None:
+    # 120 failures on 120 refs: each needs you.
+    made = [_add_bare_runs(app, 1, ref=f"r{i}", status="failed")[0] for i in range(120)]
+    first = api.get("/admin/api/runs", params={"status": "attention"}).json()
+    assert first["attention_count"] == first["total"] == 120 and len(first["runs"]) == 100
+    ids, _ = _pages(api, status="attention")
+    assert ids == made[::-1]
+    # The other tabs count Needs you the same way.
+    assert api.get("/admin/api/runs").json()["attention_count"] == 120
+
+
+def test_runs_list_refuses_a_negative_offset(api: TestClient) -> None:
+    assert api.get("/admin/api/runs", params={"offset": -1}).status_code == 422
 
 
 def test_long_filters_are_refused_without_echoing_them(api: TestClient) -> None:

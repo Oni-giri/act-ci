@@ -70,11 +70,12 @@ def admin_runs(
     request: Request,
     repo: str | None = Query(default=None, max_length=MAX_FILTER_CHARS),
     status: str | None = Query(default=None, max_length=MAX_FILTER_CHARS),
+    offset: int = Query(default=0, ge=0, le=2**62),
 ) -> Response:
-    """The Runs page: runs, tab counts, Needs you, step results and the queue (sync: a worker
-    thread). Polled every 5 s while a run is active, else every 30 s. Reads no logs."""
+    """The Runs page: one page of runs, tab counts, Needs you, step results and the queue (sync:
+    a worker thread). Polled every 5 s while a run is active, else every 30 s. Reads no logs."""
     svc = _svc(request)
-    data = runs_list(svc, ADMIN_PRINCIPAL, repo, status)
+    data = runs_list(svc, ADMIN_PRINCIPAL, repo, status, offset)
     return json_response(
         {
             "runs": [r.model_dump() for r in data.runs],
@@ -85,6 +86,9 @@ def admin_runs(
             "tab_total": data.tab_total,
             "attention_count": data.attention_count,
             "attention_has_failed": data.attention_has_failed,
+            "total": data.total,
+            "offset": data.offset,
+            "limit": data.limit,
             "step_summaries": {
                 run_id: {"passed": s.passed, "failed": s.failed, "total": s.total}
                 for run_id, s in data.step_summaries.items()

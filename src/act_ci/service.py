@@ -1798,6 +1798,7 @@ class CiService:
         repo: str | None = None,
         status: str | None = None,
         limit: int = 50,
+        offset: int = 0,
     ) -> list[RunPublicView]:
         clean_repo = repo.strip() if repo and repo.strip() else None
         clean_status = status.strip() if status and status.strip() else None
@@ -1820,6 +1821,7 @@ class CiService:
             repo_name=clean_repo,
             status=clean_status,
             limit=limit,
+            offset=offset,
         )
         resources_map = self.db.get_run_resources_map([r["id"] for r in rows])
         wait_reasons = (
