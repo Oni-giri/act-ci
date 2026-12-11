@@ -239,15 +239,17 @@ def test_token_columns_queue_limits_and_hold_to_revoke(admin_app: LiveApp, open_
     token_id = admin_app.seeded["token_id"]  # type: ignore[attr-defined]
     assert admin_app.app.state.db.list_token_queue_limits()[token_id] == {
         "max_active_runs": 7, "queue_priority": -3}
-    # A bad value: the server's message, and the typed value stays.
+    # A bad value: the app's own message under the row, linked to the field (noValidate, nothing
+    # sent), and the typed value stays.
     max_runs.fill("1001")
-    max_runs.evaluate("el => el.form.noValidate = true")
     # The toast sits above the page (bottom right, as it should): let it go first.
     page.mouse.move(0, 0)
     page.get_by_text(f"Queue settings saved for {LONG_NAME}").wait_for(state="detached", timeout=10_000)
     row.get_by_role("button", name=f"Save queue limits for {LONG_NAME}").click()
-    page.get_by_role("alert").filter(has_text="Max active runs must be between 1 and 1000").wait_for()
-    _expected_422(watch)
+    problem = page.get_by_text("Max active runs must be a whole number from 1 to 1000, or blank for no limit.")
+    problem.wait_for()
+    assert max_runs.get_attribute("aria-invalid") == "true"
+    assert problem.get_attribute("id") in (max_runs.get_attribute("aria-describedby") or "").split()
     assert max_runs.input_value() == "1001"
 
     # Hold to revoke, by keyboard: a short press only asks (focus on Cancel); Esc gives the focus back.
@@ -616,12 +618,12 @@ def test_focus_stays_in_the_row_after_token_actions(admin_app: LiveApp, open_pag
     page.reload()
     err_row = page.get_by_role("row", name=re.compile("err-op"))
     err_row.get_by_label("Max active runs for err-op").fill("1.5")
-    err_row.get_by_label("Max active runs for err-op").evaluate("el => el.form.noValidate = true")
     err_row.get_by_role("button", name="Save queue limits for err-op").click()
-    alert = page.get_by_role("alert").filter(has_text="Max active runs must be a whole number")
-    alert.wait_for()
-    _expected_422(watch)
-    assert alert.count() == 1
+    problem = page.get_by_text(re.compile("^Max active runs must be a whole number"))
+    problem.wait_for()
+    assert problem.count() == 1
+    # The field with the problem takes the focus.
+    wait_js(page, "document.activeElement && document.activeElement.getAttribute('aria-invalid') === 'true'")
 
 
 def test_activity_past_the_end_links_back(admin_app: LiveApp, open_page: Any) -> None:
