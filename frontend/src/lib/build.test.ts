@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildChanged, chunkFailureCause, isChunkLoadError, noteServerBuild, reloadOnceForMissingChunk, resetBuildState } from "./build";
+import {
+  buildChanged,
+  chunkFailureCause,
+  isChunkLoadError,
+  noteServerBuild,
+  reloadOnceForMissingChunk,
+  resetBuildState,
+  serverAnswers,
+} from "./build";
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -95,5 +103,23 @@ describe("why a code file didn't load (chunkFailureCause)", () => {
     await expect(chunkFailureCause({ online: () => true, fetch: answer(null) })).resolves.toBe("new-build");
     resetBuildState(null);
     await expect(chunkFailureCause({ online: () => true, fetch: answer("a") })).resolves.toBe("new-build");
+  });
+});
+
+describe("whether Act-CI answers (serverAnswers)", () => {
+  it("any answer counts, even an error page or a redirect", async () => {
+    const fetch = vi.fn(async () => ({ type: "opaqueredirect", status: 0, headers: new Headers() }) as Response);
+    await expect(serverAnswers({ online: () => true, fetch })).resolves.toBe(true);
+    expect(fetch).toHaveBeenCalledWith("/", { method: "HEAD", cache: "no-store", credentials: "same-origin", redirect: "manual" });
+  });
+
+  it("no answer, or the browser is offline (nothing is sent)", async () => {
+    const refused = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await expect(serverAnswers({ online: () => true, fetch: refused })).resolves.toBe(false);
+    const fetch = vi.fn();
+    await expect(serverAnswers({ online: () => false, fetch })).resolves.toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

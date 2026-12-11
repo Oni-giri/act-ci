@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
+import { NewTokenElsewhere } from "./components/NewToken";
 import { endFirstLoad } from "./lib/api";
 import { loadFirstPage } from "./lib/boot";
 import { reloadOnNewBuild } from "./lib/buildWatch";
@@ -41,6 +42,8 @@ function render() {
         <LinkProvider component={RouterLink}>
           <AppRoutesProvider routes={routes}>
             <RouterProvider router={router} />
+            {/* Beside the router, outside every route and lazy boundary (components/NewToken.tsx). */}
+            <NewTokenElsewhere />
           </AppRoutesProvider>
         </LinkProvider>
       </QueryClientProvider>

@@ -3,12 +3,14 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
+import { useNavigation } from "react-router";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminHeader, AdminPage, RoleLabel, TableScroll } from "../../components/AdminParts";
 import { HoldAction } from "../../components/HoldAction";
 import { UtcTime } from "../../components/UtcTime";
 import { PageLoading } from "../../components/Loading";
+import { TokenIdentity, TokenValue, useForgetOnPageHide } from "../../components/NewToken";
 import { PageError, RefreshNote } from "../../components/PageError";
 import {
   useCreateToken,
@@ -37,7 +39,7 @@ import {
 import { creatingToken, showNewTokenElsewhere } from "../../lib/newToken";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";
-import { EmptyState, IconRoleImplementer, IconRoleReviewer, Modal } from "../../omakase";
+import { EmptyState, IconRoleImplementer, IconRoleReviewer } from "../../omakase";
 
 export function Component() {
   usePageTitle("API tokens");
@@ -68,29 +70,6 @@ export function Component() {
   );
 }
 
-/**
- * Clears the token when the browser leaves the page by a full page load (a link to a server page,
- * a reload): otherwise Back could show it again from the back/forward cache. flushSync updates
- * the page before the browser keeps its snapshot; pageshow covers a browser that kept it anyway.
- */
-function useForgetOnPageHide(active: boolean, forget: () => void) {
-  const latest = useRef(forget);
-  latest.current = forget;
-  useEffect(() => {
-    if (!active) return;
-    const onHide = () => flushSync(() => latest.current());
-    const onShow = (event: PageTransitionEvent) => {
-      if (event.persisted) latest.current();
-    };
-    window.addEventListener("pagehide", onHide);
-    window.addEventListener("pageshow", onShow);
-    return () => {
-      window.removeEventListener("pagehide", onHide);
-      window.removeEventListener("pageshow", onShow);
-    };
-  }, [active]);
-}
-
 function CreatedTokenCard({ created }: { created: CreatedToken }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -104,82 +83,10 @@ function CreatedTokenCard({ created }: { created: CreatedToken }) {
         </h2>
         <TokenIdentity created={created} />
       </div>
-      <div className="om-card-b act-adm-token">
+      <div className="om-card-b act-token">
         <TokenValue created={created} describedBy="new-token-title" />
       </div>
     </section>
-  );
-}
-
-function TokenIdentity({ created }: { created: CreatedToken }) {
-  return (
-    <>
-      <span className="act-adm-mono-sm act-adm-muted">{created.token.name}</span>
-      <span className={created.token.role === "operator" ? "om-mark om-l-feat" : "om-mark om-m-adv om-mk-hollow"}>
-        {created.token.role}
-      </span>
-    </>
-  );
-}
-
-/** The new token's value, with Copy: shown once, on this page or in NewTokenDialog. */
-function TokenValue({ created, describedBy }: { created: CreatedToken; describedBy: string }) {
-  const [copied, setCopied] = useState<"" | "Copied" | "failed">("");
-  useEffect(() => {
-    setCopied("");
-  }, [created]);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(created.value);
-      setCopied("Copied");
-    } catch {
-      setCopied("failed");
-    }
-  };
-  return (
-    <>
-      <p className="act-adm-strong">
-        Copy this token now. Act-CI stores only its SHA-256 hash and cannot show the value again.
-      </p>
-      <div className="om-code act-adm-code">
-        <code className="om-code-t act-adm-token-value" id="new-token-value">
-          {created.value}
-        </code>
-        <button type="button" className="om-code-b" onClick={() => void copy()} aria-describedby={describedBy}>
-          {copied === "Copied" ? "Copied" : "Copy token"}
-        </button>
-      </div>
-      <p className="om-hint" role="status">
-        {copied === "failed" ? "Couldn't copy: select the token and copy it." : copied === "Copied" ? "Token copied." : ""}
-      </p>
-    </>
-  );
-}
-
-/**
- * A token created after the user left this page (lib/newToken.ts): its value, once, in a dialog
- * over the page they're on (AppShell loads this when needed). Closing it forgets the value.
- */
-export function NewTokenDialog({ created, onDone }: { created: CreatedToken; onDone: () => void }) {
-  useForgetOnPageHide(true, onDone);
-  return (
-    <Modal
-      open
-      title={`Token ${created.token.name} created`}
-      onClose={onDone}
-      footer={
-        <button type="button" className="om-btn om-btn-p" onClick={onDone}>
-          Done
-        </button>
-      }
-    >
-      <div className="act-adm-token act-adm-token-dialog">
-        <p className="act-adm-token-who">
-          <TokenIdentity created={created} />
-        </p>
-        <TokenValue created={created} describedBy="new-token-value" />
-      </div>
-    </Modal>
   );
 }
 
@@ -201,6 +108,10 @@ function CreateTokenForm({
 }) {
   const create = useCreateToken();
   const toast = useToast();
+  // False once a navigation away has started: this page is on its way out.
+  const navigation = useNavigation();
+  const staying = useRef(true);
+  staying.current = navigation.state === "idle";
   // What's typed stays when creating fails.
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [problems, setProblems] = useState<FieldProblems<"name" | "maxActive" | "priority">>({});
@@ -240,23 +151,28 @@ function CreateTokenForm({
       queue_priority: wholeOrBlank(draft.priority) ?? 0,
     };
     // The server makes the token even if the user leaves before it answers, and its value can't be
-    // shown again: shown here, or in a dialog over the page they went to (lib/newToken.ts). No
-    // toast there: the dialog says it.
-    let shownHere = false;
+    // shown again: shown here, or, once they've started leaving (the next page may still be
+    // loading), in the app's dialog over whatever is on screen (components/NewToken.tsx). No toast
+    // then: the dialog says it.
+    let handled = false;
     let done = () => {};
     void create.run(body, {
       onStart: () => {
         done = creatingToken();
       },
       onSuccess: (result) => {
-        shownHere = true;
+        handled = true;
         setDraft(EMPTY_DRAFT);
+        if (!staying.current) {
+          showNewTokenElsewhere(result);
+          return;
+        }
         onCreated(result);
         toast.success(`Token ${result.token.name} created`);
       },
       onSettled: (result) => {
         done();
-        if (result && !shownHere) showNewTokenElsewhere(result);
+        if (result && !handled) showNewTokenElsewhere(result);
       },
     });
   };

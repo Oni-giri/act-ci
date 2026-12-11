@@ -437,3 +437,39 @@ body {
   font-size: 13.5px;
   color: var(--ink-2);
 }
+
+/* A new API token's value, shown once: on the API tokens page, or in the app's dialog
+   (components/NewToken.tsx). Here, not in admin.css, so the dialog never waits on a page's CSS. */
+.act-token {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.act-token-dialog > p {
+  margin: 0;
+}
+.act-token-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.act-token-name {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12.5px;
+  color: var(--ink-subtle);
+}
+.act-token-lede {
+  font-weight: 500;
+  color: var(--ink);
+}
+.om-code.act-token-code {
+  flex-wrap: wrap;
+  padding: 8px 8px 8px 14px;
+}
+.om-code .act-token-value {
+  user-select: all;
+  white-space: normal;
+  word-break: break-all;
+  overflow-x: visible;
+}

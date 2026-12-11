@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isRouteErrorResponse, useLocation, useNavigate, useRouteError } from "react-router";
 import { useAuthState } from "../lib/auth";
 import { browser } from "../lib/browser";
-import { chunkFailureCause, isChunkLoadError, reloadOnceForMissingChunk } from "../lib/build";
+import { chunkFailureCause, isChunkLoadError, reloadOnceForMissingChunk, serverAnswers } from "../lib/build";
 import { isLoginRedirect } from "../lib/data";
 import { AppLink } from "../lib/links";
 import { usePageTitle } from "../lib/page";
@@ -15,6 +15,10 @@ import { BlockedPage } from "./BlockedPage";
  * new build; "gave-up" when it already reloaded once for this build.
  */
 type ChunkPhase = "checking" | "offline" | "retry" | "reloading" | "gave-up";
+
+// While Act-CI can't be reached: ask again after 2 s, then twice as long each time, at most 30 s.
+const FIRST_ASK_MS = 2_000;
+const LAST_ASK_MS = 30_000;
 
 export function RouteError() {
   const error = useRouteError();
@@ -76,6 +80,41 @@ export function RouteError() {
     if (phase !== "offline" && phase !== "checking") return;
     window.addEventListener("online", retry);
     return () => window.removeEventListener("online", retry);
+  }, [phase, retry]);
+
+  // Online but Act-CI didn't answer (a restart, a proxy blip): ask it again, less and less often,
+  // while the page is visible, and load the page once it answers.
+  useEffect(() => {
+    if (phase !== "offline") return;
+    let stopped = false;
+    let asking = false;
+    let timer: number | undefined;
+    let delay = FIRST_ASK_MS;
+    const schedule = () => {
+      timer = window.setTimeout(() => void ask(), delay);
+      delay = Math.min(delay * 2, LAST_ASK_MS);
+    };
+    const ask = async () => {
+      timer = undefined;
+      // Hidden: asked again when it's shown.
+      if (stopped || asking || document.visibilityState === "hidden") return;
+      asking = true;
+      const answered = await serverAnswers();
+      asking = false;
+      if (stopped) return;
+      if (answered) retry();
+      else schedule();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && timer === undefined) void ask();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [phase, retry]);
 
   const cantLoad = phase === "offline" || phase === "retry";

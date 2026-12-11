@@ -347,3 +347,89 @@ def test_token_forms_show_the_apps_own_messages(state_app: LiveApp, new_page: An
     assert note.is_visible()
     assert posts == []
     _check_layout(page, page.get_by_role("button", name="Create token"))
+
+
+def _until(page: Any, cond: Any, seconds: float = 5) -> None:
+    deadline = time.monotonic() + seconds
+    while not cond() and time.monotonic() < deadline:
+        page.wait_for_timeout(20)
+    assert cond()
+
+
+def test_a_token_answered_while_the_next_page_is_still_loading_is_shown(state_app: LiveApp, new_page: Any) -> None:
+    """The answer comes while React Router still loads the next page's code (Tokens is still
+    mounted): the value shows in the dialog once that page is up, never only in a card that's gone."""
+    page = new_page()
+    held_post: list[Any] = []
+    held_chunk: list[Any] = []
+    page.route("**/admin/api/tokens", lambda r: held_post.append(r) if r.request.method == "POST" else r.continue_())
+    page.goto(f"{state_app.url}/tokens")
+    page.get_by_role("heading", name="API tokens", exact=True).wait_for()
+    page.route(re.compile(r".*/assets/Activity-[^/]+\.js$"), lambda r: held_chunk.append(r))
+    page.get_by_label("Token name").fill("mid-transition")
+    page.get_by_role("button", name="Create token").click()
+    _until(page, lambda: bool(held_post))
+    page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^Activity log")).click()
+    _until(page, lambda: bool(held_chunk))
+    held_post[0].continue_()
+    # Shown at once, whatever the router is doing: the page's code is still on its way.
+    dialog = page.get_by_role("dialog", name="Token mid-transition created")
+    dialog.wait_for()
+    for r in held_chunk:
+        r.continue_()
+    page.get_by_role("heading", name="Activity log", exact=True).wait_for()
+    assert dialog.is_visible()
+    assert dialog.locator("code").inner_text().startswith("actci_")
+    assert not [t for t in page.locator(".om-toast").all_inner_texts() if "created" in t]
+    dialog.get_by_role("button", name="Done").click()
+    dialog.wait_for(state="detached")
+
+
+def test_two_late_tokens_are_both_shown_one_after_the_other(state_app: LiveApp, new_page: Any) -> None:
+    page = new_page()
+    held: list[Any] = []
+    page.route("**/admin/api/tokens", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    page.goto(f"{state_app.url}/tokens")
+    nav = page.get_by_role("navigation", name="Main")
+    for i, name in enumerate(("first-late", "second-late")):
+        page.get_by_role("heading", name="API tokens", exact=True).wait_for()
+        page.get_by_label("Token name").fill(name)
+        page.get_by_role("button", name="Create token").click()
+        _until(page, lambda: len(held) == i + 1)
+        nav.get_by_role("link", name=re.compile("^Activity log")).click()
+        page.get_by_role("heading", name="Activity log", exact=True).wait_for()
+        if i == 0:
+            nav.get_by_role("link", name=re.compile("^API tokens")).click()
+    held[0].continue_()
+    first = page.get_by_role("dialog", name="Token first-late created")
+    first.wait_for()
+    first_value = first.locator("code").inner_text()
+    held[1].continue_()
+    page.wait_for_timeout(500)
+    # The first stays until Done; then the second.
+    assert first.is_visible() and first.locator("code").inner_text() == first_value
+    assert page.get_by_role("dialog").count() == 1
+    first.get_by_role("button", name="Done").click()
+    second = page.get_by_role("dialog", name="Token second-late created")
+    second.wait_for()
+    assert second.locator("code").inner_text().startswith("actci_")
+    assert second.locator("code").inner_text() != first_value
+    second.get_by_role("button", name="Done").click()
+    second.wait_for(state="detached")
+
+
+def test_unreachable_while_online_loads_by_itself_once_act_ci_answers(state_app: LiveApp, new_page: Any) -> None:
+    """The browser stays online; Act-CI doesn't answer for a moment (a restart, a proxy blip)."""
+    page = new_page()
+    page.goto(f"{state_app.url}/repos")
+    page.get_by_role("heading", name="Repositories", exact=True).wait_for()
+    chunk = re.compile(r".*/assets/Tokens-[^/]+\.js$")
+    root = f"{state_app.url}/"
+    page.route(chunk, lambda r: r.abort("connectionrefused"))
+    page.route(root, lambda r: r.abort("connectionrefused") if r.request.method == "HEAD" else r.continue_())
+    page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^API tokens")).click()
+    page.get_by_role("heading", name="Can't load this page").wait_for()
+    page.unroute(chunk)
+    page.unroute(root)
+    # It said it would load by itself: it does, without a click.
+    page.get_by_role("heading", name="API tokens", exact=True).wait_for(timeout=15_000)

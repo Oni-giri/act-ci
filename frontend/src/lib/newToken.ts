@@ -1,7 +1,7 @@
-// A new API token whose answer came after the user left the API tokens page (ACT-51). The server
-// made it, and its value can never be shown again, so it isn't dropped: a dialog shows it over
-// whatever page they're on (AppShell), once. Memory only, like the page's own copy: gone when the
-// dialog is closed or the page is left (never in a cache or browser storage).
+// New API tokens whose answer came after the user started leaving the API tokens page (ACT-51).
+// The server made them, and a value can never be shown again, so none is dropped: a dialog at the
+// app's root shows each, once, oldest first (components/NewToken.tsx). Memory only, like the
+// page's own copy: gone on Done or when the page is left (never in a cache or browser storage).
 //
 // While a token is being made, leaving the whole page (a reload, closing the tab) asks first: the
 // answer would be lost with the page.
@@ -9,33 +9,42 @@
 import { useSyncExternalStore } from "react";
 import type { CreatedToken } from "./admin";
 
-let shown: CreatedToken | null = null;
+// Oldest first: each shows until Done, so none replaces another.
+let queue: readonly CreatedToken[] = [];
 const listeners = new Set<() => void>();
 
 function changed(): void {
   for (const listener of [...listeners]) listener();
 }
 
-/** Shows the token in the dialog (the API tokens page has gone). */
+/** Shows the token in the dialog, after any already waiting there. */
 export function showNewTokenElsewhere(created: CreatedToken): void {
-  shown = created;
+  queue = [...queue, created];
   changed();
 }
 
-/** The dialog was closed, or the page left: forget the value. */
-export function forgetNewTokenElsewhere(): void {
-  if (shown === null) return;
-  shown = null;
+/** Done with the token on screen: forget its value, and show the next. */
+export function doneWithNewToken(): void {
+  if (!queue.length) return;
+  queue = queue.slice(1);
   changed();
 }
 
+/** The page is being left: forget every value. */
+export function forgetNewTokens(): void {
+  if (!queue.length) return;
+  queue = [];
+  changed();
+}
+
+/** The token the dialog shows now, or null. */
 export function useNewTokenElsewhere(): CreatedToken | null {
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    () => shown,
+    () => queue[0] ?? null,
     () => null,
   );
 }

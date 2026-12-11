@@ -80,6 +80,17 @@ export async function chunkFailureCause(deps: ChunkCheckDeps = chunkCheckDeps): 
   return id !== null && mine !== null && id === mine ? "same-build" : "new-build";
 }
 
+/** True when Act-CI answers at all (HEAD of the start page): the browser can reach it again. */
+export async function serverAnswers(deps: ChunkCheckDeps = chunkCheckDeps): Promise<boolean> {
+  if (!deps.online()) return false;
+  try {
+    await deps.fetch("/", { method: "HEAD", cache: "no-store", credentials: "same-origin", redirect: "manual" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Reload the page once when a code file is missing, then give up so it never loops.
  * Returns true when a reload was started.

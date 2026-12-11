@@ -168,6 +168,79 @@ describe("RouteError: a code file that didn't load because of the network", () =
     expect(view.querySelector("h1")?.textContent).toBe("API tokens");
   });
 
+  describe("Act-CI can't be reached, but the browser stays online", () => {
+    let visibility: DocumentVisibilityState = "visible";
+    beforeEach(() => {
+      visibility = "visible";
+      vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      serverBuild = async () => {
+        throw new TypeError("Failed to fetch");
+      };
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    const asks = () => vi.mocked(fetch).mock.calls.length;
+
+    it("asks again less and less often, and loads the page by itself once Act-CI answers", async () => {
+      const view = await render(<RouterProvider router={flakyRouter(1)} />);
+      await wait(0);
+      expect(view.querySelector("h1")?.textContent).toBe("Can't load this page");
+      expect(asks()).toBe(1); // the build check
+      await wait(2_000);
+      expect(asks()).toBe(2);
+      await wait(3_999);
+      expect(asks()).toBe(2); // then after 4 s
+      await wait(1);
+      expect(asks()).toBe(3);
+      serverBuild = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-a" } });
+      await wait(8_000);
+      expect(view.querySelector("h1")?.textContent).toBe("API tokens");
+      expect(reload).not.toHaveBeenCalled();
+      // Loaded: no more asking.
+      const after = asks();
+      await wait(120_000);
+      expect(asks()).toBe(after);
+    });
+
+    it("waits at most 30 s between asks", async () => {
+      await render(<RouterProvider router={flakyRouter(1)} />);
+      await wait(0);
+      await wait(2_000 + 4_000 + 8_000 + 16_000);
+      expect(asks()).toBe(5);
+      await wait(30_000);
+      expect(asks()).toBe(6);
+      await wait(30_000);
+      expect(asks()).toBe(7);
+    });
+
+    it("doesn't ask while the page is hidden, and asks as soon as it's shown", async () => {
+      const view = await render(<RouterProvider router={flakyRouter(1)} />);
+      await wait(0);
+      visibility = "hidden";
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+      await wait(60_000);
+      expect(asks()).toBe(1);
+      serverBuild = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-a" } });
+      visibility = "visible";
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+      await wait(0);
+      expect(asks()).toBe(2);
+      expect(view.querySelector("h1")?.textContent).toBe("API tokens");
+    });
+
+    it("stops asking when the user leaves the error", async () => {
+      await render(<RouterProvider router={flakyRouter(1)} />);
+      await wait(0);
+      await act(async () => root!.unmount());
+      root = null;
+      await wait(120_000);
+      expect(asks()).toBe(1);
+    });
+  });
+
   it("the server still has this build: no reload, Try again loads the file", async () => {
     serverBuild = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-a" } });
     const view = await render(<RouterProvider router={flakyRouter(1)} />);
