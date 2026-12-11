@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
-import { contentTop, LINE_PX, LogView, MAX_SPACE_PX, scrollTopFor, spaceHeight, VIRTUAL_LINES } from "./LogView";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as ansi from "../../lib/ansi";
+import { contentTop, LINE_PX, LogView, MAX_SPACE_PX, MAX_STYLED_CHARS, scrollTopFor, spaceHeight, VIRTUAL_LINES } from "./LogView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Counts how often lines are parsed for colours (the module's own behaviour is kept).
+vi.mock("../../lib/ansi", async (original) => {
+  const real = await original<typeof import("../../lib/ansi")>();
+  return { ...real, ansiSegments: vi.fn(real.ansiSegments) };
+});
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -116,6 +123,74 @@ describe("LogView: Find in log", () => {
   });
 });
 
+describe("LogView: Copy log and Open as text", () => {
+  const E = "\x1b";
+  async function copyWith(writeText: (text: string) => Promise<void>, lines: string[]) {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const el = await render(lines, "/admin/api/runs/run_1/log.txt");
+    const button = [...el.querySelectorAll("button")].find((b) => b.textContent === "Copy log")!;
+    await act(async () => button.click());
+    return { el, button };
+  }
+  const announced = (el: HTMLElement) => [...el.querySelectorAll('[role="status"]')].map((n) => n.textContent).filter(Boolean);
+
+  it("short logs have them too, with the line count", async () => {
+    const el = await render(["one", "two", ""], "/admin/api/runs/run_1/log.txt");
+    const bar = el.querySelector(".act-log-bar")!;
+    expect(bar.querySelector(".om-hint")!.textContent).toBe("2 lines");
+    expect([...bar.querySelectorAll("a, button")].map((n) => n.textContent)).toEqual(["Open as text", "Copy log"]);
+  });
+
+  it("counts one line as one", async () => {
+    expect((await render(["one"])).querySelector(".act-log-bar .om-hint")!.textContent).toBe("1 line");
+  });
+
+  it("says Copied on the button and to screen readers, then goes back; copies the text without escape codes", async () => {
+    const copied: string[] = [];
+    const { el, button } = await copyWith(async (t) => void copied.push(t), [`${E}[32m✓${E}[0m step`, "next"]);
+    expect(copied).toEqual(["✓ step\nnext"]);
+    expect(button.textContent).toBe("Copied");
+    expect(announced(el)).toEqual(["Log copied"]);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 2_100));
+    });
+    expect(button.textContent).toBe("Copy log");
+    expect(announced(el)).toEqual([]);
+  });
+
+  it("says when it couldn't copy", async () => {
+    const { el, button } = await copyWith(() => Promise.reject(new Error("denied")), bigLog());
+    expect(button.textContent).toBe("Couldn't copy");
+    expect(announced(el)).toEqual(["Couldn't copy the log"]);
+  });
+});
+
+describe("LogView: terminal colours", () => {
+  const E = "\x1b";
+  it("shows colours as classes in short logs, and no escape codes", async () => {
+    const el = await render([`${E}[32m✓${E}[0m step 5012481 finished`, `${E}[1;31mFAIL${E}[0m ${E}]0;title${E}\\x`]);
+    const pre = el.querySelector("pre")!;
+    expect(pre.textContent).toBe("✓ step 5012481 finished\nFAIL x");
+    expect(pre.textContent).not.toContain(E);
+    expect(pre.querySelector(".act-ansi-f2")!.textContent).toBe("✓");
+    expect(pre.querySelector(".act-ansi-f1.act-ansi-b")!.textContent).toBe("FAIL");
+    expect(pre.querySelector("[style]")).toBe(null);
+  });
+
+  it("in long logs too, where Find in log finds the text between the codes and marks it", async () => {
+    const lines = bigLog().map((l, i) => (i === 2_500 ? `${E}[32m✓${E}[0m step ${E}[1mdone${E}[0m` : l));
+    const el = await render(lines);
+    const input = el.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await type(input, "✓ step done");
+    expect(el.querySelector(".act-log-find-status")!.textContent).toBe("1 of 1");
+    const now = el.querySelector(".act-log-now")!;
+    expect(now.textContent).toBe("✓ step done");
+    expect([...now.querySelectorAll("mark")].map((m) => m.textContent).join("")).toBe("✓ step done");
+    expect(now.querySelector(".act-ansi-f2")!.textContent).toBe("✓");
+    expect(now.querySelector(".act-ansi-b")!.textContent).toBe("done");
+  });
+});
+
 describe("LogView: logs taller than a browser's largest box", () => {
   it("keeps the scroll space under the cap and maps scroll positions to lines across the whole log", () => {
     // Firefox can't make a box taller than about 17.9M px: 1,040,040 lines are 18.7M px.
@@ -137,5 +212,31 @@ describe("LogView: logs taller than a browser's largest box", () => {
     expect(spaceHeight(10_000)).toBe(10_000 * LINE_PX);
     expect(contentTop(1234, 600, 10_000)).toBe(1234);
     expect(scrollTopFor(1234, 600, 10_000)).toBe(1234);
+  });
+});
+
+describe("LogView: rendering long logs", () => {
+  it("parses a coloured line once, not again when the log re-renders around it", async () => {
+    const E = "\x1b";
+    const lines = Array.from({ length: VIRTUAL_LINES + 500 }, (_, i) => `${E}[36mline ${i}${E}[0m`);
+    await render(lines);
+    const parse = vi.mocked(ansi.ansiSegments);
+    parse.mockClear();
+    const more = [...lines, `${E}[31mnew${E}[0m`];
+    await act(async () => {
+      root!.render(<LogView lines={more} text={() => more.join("\n")} chars={more.join("\n").length} label="Log of Build / Test" />);
+    });
+    // Only rows whose line changed are parsed again (none of those in view here).
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it("shows a very long coloured line without colours, and without its codes", async () => {
+    const E = "\x1b";
+    const long = `${E}[32mok${E}[0m `.repeat(MAX_STYLED_CHARS / 4);
+    const lines = [long, ...Array.from({ length: VIRTUAL_LINES + 10 }, (_, i) => `line ${i}`)];
+    const el = await render(lines);
+    const first = el.querySelector(".act-log-line")!;
+    expect(first.textContent).toBe("ok ".repeat(MAX_STYLED_CHARS / 4));
+    expect(first.querySelector("span")).toBe(null);
   });
 });

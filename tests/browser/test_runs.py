@@ -270,7 +270,10 @@ def test_tabs_icons_counts_columns_and_marks(site: Seeded, open_page: Any) -> No
         assert reason in queued.inner_text()
     assert queued.get_by_role("button", name=f"Stop run {site.ids['queued']}").is_visible()
     running = table.locator("tr", has=page.get_by_role("link", name=site.ids["running"]))
-    assert "Running…" in running.inner_text()
+    # A running run's time so far, counting up.
+    started = running.locator(".act-started .act-line-2")
+    assert re.fullmatch(r"\d+ s|\d+ m \d\d s", started.inner_text()), started.inner_text()
+    expect(started).not_to_have_text(started.inner_text(), timeout=3_000)
     # Shortcuts are listed.
     assert "run workflow" in page.locator(".act-runs-foot").inner_text()
 
@@ -984,6 +987,8 @@ def test_find_in_a_long_log_and_open_it_as_text(site: Seeded, open_page: Any) ->
     step = _step(page, "1")
     box = step.get_by_role("region", name="Log of Build / Huge")
     box.locator(".act-log-line").first.wait_for()
+    # The whole log, which may arrive in more than one answer.
+    expect(step.locator(".act-log-bar .om-hint")).to_contain_text(f"{30_000:,} lines")
     box.evaluate("el => { el.scrollTop = el.scrollHeight; }")
     page.wait_for_timeout(200)
     # The browser's find can't see a line out of view.

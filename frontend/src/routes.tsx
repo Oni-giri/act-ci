@@ -13,7 +13,7 @@ import { activityParams, activityQuery, backupQuery, githubQuery, impactDays, im
 import type { AppRouteHandle } from "./lib/prefetch";
 import { repoIdParam, repoLimitsQuery, repoSchedulesQuery, reposQuery } from "./lib/repos";
 import { routeTree, type PageModule, type RouteId, type RouteSpec } from "./routePaths";
-import { loadRunPage, runQuery, runsQuery } from "./lib/runs";
+import { loadRunPage, runQuery, runsCursor, runsQuery } from "./lib/runs";
 
 type RouteParts = Omit<RouteObject, "id" | "path" | "index" | "children" | "caseSensitive" | "lazy">;
 
@@ -34,7 +34,9 @@ export const pageModules: Record<PageModule, LazyRouteFunction<RouteObject>> = {
 };
 
 const runsHandle = {
-  prefetch: ({ searchParams }) => [runsQuery(searchParams.get("repo")?.trim() ?? "", searchParams.get("status")?.trim() ?? "")],
+  prefetch: ({ searchParams }) => [
+    runsQuery(searchParams.get("repo")?.trim() ?? "", searchParams.get("status")?.trim() ?? "", runsCursor(searchParams)),
+  ],
 } satisfies AppRouteHandle;
 // Run details only, never its logs (they load for the steps the page opens).
 const runHandle = {

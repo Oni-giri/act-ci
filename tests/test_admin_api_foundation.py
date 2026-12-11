@@ -530,11 +530,13 @@ def test_no_build_header_without_a_build(api: TestClient) -> None:
 
 
 def _old_sidebar(svc) -> dict[str, Any]:
-    """The pages' sidebar calculation before ACT-46, kept here as the reference."""
+    """The pages' sidebar calculation before ACT-46, kept here as the reference, except that run
+    counts count every run (ACT-51), as the Runs page's tabs do, so the list reaches them all."""
     all_runs = svc.db.list_runs(limit=500)
     counts: dict[str, int] = {}
-    for r in all_runs:
-        counts[r["repo_name"]] = counts.get(r["repo_name"], 0) + 1
+    with svc.db.connection() as conn:
+        for (name,) in conn.execute("SELECT repo_name FROM runs"):
+            counts[name] = counts.get(name, 0) + 1
     att = filter_attention_runs(all_runs)
     palette = ("var(--project-sky)", "var(--project-pink)", "var(--project-amber)")
     return {
@@ -543,7 +545,7 @@ def _old_sidebar(svc) -> dict[str, Any]:
              "run_count": counts.get(repo["name"], 0)}
             for i, repo in enumerate(svc.db.list_repos())
         ],
-        "runs": len(all_runs),
+        "runs": sum(counts.values()),
         "needs_you": len(att),
         "needs_you_failed": any(r["status"] in ("failed", "timed_out") for r in att),
         "repos_count": len(svc.db.list_repos()),
@@ -612,7 +614,7 @@ def test_shell_matches_the_old_sidebar_on_bench_data(test_settings: Settings) ->
     assert [r["color"] for r in shell["repos"][:4]] == ["sky", "pink", "amber", "sky"]
 
 
-def test_shell_counts_only_the_newest_500_runs(test_settings: Settings) -> None:
+def test_shell_counts_every_run_and_needs_you_among_the_newest_500(test_settings: Settings) -> None:
     app = _app(test_settings)
     svc = app.state.service
     for name in ("alpha", "beta"):
@@ -622,8 +624,14 @@ def test_shell_counts_only_the_newest_500_runs(test_settings: Settings) -> None:
     with TestClient(app) as c:
         shell = _check_sidebars_match(c)
         counts = shell["counts"]
-        assert counts["runs"] == SIDEBAR_RUN_LIMIT
-        assert [r["run_count"] for r in shell["repos"]] == [10, SIDEBAR_RUN_LIMIT - 10]
+        assert counts["runs"] == SIDEBAR_RUN_LIMIT + 20
+        assert [r["run_count"] for r in shell["repos"]] == [30, SIDEBAR_RUN_LIMIT - 10]
+        # The Runs page's All tab and repo filters count the same runs.
+        runs_page = c.get("/admin/api/runs").json()
+        assert runs_page["tab_total"] == counts["runs"]
+        assert c.get("/admin/api/runs?repo=alpha").json()["tab_total"] == 30
+        # Needs you looks at the newest 500, here and on the Runs page.
+        assert runs_page["attention_count"] == counts["needs_you"]
         # A pass on another branch of beta doesn't clear alpha's failure.
         assert counts["needs_you"] == 1 and counts["needs_you_failed"] is True
         _add_runs(app, 1, repo="alpha", status="passed", job_filter='["lint"]')
@@ -667,7 +675,7 @@ def test_session_and_shell_read_no_logs(api: TestClient, monkeypatch: pytest.Mon
     assert queries == []  # no database at all
     assert api.get("/admin/api/shell").status_code == 200
     selects = [q for q in queries if q.lstrip().upper().startswith("SELECT")]
-    assert len(selects) == 4, selects  # repos, runs, tokens, audit: no N+1
+    assert len(selects) == 5, selects  # repos, runs, run counts, tokens, audit: no N+1
     assert not any("step" in q.lower() or "chunk" in q.lower() for q in queries)
 
 

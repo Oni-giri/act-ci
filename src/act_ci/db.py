@@ -126,7 +126,14 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_runs_repo_created ON runs(repo_name, created_at DESC);
+-- A repo's newest runs (ascending, like idx_runs_created: read backwards it gives created_at DESC,
+-- rowid DESC with no sort). It replaces idx_runs_repo_created, a DESC index that needed a sort.
+CREATE INDEX IF NOT EXISTS idx_runs_repo_newest ON runs(repo_name, created_at);
+DROP INDEX IF EXISTS idx_runs_repo_created;
+-- A repo's runs by status: the Runs tabs count them from this index alone, and a repo and status
+-- page reads it backwards (created_at DESC, rowid DESC) at any offset. Existing databases get it
+-- when they next start, as with every index here.
+CREATE INDEX IF NOT EXISTS idx_runs_repo_status_created ON runs(repo_name, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_runs_repo_id_created ON runs(repo_id, created_at);
 -- The newest runs (the sidebar, the runs list): read backwards, it gives created_at DESC,
 -- rowid DESC (the rowid ends every index) with no sort. A DESC index would sort the rowids.
@@ -385,6 +392,19 @@ MIGRATION_8_COLUMNS = (
     ),
     ("repos", "default_branch", "TEXT NOT NULL DEFAULT ''"),
 )
+
+
+def run_filter(repo_name: str | None, status: str | None) -> tuple[list[str], list[Any]]:
+    """The WHERE terms (and their values) for runs of a repo and a status."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if repo_name:
+        clauses.append("repo_name = ?")
+        params.append(repo_name)
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    return clauses, params
 
 
 class Database:
@@ -1706,15 +1726,20 @@ class Database:
         repo_name: str | None = None,
         status: str | None = None,
         limit: int = 50,
+        before: tuple[str, int] | None = None,
+        after: tuple[str, int] | None = None,
     ) -> list[dict[str, Any]]:
-        clauses: list[str] = []
-        params: list[Any] = []
-        if repo_name:
-            clauses.append("repo_name = ?")
-            params.append(repo_name)
-        if status:
-            clauses.append("status = ?")
-            params.append(status)
+        """The newest runs, newest first; with ``before`` (a run's created_at and rowid) the
+        newest older than it, with ``after`` the oldest newer than it (still newest first)."""
+        clauses, params = run_filter(repo_name, status)
+        order = "DESC"
+        if before is not None:
+            clauses.append("created_at <= ? AND (created_at < ? OR rowid < ?)")
+            params += [before[0], before[0], before[1]]
+        elif after is not None:
+            clauses.append("created_at >= ? AND (created_at > ? OR rowid > ?)")
+            params += [after[0], after[0], after[1]]
+            order = "ASC"
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(max(1, min(limit, 500)))
         with self.connection(write=False) as conn:
@@ -1722,12 +1747,33 @@ class Database:
                 f"""
                 SELECT * FROM runs
                 {where_sql}
-                ORDER BY created_at DESC, rowid DESC
+                ORDER BY created_at {order}, rowid {order}
                 LIMIT ?
                 """,
                 params,
             ).fetchall()
-            return [dict(r) for r in rows]
+        out = [dict(r) for r in rows]
+        return out[::-1] if order == "ASC" else out
+
+    def run_place(self, run_id: str) -> tuple[str, int] | None:
+        """Where a run is in the newest-first order: its created_at and rowid."""
+        with self.connection(write=False) as conn:
+            row = conn.execute("SELECT created_at, rowid FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return (str(row[0]), int(row[1])) if row else None
+
+    def count_runs_newer(
+        self, place: tuple[str, int], *, repo_name: str | None = None, status: str | None = None
+    ) -> int:
+        """How many runs (of a repo, with a status) come before this place, newest first."""
+        clauses, params = run_filter(repo_name, status)
+        clauses.append("created_at >= ? AND (created_at > ? OR rowid > ?)")
+        params += [place[0], place[0], place[1]]
+        with self.connection(write=False) as conn:
+            return int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM runs WHERE {' AND '.join(clauses)}", params
+                ).fetchone()[0]
+            )
 
     @staticmethod
     def _normalize_utc_dt(dt: datetime | None) -> datetime:

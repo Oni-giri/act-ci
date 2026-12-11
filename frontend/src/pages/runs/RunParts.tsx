@@ -10,11 +10,13 @@ import { plainLines, plainOutput, stepKey, type StepKey, type StepLog } from "..
 import { useGo } from "../../lib/nav";
 import {
   formatBytes,
+  formatCount,
   formatCpus,
   formatPercent,
   formatSeconds,
   formatStepDuration,
   isActive,
+  plural,
   ratioWidths,
   statusGlyph,
   statusLabel,
@@ -23,8 +25,10 @@ import {
 import type { LogsSnapshot } from "../../lib/runLogs";
 import { runHref, runLogTextHref, useCancelRun, useRunAgain, type Run, type RunDetails, type RunJob, type RunReport } from "../../lib/runs";
 import { toast } from "../../lib/toasts";
-import { RunSteps, StatusGlyph } from "../../omakase";
+import { UtcTime } from "../../components/UtcTime";
+import { StatusGlyph } from "../../omakase";
 import { LogView } from "./LogView";
+import { RunDuration } from "./RunDuration";
 import { toastHandlers } from "./actionMessage";
 
 function Glyph({ status, label = true }: { status: string; label?: boolean }) {
@@ -327,7 +331,12 @@ export function ArtifactsCard({ report, isPrivate }: { report: RunReport | undef
         {isPrivate ? <span className="om-mark om-m-sealed">Hidden from viewers</span> : null}
         <span className="om-hint act-push">
           {formatBytes(a.total_bytes)}
-          {a.expires_at ? ` · deleted after ${a.expires_at}` : ""}
+          {a.expires_at ? (
+            <>
+              {" "}
+              · deleted after <UtcTime iso={a.expires_at} />
+            </>
+          ) : null}
         </span>
       </div>
       {a.truncated || a.note ? (
@@ -531,6 +540,7 @@ export function PlainOutput({ details, logs }: { details: RunDetails; logs: Logs
           text={() => plainOutput(details.jobs, map)}
           chars={chars}
           label="Combined plain-text log"
+          follow={isActive(details.run.status)}
           textHref={runLogTextHref(details.run.id)}
         />
       </div>
@@ -548,34 +558,38 @@ export function SlotLifecycle({ run }: { run: Run }) {
         </h2>
       </div>
       <div className="om-card-b act-slot">
-        <RunSteps
-          label="Slot lifecycle"
-          steps={[
-            {
-              label: (
-                <span>
-                  Queued run <span className="om-mono">{run.id}</span>
-                </span>
-              ),
-              state: "done",
-              time: run.created_at,
-            },
-            {
-              label: "Cloned repository into isolated slot workspace",
-              state: run.started_at ? "done" : "todo",
-              ...(run.started_at ? { time: run.started_at } : {}),
-            },
-            active
-              ? { label: "Delete workspace and destroy job containers", state: "todo" }
-              : {
-                  label: "Deleted workspace and destroyed all job containers",
-                  state: "done",
-                  ...(run.finished_at ? { time: run.finished_at } : {}),
-                },
-          ]}
-        />
+        {/* Omakase's RunSteps markup, with times as <time> elements (its `time` takes text only). */}
+        <ol aria-label="Slot lifecycle" className="act-slot-steps">
+          <SlotStep done time={run.created_at}>
+            Queued run <span className="om-mono">{run.id}</span>
+          </SlotStep>
+          <SlotStep done={!!run.started_at} time={run.started_at}>
+            Cloned repository into isolated slot workspace
+          </SlotStep>
+          {active ? (
+            <SlotStep done={false}>Delete workspace and destroy job containers</SlotStep>
+          ) : (
+            <SlotStep done time={run.finished_at}>
+              Deleted workspace and destroyed all job containers
+            </SlotStep>
+          )}
+        </ol>
       </div>
     </section>
+  );
+}
+
+function SlotStep({ done, time, children }: { done: boolean; time?: string | null; children: React.ReactNode }) {
+  return (
+    <li className={done ? "om-step" : "om-step om-step-todo"}>
+      <StatusGlyph status={done ? "done" : "open"} />
+      <span className="act-slot-label">{children}</span>
+      {time ? (
+        <span className="om-step-t">
+          <UtcTime iso={time} />
+        </span>
+      ) : null}
+    </li>
   );
 }
 
@@ -718,7 +732,9 @@ export function RunRail({ run }: { run: Run }) {
 
       <div className="om-stat">
         <span className="om-stat-k">Timing</span>
-        <span className="om-stat-v">{formatSeconds(run.duration_seconds)}</span>
+        <span className="om-stat-v">
+          <RunDuration run={run} empty="—" />
+        </span>
         <span className="om-stat-d">
           Run time on <span className="om-mono">{res?.slot_id || "pending slot"}</span>. Queue wait:{" "}
           <span className="om-mono">{formatSeconds(run.queue_seconds)}</span>.
@@ -758,7 +774,7 @@ export function RunRail({ run }: { run: Run }) {
           </Prop>
           <span className="om-stat-d">
             {sampled
-              ? `Sampled via sidecar Docker API (${res.sample_count} samples)${res.oom_killed ? " · OOM killed" : ""}; may miss short peaks and Docker builds. RAM leaves out page cache.`
+              ? `Sampled via sidecar Docker API (${formatCount(res.sample_count)} ${plural(res.sample_count, "sample", "samples")})${res.oom_killed ? " · OOM killed" : ""}; may miss short peaks and Docker builds. RAM leaves out page cache.`
               : `Whole-run cgroup v2 total across jobs, services, and builds${res.oom_killed ? " · OOM killed" : ""}. Its RAM peak also counts page cache, so it is usually higher than the RAM the run needs; the sampled peak shows real use.`}
           </span>
         </div>

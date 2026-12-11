@@ -1,8 +1,9 @@
 // "Find in log" for long logs (LogView renders only the lines in view, so the browser's own find
-// can't see the rest): the lines holding a term, ignoring case, searched a slice at a time so a
-// 700,000-line Plain output never blocks the page.
+// can't see the rest): the lines holding a term, ignoring case and escape codes, searched a slice
+// at a time so a 700,000-line Plain output never blocks the page.
 
 import { useEffect, useState } from "react";
+import { stripAnsi } from "./ansi";
 
 /** How long one slice of a search may run before it lets the page respond. */
 const SLICE_MS = 8;
@@ -38,7 +39,7 @@ export function findLines(lines: readonly string[], count: number, term: string)
   const re = findPattern(term);
   const out: number[] = [];
   if (!re) return out;
-  for (let i = 0; i < count; i++) if (re.test(lines[i]!)) out.push(i);
+  for (let i = 0; i < count; i++) if (re.test(stripAnsi(lines[i]!))) out.push(i);
   return out;
 }
 
@@ -94,7 +95,8 @@ export function useLogFind(lines: readonly string[], count: number, term: string
       const until = performance.now() + SLICE_MS;
       while (i < count) {
         const end = Math.min(count, i + 2_000);
-        for (; i < end; i++) if (re.test(lines[i]!)) out.push(i);
+        // stripAnsi returns a line without escape codes as it is.
+        for (; i < end; i++) if (re.test(stripAnsi(lines[i]!))) out.push(i);
         if (performance.now() >= until) break;
       }
       if (i < count) {

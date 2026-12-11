@@ -93,11 +93,83 @@ def test_newest_runs_come_from_an_index_without_a_sort(app_instance, sql: str,
 
 
 def test_runs_of_one_repo_come_from_its_index(app_instance) -> None:
-    # Sorted only among runs created in the same instant, which are few.
     plan = _plan(app_instance.state.db, f"SELECT * FROM runs WHERE repo_name = ? {_NEWEST}",
                  ("api", 500))
-    assert plan[0].startswith("SEARCH runs USING INDEX idx_runs_repo_created"), plan
-    assert "USE TEMP B-TREE FOR ORDER BY" not in plan, plan
+    assert plan[0].startswith("SEARCH runs USING INDEX idx_runs_repo_newest"), plan
+    assert not any("TEMP B-TREE" in step for step in plan), plan
+
+
+# The Runs list's pages: from a run (Older: before it, Newer: after it), and how many are newer.
+_FILTERS = {
+    "none": ([], [], "idx_runs_created"),
+    "repo": (["repo_name = ?"], ["api"], "idx_runs_repo_newest"),
+    "status": (["status = ?"], ["passed"], "idx_runs_status_created"),
+    "repo and status": (["repo_name = ?", "status = ?"], ["api", "passed"],
+                        "idx_runs_repo_status_created"),
+}
+_PLACE = ["2026-06-01T00:00:00.000000Z", "2026-06-01T00:00:00.000000Z", 250_000]
+
+
+@pytest.mark.parametrize("name", list(_FILTERS))
+def test_every_runs_page_and_its_position_come_from_an_index_without_a_sort(app_instance,
+                                                                            name: str) -> None:
+    clauses, params, index = _FILTERS[name]
+    older = " AND ".join([*clauses, "created_at <= ? AND (created_at < ? OR rowid < ?)"])
+    newer = " AND ".join([*clauses, "created_at >= ? AND (created_at > ? OR rowid > ?)"])
+    queries = [
+        (f"SELECT * FROM runs WHERE {older} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+         [*params, *_PLACE, 100]),
+        (f"SELECT * FROM runs WHERE {newer} ORDER BY created_at ASC, rowid ASC LIMIT ?",
+         [*params, *_PLACE, 100]),
+        (f"SELECT COUNT(*) FROM runs WHERE {newer}", [*params, *_PLACE]),
+    ]
+    for sql, args in queries:
+        plan = _plan(app_instance.state.db, sql, tuple(args))
+        assert plan[0].startswith("SEARCH runs USING") and index in plan[0], (sql, plan)
+        assert not any("TEMP B-TREE" in step for step in plan), (sql, plan)
+
+
+@pytest.mark.parametrize(
+    "sql,params",
+    [
+        # The Runs tabs of one repo: counted from the index alone, never the run rows.
+        ("SELECT status, COUNT(*) FROM runs WHERE repo_name = ? GROUP BY status", ("api",)),
+        # A repo and status page.
+        (f"SELECT * FROM runs WHERE repo_name = ? AND status = ? {_NEWEST}", ("api", "passed", 100)),
+    ],
+)
+def test_repo_counts_and_repo_status_pages_use_the_repo_status_index(app_instance, sql: str,
+                                                                     params: tuple[Any, ...]) -> None:
+    plan = _plan(app_instance.state.db, sql, params)
+    assert plan[0].startswith("SEARCH runs USING") and "idx_runs_repo_status_created" in plan[0], plan
+    assert not any("TEMP B-TREE" in step for step in plan), plan
+    if "COUNT" in sql:
+        assert "COVERING INDEX" in plan[0], plan
+
+
+def test_existing_databases_get_the_repo_status_index(test_settings: Settings) -> None:
+    create_app(test_settings)
+    path = test_settings.data_dir / "act_ci.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_runs_repo_status_created")
+    create_app(test_settings)
+    with sqlite3.connect(path) as conn:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+    assert "idx_runs_repo_status_created" in names
+
+
+def test_existing_databases_swap_the_descending_repo_index_on_every_start(test_settings: Settings) -> None:
+    create_app(test_settings)
+    path = test_settings.data_dir / "act_ci.db"
+    # A database from before: the DESC index, not the new one.
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_runs_repo_newest")
+        conn.execute("CREATE INDEX idx_runs_repo_created ON runs(repo_name, created_at DESC)")
+    for _ in range(2):  # Idempotent: a second start changes nothing.
+        create_app(test_settings)
+        with sqlite3.connect(path) as conn:
+            names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        assert "idx_runs_repo_newest" in names and "idx_runs_repo_created" not in names
 
 
 def test_existing_databases_get_the_newest_runs_index(test_settings: Settings) -> None:

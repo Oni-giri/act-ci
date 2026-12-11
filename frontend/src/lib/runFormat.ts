@@ -86,3 +86,28 @@ export function ratioWidths(passed: number, failed: number, total: number): { pa
 export function plural(n: number, one: string, many: string): string {
   return n === 1 ? one : many;
 }
+
+let counts: Intl.NumberFormat | null = null;
+
+/** A count in the reader's own locale: "17,523", "17.523", "17 523". */
+export function formatCount(n: number): string {
+  counts ??= new Intl.NumberFormat();
+  return counts.format(n);
+}
+
+/**
+ * How long a run has run so far, at `now` (ms): its duration once it has one, else, while it
+ * runs, the time since it started ("38 s", "3 m 05 s"); null when there's nothing to show.
+ */
+export function runElapsed(
+  run: { status: string; started_at?: string | null; duration_seconds?: number | null },
+  now: number,
+): { text: string; live: boolean } | null {
+  if (run.duration_seconds != null) return { text: formatSeconds(run.duration_seconds), live: false };
+  if (run.status !== "running" || !run.started_at) return null;
+  const started = Date.parse(run.started_at);
+  if (Number.isNaN(started)) return null;
+  // Whole seconds: it changes once a second.
+  const whole = Math.max(0, Math.floor((now - started) / 1000));
+  return { text: whole < 60 ? `${whole} s` : formatStepDuration(whole), live: true };
+}

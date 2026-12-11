@@ -11,13 +11,15 @@ import { useRefreshError } from "../../lib/data";
 import { AppLink } from "../../lib/links";
 import { useGo } from "../../lib/nav";
 import { usePageTitle } from "../../lib/page";
-import { formatSeconds, plural, ratioWidths, statusGlyph, statusLabel, triggeredBy, isActive } from "../../lib/runFormat";
-import { runHref, runsHref, useCancelRun, useRuns, useSetDrain, type Run, type RunsList } from "../../lib/runs";
+import { plural, ratioWidths, statusGlyph, statusLabel, triggeredBy, isActive } from "../../lib/runFormat";
+import { runHref, runsHref, runsCursor, useCancelRun, useRuns, useSetDrain, type Run, type RunsList } from "../../lib/runs";
 import { openSearch } from "../../lib/search";
 import { dialogOpen, isTypingTarget } from "../../lib/shortcuts";
 import { cx, IconIssues, IconSearch, Kbd, Select, StatusTabs, type Status, type TabItem } from "../../omakase";
 import { toastHandlers } from "./actionMessage";
 import { ClearLogsDialog } from "./ClearLogsDialog";
+import { RunDuration } from "./RunDuration";
+import { RunsPager } from "./RunsPager";
 import { TriggerDialog } from "./TriggerDialog";
 import "./runs.css";
 
@@ -43,7 +45,7 @@ export function Component() {
   const [params] = useSearchParams();
   const repo = params.get("repo")?.trim() ?? "";
   const status = params.get("status")?.trim() ?? "";
-  const runs = useRuns(repo, status);
+  const runs = useRuns(repo, status, runsCursor(params));
   const refreshError = useRefreshError(runs);
   const [triggerOpen, setTriggerOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
@@ -295,7 +297,7 @@ function RunsCard({ data, repo, status, loading }: { data: RunsList; repo: strin
             ))}
           </tbody>
         </TableBox>
-      ) : (
+      ) : data.offset > 0 ? null : (
         <div className="act-empty-wrap">
           <div className="om-empty">
             {selectedStatus === "attention"
@@ -306,6 +308,8 @@ function RunsCard({ data, repo, status, loading }: { data: RunsList; repo: strin
           </div>
         </div>
       )}
+
+      <RunsPager data={data} loading={loading} />
 
       <div className="act-runs-foot">
         <span>
@@ -434,7 +438,7 @@ function RunRow({
         <div className="act-stack">
           <UtcTime iso={run.started_at || run.created_at} empty="—" />
           <span className="act-line-2 act-num">
-            {run.duration_seconds != null ? formatSeconds(run.duration_seconds) : run.status === "running" ? "Running…" : "—"}
+            <RunDuration run={run} empty={run.status === "running" ? "Running…" : "—"} />
           </span>
         </div>
       </td>
