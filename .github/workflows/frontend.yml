@@ -1,0 +1,82 @@
+name: Frontend
+
+# The React admin app's checks. Called by tests.yml (pull requests and main) and ci-publish.yml
+# (release tags), so both run the same steps.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: "Frontend: type check, API types, unit tests, build and size"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: API types match the admin API's schema
+        run: npm run api-types -- --check
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Size check (first load and each page chunk, gzipped)
+        run: npm run size
+      - name: Keep the build for the browser tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
+          retention-days: 3
+
+  browser:
+    name: "Frontend: browser tests (${{ matrix.browser }})"
+    needs: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install axe-core (the version package.json pins) for the accessibility checks
+        working-directory: frontend
+        run: npm ci
+      - name: Install Act-CI, test dependencies and Playwright
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,browser]"
+          python -m playwright install --with-deps ${{ matrix.browser }}
+      - name: Check the build against the server (files, build ID, routes vs SPA_PAGE_PATTERNS)
+        run: python -c "from pathlib import Path; from act_ci.spa import check_packaged_build; check_packaged_build(Path('frontend/dist'))"
+      - name: Run browser tests
+        env:
+          ACT_CI_REQUIRE_BROWSER_TESTS: "1"
+        run: pytest -m browser -v --browser-name ${{ matrix.browser }}

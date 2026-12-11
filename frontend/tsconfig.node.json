@@ -1,0 +1,12 @@
+{
+  // Code that runs in Node: vite.config.ts, the build scripts and the unit tests (which also
+  // load the app's modules, and use a DOM from jsdom where they need one).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "allowJs": true,
+    "checkJs": true
+  },
+  "include": ["vite.config.ts", "scripts/**/*.mjs", "src/**/*.test.ts", "src/**/*.test.tsx"],
+  "exclude": []
+}

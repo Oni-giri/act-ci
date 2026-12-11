@@ -32,6 +32,7 @@ from act_ci.runner import RunnerWorker, _RunCancelled
 from act_ci.runner_build import RunnerBuildError, prepare_context
 from act_ci.security import SecretMasker
 from act_ci.ui_routes import ADMIN_PRINCIPAL
+from tests.admin_api_client import AdminApi
 from tests.conftest import init_local_git_fixture
 
 SECRET_VALUE = "RUNNER_BUILD_SECRET_VALUE_5521"
@@ -228,12 +229,6 @@ def _settings(tmp_path: Path, **overrides: Any) -> Settings:
     return dataclasses.replace(base, **overrides)
 
 
-def _csrf(html: str) -> str:
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m is not None
-    return m.group(1)
-
-
 def test_runner_build_is_off_by_default_and_set_per_repository(tmp_path: Path) -> None:
     app = create_app(_settings(tmp_path))
     svc = app.state.service
@@ -242,53 +237,28 @@ def test_runner_build_is_off_by_default_and_set_per_repository(tmp_path: Path) -
     with pytest.raises(ValidationApiError):
         svc.set_runner_build_admin(repo["id"], "always")
 
-    form = {
-        "name": "plain",
-        "git_url": repo["git_url"],
-        "credential_type": "global",
-        "default_image": DEFAULT_IMAGE,
-        "timeout_seconds": "1800",
-    }
     with TestClient(app) as client:
-        page = client.get(f"/repos?edit={repo['id']}")
-        assert 'name="runner_build"' in page.text
-        csrf = _csrf(page.text)
-        resp = client.post(
-            f"/repos/{repo['id']}/edit",
-            data={**form, "csrf_token": csrf, "runner_build": "fallback"},
-            follow_redirects=False,
-        )
-        assert resp.status_code == 303
+        api = AdminApi(client)
+        assert api.repo("plain")["runner_build"] == "off"
+        edit = f"/repos/{repo['id']}"
+        resp = api.send("PUT", edit, {"runner_build": "fallback"})
+        assert resp.status_code == 200, resp.text
         assert svc.db.get_repo_by_id(repo["id"])["runner_build"] == "fallback"
-        assert "builds image" in client.get("/repos").text
+        assert api.repo("plain")["runner_build"] == "fallback"
 
-        # A form without the field keeps the setting; a bad value changes nothing.
-        client.post(
-            f"/repos/{repo['id']}/edit",
-            data={**form, "csrf_token": csrf},
-            follow_redirects=False,
-        )
+        # An edit without the field keeps the setting; a bad value changes nothing.
+        assert api.send("PUT", edit, {"timeout_seconds": 1800}).status_code == 200
         assert svc.db.get_repo_by_id(repo["id"])["runner_build"] == "fallback"
-        resp = client.post(
-            f"/repos/{repo['id']}/edit",
-            data={**form, "csrf_token": csrf, "runner_build": "sometimes"},
-            follow_redirects=False,
-        )
-        assert "error=" in resp.headers["location"]
+        resp = api.send("PUT", edit, {"runner_build": "sometimes"})
+        assert resp.status_code == 422
         assert svc.db.get_repo_by_id(repo["id"])["runner_build"] == "fallback"
 
-        resp = client.post(
+        resp = api.send(
+            "POST",
             "/repos",
-            data={
-                **form,
-                "name": "fails",
-                "git_url": "https://github.com/e/fails.git",
-                "csrf_token": csrf,
-                "runner_build": "fail",
-            },
-            follow_redirects=False,
+            {"name": "fails", "git_url": "https://github.com/e/fails.git", "runner_build": "fail"},
         )
-        assert resp.status_code == 303
+        assert resp.status_code == 200, resp.text
         assert svc.db.get_repo_by_name("fails")["runner_build"] == "fail"
 
 

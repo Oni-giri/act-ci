@@ -6,7 +6,9 @@ Follows `.agents/skills/umbrel-test-app` from `getumbrel/umbrel-apps`:
 2. Installs via `umbreld client apps.install.mutate --appId yakitori-act-ci` and waits for `ready`.
 3. Verifies Fresh-Install Checklist:
    - (1) App opens from Umbrel's app port (`8755`), not a raw internal container port (`8080` is not host-published).
-   - (2) UI and admin routes (`/` and `/tokens`) require Umbrel's login (`302` / Umbrel auth redirect, never raw app HTML).
+   - (2) Every page URL of the web interface (`SPA_PAGE_PATTERNS`), an unknown page and the admin API
+     (`/admin/api/session` and friends) require Umbrel's login: a redirect to Umbrel's login (or 401/403),
+     never the app's index.html or admin JSON, with or without a bearer token.
    - (3) API (`/api/v1/repos`) and MCP (`/mcp`) return `401` without a bearer token and `200` with a valid bearer token through Umbrel's port `8755`.
    - (4) Probes nested Docker-in-Docker inside containerized umbrelOS; if nested DinD starts, runs a full workflow on a fixture repo inside the installed app and asserts `passed`. If nested DinD fails due to containerized umbrelOS nesting constraints, reports the exact failure reason without claiming nested runtime coverage.
    - (5) Runs `umbreld client apps.restart.mutate --appId yakitori-act-ci` and verifies tokens, repos, and run history persist.
@@ -29,6 +31,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level3_smoke_test import ADMIN_PROBE_JS  # noqa: E402
+
+# Signs that a reply came from Act-CI itself: the web interface's index.html, or admin API data
+# (session, shell, repos, tokens). Umbrel's own pages also have a `<div id="root">`, so not that.
+APP_CONTENT_MARKERS = (
+    'name="act-ci-build"',
+    "/ui-assets/app/",
+    '"password_login"',
+    '"needs_you"',
+    '"secret_keys"',
+    '"token_prefix"',
+)
+# Admin API URLs that must sit behind Umbrel's login too.
+ADMIN_API_PATHS = ("/admin/api/session", "/admin/api/shell", "/admin/api/repos", "/admin/api/tokens")
+PAGE_ACCEPT = "text/html,application/xhtml+xml"
 
 CONTAINER = "umbrelos-test"
 APP_ID = "yakitori-act-ci"
@@ -187,6 +203,60 @@ def http_req(
             return resp.status, dict(resp.headers), resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as err:
         return err.code, dict(err.headers), err.read().decode("utf-8", errors="replace")
+
+
+def umbrel_gate_problem(path: str, status: int, headers: dict[str, str], body: str) -> str | None:
+    """What's wrong with this reply to a request without Umbrel's session, or ``None``.
+
+    Umbrel's app proxy should answer before Act-CI: a redirect to Umbrel's login, or 401/403.
+    Act-CI's own login redirect (``/login?next=``) means Umbrel let the request through."""
+    if status not in (302, 303, 307, 401, 403):
+        return f"{path}: expected Umbrel's login, got {status}"
+    for marker in APP_CONTENT_MARKERS:
+        if marker in body:
+            return f"{path}: answered with Act-CI's content ({marker!r}), not Umbrel's login"
+    location = {k.lower(): v for k, v in headers.items()}.get("location", "")
+    if location.startswith("/login?next="):
+        return f"{path}: Act-CI's own login answered ({location}), not Umbrel's"
+    return None
+
+
+def web_container_python(code: str) -> str:
+    """Run Python in the installed app's web container, and return what it printed."""
+    res = run_cmd(
+        ["docker", "exec", CONTAINER, "docker", "exec", f"{APP_ID}_web_1", "python3", "-c", code]
+    )
+    return res.stdout
+
+
+def gated_paths(run_id: str | None) -> list[str]:
+    """Every page URL the installed app serves (from its own ``SPA_PAGE_PATTERNS``), an unknown
+    page (the app's "Page not found" page), and admin API URLs."""
+    patterns = web_container_python(
+        "from act_ci.spa import SPA_PAGE_PATTERNS; print(*SPA_PAGE_PATTERNS, sep=chr(10))"
+    ).split()
+    assert "/" in patterns and "/tokens" in patterns, patterns
+    fake_run = run_id or "00000000000000000000000000000000"
+    pages = [p.format(run_id=fake_run, repo_id=1) for p in patterns]
+    return pages + ["/no-such-page-level4", *ADMIN_API_PATHS]
+
+
+def check_umbrel_login_gate(paths: list[str], bearer_headers: dict[str, str] | None) -> None:
+    """Without Umbrel's session, nothing in ``paths`` reaches Act-CI, with or without a bearer
+    token (only /api/v1 and /mcp take bearer tokens)."""
+    problems = []
+    for extra in ({}, bearer_headers or {}):
+        for path in paths:
+            headers = {"Accept": PAGE_ACCEPT, **extra}
+            code, hdrs, body = http_req("GET", f"http://127.0.0.1:{APP_PORT}{path}", headers=headers)
+            location = hdrs.get("Location") or hdrs.get("location")
+            print(f"  GET :{APP_PORT}{path}{' (bearer)' if extra else ''} -> {code} {location or ''}")
+            problem = umbrel_gate_problem(path, code, hdrs, body)
+            if problem:
+                problems.append(problem + (" (with a bearer token)" if extra else ""))
+        if not bearer_headers:
+            break
+    assert not problems, "Umbrel's login doesn't guard every admin URL:\n" + "\n".join(problems)
 
 
 def wait_app_ready(timeout_s: float = 120.0) -> str:
@@ -380,17 +450,11 @@ def main(argv: list[str] | None = None) -> None:
 
     # Checklist 1 & 2: Opens on Umbrel's app port (8755), not raw internal port (8080), and UI/admin routes require Umbrel login
     print("==> Checklist 1 & 2: Verifying Umbrel app port 8755 & login gate on UI/admin routes...")
-    ui_code, ui_hdrs, ui_body = http_req("GET", f"http://127.0.0.1:{APP_PORT}/")
-    tok_code, tok_hdrs, tok_body = http_req("GET", f"http://127.0.0.1:{APP_PORT}/tokens")
-    print(f"  GET :{APP_PORT}/ -> status={ui_code}, location={ui_hdrs.get('Location') or ui_hdrs.get('location')}")
-    print(f"  GET :{APP_PORT}/tokens -> status={tok_code}, location={tok_hdrs.get('Location') or tok_hdrs.get('location')}")
-    assert ui_code in (302, 307, 401, 403), f"Expected Umbrel auth gate on /, got {ui_code}"
-    assert tok_code in (302, 307, 401, 403), f"Expected Umbrel auth gate on /tokens, got {tok_code}"
-    assert "create bearer token" not in tok_body.lower(), "Unauthenticated caller reached /tokens HTML!"
+    check_umbrel_login_gate(gated_paths(None), None)
     # Also confirm raw internal container port 8080 is NOT published on the host
     try:
         raw_code, _, raw_body = http_req("GET", "http://127.0.0.1:8080/")
-        assert raw_code != 200 or "workflow runs" not in raw_body.lower()
+        assert raw_code != 200 or not any(m in raw_body for m in APP_CONTENT_MARKERS)
     except urllib.error.URLError:
         print("  Confirmed raw internal port 8080 is not exposed on host")
 
@@ -454,6 +518,8 @@ def main(argv: list[str] | None = None) -> None:
     repos_list = json.loads(api_repos_body)
     assert any(r["name"] == "act-ci-self" for r in repos_list)
     print("  GET :8755/api/v1/repos (with token) -> 200 OK")
+    print("==> Checklist 2b: a bearer token doesn't open the pages or the admin API...")
+    check_umbrel_login_gate(gated_paths(None), auth_hdrs)
 
     mcp_200, _, mcp_tools_body = http_req(
         "POST",
@@ -627,6 +693,8 @@ def main(argv: list[str] | None = None) -> None:
         phase="post-update",
     )
 
+    print("==> Update Path: Umbrel's login still guards every page and the admin API...")
+    check_umbrel_login_gate(gated_paths(created_run_id), auth_hdrs)
     upd_401, _, _ = http_req("GET", f"http://127.0.0.1:{APP_PORT}/api/v1/repos")
     assert upd_401 == 401, f"Expected 401 without token after update, got {upd_401}"
     upd_200, _, upd_repos = http_req(

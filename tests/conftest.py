@@ -15,6 +15,14 @@ from act_ci.app import create_app
 from act_ci.config import Settings
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    # Here, not in tests/browser/conftest.py: pytest reads options only from conftests it loads at
+    # startup, which that one isn't when pytest runs on tests/ (the default).
+    parser.addoption("--browser-name", action="append", default=[], metavar="NAME",
+                     help="browser tests' engine: chromium (default), firefox or webkit; "
+                          "repeat it or separate names with commas to run several")
+
+
 # Settings that could point a test at the user's own Docker or Podman.
 CONTAINER_ENV_VARS = (
     "DOCKER_HOST",
@@ -146,8 +154,14 @@ def test_settings(tmp_path: Path) -> Settings:
 
 
 @pytest.fixture
-def app_instance(test_settings: Settings):
-    return create_app(test_settings)
+def app_instance(test_settings: Settings, tmp_path: Path):
+    """The app, serving a small fake React build (``tests/spa_build.py``): every page URL
+    returns its ``index.html`` after the admin access check, as with a real build."""
+    from tests.spa_build import serve_fake_build
+
+    app = create_app(test_settings)
+    serve_fake_build(app, tmp_path / "spa-build")
+    return app
 
 
 @pytest.fixture

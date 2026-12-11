@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote_plus
 
 import pytest
 from fastapi.testclient import TestClient
 
 from act_ci import github_store
 from act_ci import runner as runner_module
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.github_integration import _is_run_of_pr
 from act_ci.models import (
     ForbiddenError,
@@ -86,10 +85,13 @@ def _h(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _csrf(html: str) -> str:
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m
-    return m.group(1)
+_SAME_SITE = {"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"}
+
+
+def _admin(client: TestClient) -> dict[str, str]:
+    """Headers of a change sent by the admin app: same site, with the session's CSRF token."""
+    token = client.get("/admin/api/session").json()["csrf_token"]
+    return {**_SAME_SITE, CSRF_HEADER: token}
 
 
 # ---- What a rerun is ----
@@ -262,9 +264,12 @@ def test_fork_pull_request_runs_cant_be_rerun(tmp_path: Path) -> None:
     _fail(app, fork_run["id"])
     with pytest.raises(ValidationApiError, match="Fork pull request runs can't be rerun"):
         svc.rerun_failed_jobs(ADMIN_PRINCIPAL, fork_run["id"])
-    # No button on its page either.
-    page = TestClient(app).get(f"/runs/{fork_run['id']}")
-    assert "/rerun-failed" not in page.text
+    # No button on its page either, and the admin route refuses it too.
+    client = TestClient(app)
+    actions = client.get(f"/admin/api/runs/{fork_run['id']}/actions").json()
+    assert actions == {"can_rerun_commit": False, "rerun_jobs": []}
+    resp = client.post(f"/admin/api/runs/{fork_run['id']}/rerun-failed", headers=_admin(client))
+    assert resp.status_code == 422 and "Fork pull request runs can't be rerun" in resp.text
 
     # A run asked for by hand that checked out a known fork commit can be rerun: that commit
     # was a branch head when it ran (a fast-forward merged pull request), and the runner checks
@@ -527,58 +532,52 @@ def test_api_and_mcp(tmp_path: Path) -> None:
         assert ok["isError"] is False and "rerun_of_run_id" in json.dumps(ok)
 
 
-def test_run_page_button_links_and_errors(tmp_path: Path) -> None:
+def test_admin_rerun_failed_actions_links_and_errors(tmp_path: Path) -> None:
     app = _app(tmp_path)
     db = app.state.db
     client = TestClient(app)
+
+    def rerun(run_id: str, *, csrf: bool = True) -> Any:
+        headers = _admin(client) if csrf else dict(_SAME_SITE)
+        return client.post(f"/admin/api/runs/{run_id}/rerun-failed", headers=headers)
+
     one = _finished_run(app, jobs={"build": "passed", "test": "failed"})
-    page = client.get(f"/runs/{one}")
-    assert f'action="/runs/{one}/rerun-failed"' in page.text
-    assert "starts one partial run per failed job" in page.text
-    resp = client.post(
-        f"/runs/{one}/rerun-failed", data={"csrf_token": _csrf(page.text)},
-        follow_redirects=False,
-    )
-    assert resp.status_code == 303
-    new_id = resp.headers["location"].rsplit("/", 1)[1]
+    assert client.get(f"/admin/api/runs/{one}/actions").json()["rerun_jobs"] == ["test"]
+    # Without the CSRF token nothing happens.
+    resp = rerun(one, csrf=False)
+    assert (resp.status_code, resp.json()["code"]) == (403, "csrf_invalid")
+    assert db.list_reruns_of(one) == []
+
+    resp = rerun(one)
+    assert resp.status_code == 200
+    assert resp.json()["rerun_of_run_id"] == one and resp.json()["jobs"] == ["test"]
+    [new] = resp.json()["runs"]
+    new_id = new["id"]
     assert db.get_run(new_id)["rerun_of_run_id"] == one
 
-    rerun_page = client.get(f"/runs/{new_id}").text
-    assert "Partial — reruns failed jobs of run" in rerun_page
-    assert f'href="/runs/{one}"' in rerun_page
-    original_page = client.get(f"/runs/{one}").text
-    assert "Failed jobs rerun" in original_page and f'href="/runs/{new_id}"' in original_page
+    # Each run links to the other.
+    rerun_run = client.get(f"/admin/api/runs/{new_id}").json()["run"]
+    assert rerun_run["rerun_of_run_id"] == one
+    assert rerun_run["partial_reason"] == f"partial — reruns failed jobs of run {one}"
+    original = client.get(f"/admin/api/runs/{one}").json()["run"]
+    assert [(r["run_id"], r["job"]) for r in original["reruns"]] == [(new_id, "test")]
 
-    # Still being rerun: the error shows on the run page, as text.
-    resp = client.post(
-        f"/runs/{one}/rerun-failed", data={"csrf_token": _csrf(original_page)},
-        follow_redirects=False,
-    )
-    assert resp.status_code == 303 and "error=" in resp.headers["location"]
-    shown = client.get(resp.headers["location"]).text
-    assert "already being rerun" in shown
-    escaped = client.get(f"/runs/{one}", params={"error": "<b>x</b>"}).text
-    assert "&lt;b&gt;x&lt;/b&gt;" in escaped and "<b>x</b>" not in escaped
+    # Still being rerun: a clear error, as JSON.
+    resp = rerun(one)
+    assert resp.status_code == 422 and "already being rerun" in resp.json()["detail"]
 
-    # Several failed jobs: back to the original, which lists the new runs.
+    # Several failed jobs: one new run each.
     two = _finished_run(app)
-    page = client.get(f"/runs/{two}")
-    resp = client.post(
-        f"/runs/{two}/rerun-failed", data={"csrf_token": _csrf(page.text)},
-        follow_redirects=False,
-    )
-    assert resp.status_code == 303
-    assert "Queued 2 partial runs" in unquote_plus(resp.headers["location"])
+    resp = rerun(two)
+    assert resp.status_code == 200 and len(resp.json()["runs"]) == 2
     assert len(db.list_reruns_of(two)) == 2
 
-    # No failed job, or still running: no button.
+    # No failed job, or still running: nothing to rerun, so no button.
     passed = _finished_run(app, jobs={"build": "passed"}, status="passed")
-    assert "/rerun-failed" not in client.get(f"/runs/{passed}").text
+    assert client.get(f"/admin/api/runs/{passed}/actions").json()["rerun_jobs"] == []
     queued = app.state.service.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app")).id
     _step(db, queued, "test", "failed")
-    assert "/rerun-failed" not in client.get(f"/runs/{queued}").text
-    # Without the CSRF token nothing happens.
-    assert client.post(f"/runs/{one}/rerun-failed", follow_redirects=False).status_code == 403
+    assert client.get(f"/admin/api/runs/{queued}/actions").json()["rerun_jobs"] == []
 
 
 # ---- Review 4: act's own output and timed-out jobs ----

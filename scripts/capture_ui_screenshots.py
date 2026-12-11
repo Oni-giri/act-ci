@@ -1,179 +1,198 @@
 #!/usr/bin/env python3
-"""Render Act-CI Omakase UI screens at 1440x1000 via headless Chromium for visual verification."""
+"""Screenshot every page of the web interface (the React app), for a visual check.
+
+Every page URL (``SPA_PAGE_PATTERNS``), plus the login page, the "Page not found" page, a running
+run with live logs and the Repositories edit form, at 1440 px and 390 px wide, in light and dark.
+Writes the PNGs and ``summary.html`` (a grid of every shot, with problems found: sideways scroll,
+browser console errors) to ``--out``.
+
+Safe to run anywhere: Act-CI runs inside this process with temporary data and the UI speed
+harness's realistic test data (``scripts/ui_bench/seed.py``), on a free 127.0.0.1 port, with the
+runner off and Docker pointed at a socket that doesn't exist. Needs Playwright with Chromium and a
+React build (``frontend/dist``, or ``--build``):
+
+    unset DOCKER_HOST
+    PYTHONPATH=src:. python scripts/capture_ui_screenshots.py --out /tmp/actci-ui-screenshots
+"""
 
 from __future__ import annotations
 
-import os
+import argparse
+import dataclasses
+import html
+import json
+import sys
 import tempfile
-import threading
-import time
 from pathlib import Path
 
-import uvicorn
-from playwright.sync_api import sync_playwright
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from act_ci.app import create_app
-from act_ci.config import Settings
-from act_ci.models import TriggerRunRequest
-from act_ci.ui_routes import ADMIN_PRINCIPAL
+from playwright.sync_api import Page, sync_playwright  # noqa: E402
+
+from act_ci.app import create_app  # noqa: E402
+from act_ci.spa import SPA_PAGE_PATTERNS  # noqa: E402
+from scripts.ui_bench.seed import seed  # noqa: E402
+from scripts.ui_bench.server import BenchServer, bench_settings, find_build, serve_build  # noqa: E402
+
+PASSWORD = "screenshot-password-0123456789"
+VIEWPORTS = {"desktop": {"width": 1440, "height": 1000}, "phone": {"width": 390, "height": 844}}
+THEMES = ("light", "dark")
+# Pages with a URL pattern, by slug.
+PAGE_SLUGS = {
+    "/": "home",
+    "/runs": "runs",
+    "/runs/{run_id}": "run",
+    "/repos": "repos",
+    "/repos/{repo_id}/limits": "repo-limits",
+    "/repos/{repo_id}/schedules": "repo-schedules",
+    "/impact": "impact",
+    "/tokens": "tokens",
+    "/github": "github",
+    "/activity": "activity",
+    "/backup": "backup",
+}
+# Measures the page after it settles: sideways scroll and how much the app drew.
+_LAYOUT_JS = """() => ({
+  scrollWidth: document.documentElement.scrollWidth,
+  innerWidth: window.innerWidth,
+  rootChildren: document.getElementById("root") ? document.getElementById("root").childElementCount : -1,
+  text: (document.body.innerText || "").trim().length,
+  theme: document.documentElement.getAttribute("data-theme"),
+})"""
 
 
-def main() -> None:
-    out_dir = Path("/tmp/actci-ui-screenshots")
-    out_dir.mkdir(parents=True, exist_ok=True)
+def page_list(ids: dict[str, str]) -> list[tuple[str, str]]:
+    """(slug, URL) for every shot. Fails when a page URL has no slug, so new pages get shots."""
+    missing = [p for p in SPA_PAGE_PATTERNS if p not in PAGE_SLUGS]
+    if missing:
+        raise SystemExit(f"Add a slug for these page URLs: {missing}")
+    pages = [
+        (PAGE_SLUGS[p], p.format(run_id=ids["featured_run"], repo_id=ids["repo_id"]))
+        for p in SPA_PAGE_PATTERNS
+    ]
+    return pages + [
+        ("run-live", f"/runs/{ids['live_run']}"),
+        ("repos-edit", f"/repos?edit={ids['repo_id']}"),
+        ("not-found", "/no-such-page"),
+    ]
 
-    with tempfile.TemporaryDirectory() as td:
-        settings = Settings(
-            data_dir=Path(td) / "data",
-            host="127.0.0.1",
-            port=18755,
-            docker_host="unix:///nonexistent/docker.sock",
-            act_binary="act",
-            git_binary="git",
-            docker_binary="docker",
-            master_key_env="screenshot-master-key-0123456789abcdef012345",
-            csrf_secret_env="SI_SECRET_SECRET_D7Z6781T",
-            allow_local_repos=True,
-            prune_interval_seconds=0,
-            prune_until="168h",
-            enable_worker=False,
-        )
+
+def _sign_in(page: Page, base: str) -> None:
+    page.goto(f"{base}/login", wait_until="load")
+    page.fill("#admin-password", PASSWORD)
+    with page.expect_navigation():
+        page.click("button[type=submit]")
+
+
+def _shot(page: Page, url: str, path: Path) -> dict:
+    errors: list[str] = []
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    response = page.goto(url, wait_until="load")
+    try:
+        page.wait_for_selector("#root > *", timeout=10_000)
+    except Exception:  # noqa: BLE001  (the login page has no #root)
+        pass
+    page.wait_for_timeout(1200)  # data requests and fonts
+    layout = page.evaluate(_LAYOUT_JS)
+    page.screenshot(path=str(path), full_page=True)
+    problems = []
+    if layout["scrollWidth"] > layout["innerWidth"]:
+        problems.append(f"sideways scroll ({layout['scrollWidth']} px wide in {layout['innerWidth']})")
+    if layout["text"] < 40:
+        problems.append("nearly empty page")
+    if response is not None and response.status == 404:
+        # The "Page not found" page itself comes with a 404, which Chromium logs.
+        errors = [e for e in errors if "status of 404" not in e]
+    problems += [f"console: {e[:200]}" for e in errors]
+    return {"status": response.status if response else None, "layout": layout, "problems": problems}
+
+
+def write_summary(out: Path, shots: list[dict]) -> Path:
+    """A plain HTML grid: one row per page, one column per viewport and theme."""
+    columns = [(v, t) for v in VIEWPORTS for t in THEMES]
+    rows = []
+    for slug in dict.fromkeys(s["slug"] for s in shots):
+        cells = []
+        for viewport, theme in columns:
+            shot = next(s for s in shots if s["slug"] == slug and s["viewport"] == viewport and s["theme"] == theme)
+            notes = "".join(f"<li>{html.escape(p)}</li>" for p in shot["problems"])
+            cells.append(
+                f'<td><a href="{shot["file"]}"><img src="{shot["file"]}" loading="lazy" alt=""></a>'
+                f'<div class="meta">{shot["status"]}{f"<ul>{notes}</ul>" if notes else ""}</div></td>'
+            )
+        url = next(s["url"] for s in shots if s["slug"] == slug)
+        rows.append(f"<tr><th>{html.escape(slug)}<br><code>{html.escape(url)}</code></th>{''.join(cells)}</tr>")
+    head = "".join(f"<th>{v} {t}</th>" for v, t in columns)
+    problems = sum(1 for s in shots if s["problems"])
+    page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Act-CI screenshots</title>
+<style>
+body {{ font: 14px system-ui, sans-serif; margin: 16px; }}
+table {{ border-collapse: collapse; }}
+th, td {{ border: 1px solid #ccc; padding: 6px; vertical-align: top; text-align: left; }}
+img {{ width: 260px; max-height: 420px; object-fit: cover; object-position: top; display: block; }}
+.meta {{ font-size: 12px; color: #555; max-width: 260px; }}
+.meta ul {{ color: #b00; margin: 4px 0; padding-left: 16px; }}
+</style></head><body>
+<h1>Act-CI screenshots</h1>
+<p>{len(shots)} shots; {problems} with problems. Click a shot for full size.</p>
+<table><tr><th>Page</th>{head}</tr>
+{chr(10).join(rows)}
+</table></body></html>
+"""
+    path = out / "summary.html"
+    path.write_text(page, encoding="utf-8")
+    return path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--out", type=Path, default=Path("/tmp/actci-ui-screenshots"))
+    parser.add_argument("--build", type=Path, help="React build folder (default: static/app, else frontend/dist)")
+    args = parser.parse_args(argv)
+    out: Path = args.out
+    out.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="act-ci-shots-") as td:
+        settings = dataclasses.replace(bench_settings(Path(td) / "data"), admin_password_env=PASSWORD)
         app = create_app(settings)
-        svc = app.state.service
-        db = app.state.db
-
-        svc.create_repo_admin(
-            name="periscope",
-            git_url="https://github.com/Oni-giri/periscope.git",
-            credential_type="token",
-            credential_value="ghp_demo_readonly_token_1234567890",
-            secrets_dict={"DATABASE_URL": "postgres://demo/db", "API_KEY": "secret"},
-        )
-        svc.create_repo_admin(
-            name="browser-pier",
-            git_url="https://github.com/Oni-giri/browser-pier.git",
-            credential_type="none",
-        )
-        svc.create_repo_admin(
-            name="act-ci",
-            git_url="https://github.com/Oni-giri/act-ci.git",
-            credential_type="deploy_key",
-            credential_value="-----BEGIN OPENSSH PRIVATE KEY-----\ndemo\n-----END OPENSSH PRIVATE KEY-----",
-        )
-
-        _, op_tok = svc.create_token(name="impl-claude", role="operator")
-        _, vw_tok = svc.create_token(name="reviewer-opus", role="viewer")
-
-        op_principal = svc.authenticate_bearer(
-            f"Bearer {op_tok}", source="mcp", attempted_action="runs.trigger"
-        )
-        vw_principal = svc.authenticate_bearer(
-            f"Bearer {vw_tok}", source="api", attempted_action="runs.list"
-        )
-
-        r1 = svc.trigger_run(
-            op_principal,
-            TriggerRunRequest(
-                repo="periscope",
-                ref="main",
-                overlay={"tests/test_rate_limit.py": "def test_429(): assert True\n"},
-                private=True,
-            ),
-        )
-        db.set_run_commit_sha(r1.id, "5f3a9c18d4e011223344556677889900aabbccdd")
-        db.upsert_step_log(
-            r1.id,
-            job_id="verify",
-            job_name="Verify holdout suite",
-            step_id="1",
-            step_name="Set up job",
-            stage="Pre",
-            status="passed",
-            exit_code=0,
-            append_text="Pulling catthehacker/ubuntu:act-22.04\n",
-        )
-        db.upsert_step_log(
-            r1.id,
-            job_id="verify",
-            job_name="Verify holdout suite",
-            step_id="2",
-            step_name="Run pytest suite",
-            stage="Main",
-            status="passed",
-            exit_code=0,
-            append_text="collected 24 items\n24 passed in 3.42s\n",
-        )
-        db.finish_run(r1.id, status="passed", exit_code=0)
-
-        r2 = svc.trigger_run(
-            op_principal,
-            TriggerRunRequest(repo="browser-pier", ref="feat/webrtc-clipboard"),
-        )
-        db.set_run_commit_sha(r2.id, "9b21e04aa11223344556677889900aabbccddeeff")
-        db.upsert_step_log(
-            r2.id,
-            job_id="lint-and-test",
-            job_name="Lint and unit tests",
-            step_id="1",
-            step_name="Check out repository",
-            stage="Main",
-            status="passed",
-            exit_code=0,
-            append_text="Checked out 9b21e04a\n",
-        )
-        db.upsert_step_log(
-            r2.id,
-            job_id="lint-and-test",
-            job_name="Lint and unit tests",
-            step_id="2",
-            step_name="Run clipboard integration check",
-            stage="Main",
-            status="failed",
-            exit_code=1,
-            append_text="AssertionError: expected empty clipboard after handback\nexitcode '1': failure\n",
-        )
-        db.finish_run(
-            r2.id,
-            status="failed",
-            exit_code=1,
-            error_message="act exited with code 1",
-        )
-
-        r3 = svc.trigger_run(
-            ADMIN_PRINCIPAL,
-            TriggerRunRequest(repo="act-ci", ref="HEAD"),
-        )
-        svc.list_runs(vw_principal)
-        try:
-            svc.get_run_logs(vw_principal, r1.id)
-        except Exception:
-            pass
-
-        config = uvicorn.Config(app, host="127.0.0.1", port=18755, log_level="warning")
-        server = uvicorn.Server(config)
-        thread = threading.Thread(target=server.run, daemon=True)
-        thread.start()
-        time.sleep(1.5)
-
+        build_id = serve_build(app, find_build(args.build))
+        seeded = seed(app)
+        server = BenchServer(app)
+        server.start()
+        base = server.base_url
+        shots: list[dict] = []
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch()
-                page = browser.new_page(viewport={"width": 1440, "height": 1000})
-                for slug, url in [
-                    ("runs-list", "http://127.0.0.1:18755/runs"),
-                    ("run-detail", f"http://127.0.0.1:18755/runs/{r2.id}"),
-                    ("repos", "http://127.0.0.1:18755/repos"),
-                    ("tokens", "http://127.0.0.1:18755/tokens"),
-                    ("activity", "http://127.0.0.1:18755/activity"),
-                ]:
-                    page.goto(url, wait_until="networkidle")
-                    page.wait_for_timeout(300)
-                    page.screenshot(path=str(out_dir / f"{slug}.png"), full_page=False)
+                for viewport, size in VIEWPORTS.items():
+                    for theme in THEMES:
+                        context = browser.new_context(viewport=size)
+                        context.add_init_script(f"localStorage.setItem('om-theme', {json.dumps(theme)})")
+                        page = context.new_page()
+                        name = f"login-{viewport}-{theme}.png"
+                        info = _shot(page, f"{base}/login", out / name)
+                        shots.append({"slug": "login", "url": "/login", "viewport": viewport, "theme": theme,
+                                      "file": name, **info})
+                        _sign_in(page, base)
+                        for slug, url in page_list(seeded.ids):
+                            page = context.new_page()
+                            name = f"{slug}-{viewport}-{theme}.png"
+                            info = _shot(page, base + url, out / name)
+                            page.close()
+                            shots.append({"slug": slug, "url": url, "viewport": viewport, "theme": theme,
+                                          "file": name, **info})
+                            print(f"{name}: {info['status']} {'; '.join(info['problems'])}", flush=True)
+                        context.close()
                 browser.close()
         finally:
-            server.should_exit = True
-            thread.join(timeout=5)
+            server.stop()
+    summary = write_summary(out, shots)
+    (out / "shots.json").write_text(json.dumps({"build_id": build_id, "shots": shots}, indent=1), encoding="utf-8")
+    print(f"Wrote {len(shots)} screenshots and {summary}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

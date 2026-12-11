@@ -46,6 +46,7 @@ from act_ci.models import TriggerRunRequest
 from act_ci.runner import ActiveRunCache, RunnerWorker
 from act_ci.security import SecretMasker
 from act_ci.ui_routes import ADMIN_PRINCIPAL
+from tests.admin_api_client import AdminApi
 from tests.conftest import init_local_git_fixture
 
 MAIN, BRANCH, TAGGED, FORK = "a" * 40, "b" * 40, "c" * 40, "d" * 40
@@ -1491,8 +1492,11 @@ def test_settings_are_off_by_default_and_checked(
 def test_admins_can_see_and_clear_the_cache(
     test_settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """What the Repositories page shows comes from GET /admin/api/repos; its text ("4.0 KB of
+    10.0 MB", "Not working: ...") is checked in frontend/src/pages/repos/repos.test.tsx."""
     with TestClient(create_app(test_settings)) as off:
-        assert "Dependency cache" not in off.get("/repos").text
+        assert AdminApi(off).get("/repos").json()["dependency_cache"] is None
+        assert AdminApi(off).send("POST", "/dependency-cache/clear").status_code == 409
 
     _cache_worker(test_settings)  # adds the repository
     app = create_app(dataclasses.replace(test_settings, cache_max_mb=10))
@@ -1500,35 +1504,39 @@ def test_admins_can_see_and_clear_the_cache(
     repo = app.state.db.get_repo_by_name("app")
     worker.dep_cache.start({DependencyCache.repo_key(repo["id"], URL)})
     with TestClient(app) as client:
-        assert "Not working: set ACT_CI_CACHE_DIR" in client.get("/repos").text
+        api = AdminApi(client)
+
+        def shown() -> dict[str, Any]:
+            return api.get("/repos").json()["dependency_cache"]
+
+        assert "set ACT_CI_CACHE_DIR" in shown()["problem"]
         folder = tmp_path / "proxy"
         worker.settings = dataclasses.replace(worker.settings, cache_dir=folder)
-        assert "Not working: the cache proxy for slot 0" in client.get("/repos").text
+        assert "the cache proxy for slot 0" in shown()["problem"]
         folder.mkdir()
         cache_proxy.write_address(folder, 0, "10.20.0.3:8756")
         run = _open(worker.dep_cache, "run", repo=repo["id"])
         _put(run, "go", b"one")
         worker.dep_cache.close_run(run, save=True)
-        page = client.get("/repos").text
-        assert "Dependency cache" in page and "Not working" not in page
-        assert "4.0 KB of 10.0 MB" in page
+        assert shown() == {"saved_bytes": 4096, "max_bytes": 10 * 1024 * 1024, "problem": None}
 
-        assert client.post("/repos/clear-cache", data={"csrf_token": "wrong"}).status_code == 403
+        resp = api.send("POST", "/dependency-cache/clear", csrf=False)
+        assert resp.status_code == 403 and resp.json()["code"] == "csrf_invalid"
+        resp = api.send("POST", "/dependency-cache/clear", headers={"X-CSRF-Token": "wrong"})
+        assert resp.status_code == 403
         _, token = app.state.service.create_token(name="op", role="operator")
         bearer = {"Authorization": f"Bearer {token}"}
-        assert client.post("/repos/clear-cache", headers=bearer).status_code == 403
+        resp = api.send("POST", "/dependency-cache/clear", headers=bearer)
+        assert resp.status_code == 403 and resp.json()["code"] == "bearer_rejected"
         assert worker.dep_cache.saved_bytes() > 0
 
-        match = re.search(r'name="csrf_token" value="([^"]+)"', page)
-        assert match is not None
-        data = {"csrf_token": match.group(1)}
-        resp = client.post("/repos/clear-cache", data=data, follow_redirects=False)
-        assert resp.status_code == 303 and "Cleared+4.0+KB" in resp.headers["location"]
+        resp = api.send("POST", "/dependency-cache/clear")
+        assert resp.status_code == 200 and resp.json() == {"cleared_bytes": 4096}
         assert worker.dep_cache.saved_bytes() == 0
 
         def broken() -> int:
             raise sqlite3.DatabaseError("damaged")
 
         monkeypatch.setattr(worker.dep_cache, "clear", broken)
-        resp = client.post("/repos/clear-cache", data=data, follow_redirects=False)
-        assert resp.status_code == 303 and "could+not+be+cleared" in resp.headers["location"]
+        resp = api.send("POST", "/dependency-cache/clear")
+        assert resp.status_code == 500 and "could not be cleared" in resp.json()["detail"]

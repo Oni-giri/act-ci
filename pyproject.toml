@@ -32,6 +32,10 @@ dev = [
 bench = [
   "playwright>=1.49.0,<2.0.0",
 ]
+# The browser tests (pytest -m browser); not needed to run Act-CI.
+browser = [
+  "playwright>=1.49.0,<2.0.0",
+]
 
 [project.scripts]
 act-ci = "act_ci.cli:main"
@@ -42,7 +46,7 @@ act-ci-artifact-proxy = "act_ci.cache_proxy:artifact_main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-act_ci = ["templates/*.html", "static/*", "static/**/*"]
+act_ci = ["templates/*.html", "static/*", "static/**/*", "static/app/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -50,6 +54,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
   "docker: Level 2/3 tests that require a real Docker daemon and nektos/act binary",
+  "browser: tests of the built React app in Chromium (run with -m browser; see tests/browser)",
 ]
 filterwarnings = [
   "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",

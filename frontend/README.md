@@ -1,12 +1,21 @@
 # frontend
 
-This folder will hold the React admin UI that replaces the Jinja pages (ACT-13).
+This folder holds the admin UI: a React app, served by Act-CI at every page URL. It replaced the
+Jinja pages in ACT-50; only the login page is still made by the server. See
+[DEVELOPMENT.md](DEVELOPMENT.md) to build, test and run it.
 
-`route-map.json` is the parity map. It lists every UI route the app has today (everything
-except `/api/v1` and `/mcp`) and says where it goes:
+Build it and put it in the Python package (the Docker image does this for you):
 
-- a React page path, which keeps today's URL (for example `"/runs/:runId"`);
-- the planned `/admin/api` endpoint or endpoints that replace a form post or live update
+```bash
+npm ci && npm run build
+rm -rf ../src/act_ci/static/app && cp -r dist ../src/act_ci/static/app
+```
+
+`route-map.json` is the parity map. It lists every UI route (everything except `/api/v1` and
+`/mcp`) and says where it goes:
+
+- a React page path, which keeps the URL (for example `"/runs/:runId"`);
+- the `/admin/api` endpoint or endpoints that replaced a form post or live update
   (for example `"POST /admin/api/runs"`);
 - `"server"`: stays a server route (login, logout, health check, static files, downloads).
 

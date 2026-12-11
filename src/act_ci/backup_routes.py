@@ -1,4 +1,8 @@
-"""Admin page to download a backup (ACT-40)."""
+"""Backup download (ACT-40): a real form POST from the React app's Backup page.
+
+It stays a form rather than ``fetch``, so the browser streams the archive to disk. On a refusal
+or failure it redirects to ``/backup?flash=...``, which the page shows as a message.
+"""
 
 from __future__ import annotations
 
@@ -9,13 +13,13 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import quote_plus
 
-from fastapi import APIRouter, Depends, Form, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
+from fastapi import APIRouter, Depends, Form, Request
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from act_ci import backup
 from act_ci.config import Settings
-from act_ci.ui_routes import _render_template, _require_admin_ui, _require_csrf
+from act_ci.ui_routes import _require_admin_ui, _require_csrf
 
 backup_router = APIRouter(tags=["ui"], dependencies=[Depends(_require_admin_ui)])
 
@@ -24,30 +28,6 @@ ADMIN_ACTOR = "admin-ui"
 
 def _redirect(message: str) -> RedirectResponse:
     return RedirectResponse(url=f"/backup?flash={quote_plus(message)}", status_code=303)
-
-
-@backup_router.get("/backup", response_class=HTMLResponse)
-def ui_backup_page(request: Request, flash: str | None = Query(default=None)) -> HTMLResponse:
-    _require_admin_ui(request)
-    settings: Settings = request.app.state.settings
-    gate: backup.BackupGate = request.app.state.backup_gate
-    try:
-        db_bytes = settings.db_path.stat().st_size
-    except OSError:
-        db_bytes = 0
-    return _render_template(
-        request,
-        "backup.html",
-        "backup",
-        flash=flash,
-        key_location=backup.master_key_location(settings.data_dir, settings.master_key_env),
-        key_from_env=bool(settings.master_key_env and len(settings.master_key_env.strip()) >= 16),
-        key_id=request.app.state.secret_box.key_fingerprint()[:16],
-        data_dir=str(settings.data_dir),
-        db_bytes=db_bytes,
-        busy=gate.busy,
-        not_included=backup.NOT_INCLUDED,
-    )
 
 
 class _Cleanup:

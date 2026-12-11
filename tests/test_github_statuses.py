@@ -258,32 +258,34 @@ def test_public_link_address_is_validated(tmp_path: Path, url: str, ok: bool) ->
             app.state.github.save_tokens_admin(public_base_url=url)
 
 
-def test_github_settings_page_saves_through_the_form(tmp_path: Path) -> None:
-    import re
-
+def test_github_settings_save_through_the_admin_api(tmp_path: Path) -> None:
     from fastapi.testclient import TestClient
+
+    from act_ci.admin_auth import CSRF_HEADER
 
     app = make_app(tmp_path, FakeGitHub())
     repo = app.state.service.create_repo_admin(
         name="app", git_url="https://github.com/example/app.git", credential_type="none"
     )
     with TestClient(app) as client:
-        page = client.get("/github")
-        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
-        resp = client.post(
-            "/github/settings",
-            data={"csrf_token": csrf, "status_token": STATUS_TOKEN, "public_base_url": ""},
-            follow_redirects=False,
+        csrf = {CSRF_HEADER: client.get("/admin/api/session").json()["csrf_token"]}
+        resp = client.put(
+            "/admin/api/github/settings",
+            json={"status_token": STATUS_TOKEN, "public_base_url": ""},
+            headers=csrf,
         )
-        assert resp.status_code == 303
-        resp = client.post(
-            f"/github/repos/{repo['id']}",
-            data={"csrf_token": csrf, "post_statuses": "1"},
-            follow_redirects=False,
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["has_status_token"] is True
+        assert STATUS_TOKEN not in resp.text
+        resp = client.put(
+            f"/admin/api/github/repos/{repo['id']}",
+            json={"pr_auto_run": False, "post_statuses": True},
+            headers=csrf,
         )
-        assert resp.status_code == 303 and "error" not in resp.headers["location"]
-        page = client.get("/github")
-        assert STATUS_TOKEN not in page.text
+        assert resp.status_code == 200, resp.text
+        shown = client.get("/admin/api/github")
+        assert shown.json()["settings"]["has_status_token"] is True
+        assert STATUS_TOKEN not in shown.text
     opts = store.get_repo_settings(app.state.db, repo["id"])
     assert opts["post_statuses"] == 1 and opts["pr_auto_run"] == 0
     assert app.state.github.status_token() == STATUS_TOKEN

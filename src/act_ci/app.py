@@ -13,11 +13,14 @@ from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response
+from starlette._utils import get_route_path
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from act_ci import __version__
 from act_ci import admin_api
 from act_ci.admin_access import AdminAccess
+from act_ci.admin_api_routers import ADMIN_API_ROUTERS
+from act_ci.admin_auth import AdminLoginRedirect
 from act_ci.api_routes import api_router
 from act_ci.backup import BackupGate, hold_data_dir_lock
 from act_ci.backup_routes import backup_router
@@ -29,9 +32,10 @@ from act_ci.config import (
 )
 from act_ci.db import Database
 from act_ci.github_integration import GitHubIntegration
-from act_ci.github_routes import github_admin_router, github_webhook_router
+from act_ci.github_routes import github_webhook_router
 from act_ci.log_cursors import LogCursorSigner
 from act_ci.log_reads import LogReadPool
+from act_ci.malloc_tuning import tune_malloc
 from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError, Principal
 from act_ci.queue_policy import QueueControl
@@ -40,7 +44,8 @@ from act_ci.runner import RunnerWorker
 from act_ci.schedules import ScheduleRunner
 from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
-from act_ci.ui_routes import AdminLoginRedirect, ui_router
+from act_ci.spa import install_spa
+from act_ci.ui_routes import ui_router
 
 
 logger = logging.getLogger(__name__)
@@ -88,6 +93,8 @@ def remove_drain_signal_handlers(installed: list[signal.Signals]) -> None:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or load_settings()
+    # Before the request threads start: they read large logs (see malloc_tuning).
+    tune_malloc()
     validate_published_host_auth(cfg)
     validate_scheduler_settings(cfg)
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
@@ -132,6 +139,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await worker.start()
             await github.start()
             await schedules.start()
+        app.state.spa.check_at_startup()
         drain_signals = install_drain_signal_handlers(service) if cfg.enable_worker else []
         service.run_waiters.open()
         wait_signals = install_release_signal_handlers(service.run_waiters)
@@ -178,7 +186,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(ApiError)
     async def handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
-        if admin_api.is_admin_api_path(request.url.path):
+        if admin_api.is_admin_api_path(get_route_path(request.scope)):
             return admin_api.api_error_response(exc)
         headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
         return JSONResponse(
@@ -193,9 +201,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> JSONResponse:
         # Ensure malformed JSON/body on /api/* still records an audit entry!
         path = request.url.path
-        if admin_api.is_admin_api_path(path):
+        route_path = get_route_path(request.scope)
+        if admin_api.is_admin_api_path(route_path):
             return admin_api.validation_error_response(request, exc)
-        if path.startswith("/api/"):
+        if route_path.startswith("/api/"):
             auth = request.headers.get("authorization")
             try:
                 p = service.authenticate_bearer(
@@ -229,8 +238,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_error(request: Request, exc: StarletteHTTPException) -> Response:
-        if admin_api.is_admin_api_path(request.url.path):
+        if admin_api.is_admin_api_path(get_route_path(request.scope)):
             return admin_api.http_error_response(request, exc)
+        if exc.status_code == 404:
+            page = await app.state.spa.not_found_page(request)
+            if page is not None:
+                return page
         return await http_exception_handler(request, exc)
 
     app.add_middleware(admin_api.SecurityHeadersMiddleware)
@@ -238,8 +251,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_router)
     app.include_router(github_webhook_router)
     app.include_router(mcp_router)
+    # Before ui_router, whose /ui-assets route would otherwise serve the app's files.
+    install_spa(app)
+    # Run details: its report, actions and open steps' logs load with the page (ACT-51).
+    app.state.spa.add_preload_provider("/runs/:runId", admin_api.run_page_preloads)
     app.include_router(ui_router)
-    app.include_router(github_admin_router)
     app.include_router(backup_router)
-    app.include_router(admin_api.admin_api_router)
+    for router in ADMIN_API_ROUTERS:
+        app.include_router(router)
+    # Now that every route is in place: no app page may take another route's URLs.
+    app.state.spa.check_pages()
     return app

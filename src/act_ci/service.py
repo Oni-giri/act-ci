@@ -10,7 +10,6 @@ import math
 import posixpath
 import re
 import sqlite3
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import IO, Any, Callable
 from urllib.parse import urlparse
@@ -98,19 +97,6 @@ def job_status(step_statuses: list[str]) -> str:
     if step_statuses and all(st == "skipped" for st in step_statuses):
         return "skipped"
     return "passed"
-
-
-@dataclass(frozen=True)
-class RunLogsRead:
-    """A run's logs as ``get_run_logs`` returns them, with what they were built from.
-
-    ``stored_steps`` holds the unmasked log text: keep it on the server.
-    """
-
-    logs: RunLogsResponse
-    run: dict[str, Any]
-    stored_steps: list[dict[str, Any]]
-    masker: SecretMasker
 
 
 def default_branch_group(branch: str) -> str:
@@ -1812,6 +1798,8 @@ class CiService:
         repo: str | None = None,
         status: str | None = None,
         limit: int = 50,
+        before: tuple[str, int] | None = None,
+        after: tuple[str, int] | None = None,
     ) -> list[RunPublicView]:
         clean_repo = repo.strip() if repo and repo.strip() else None
         clean_status = status.strip() if status and status.strip() else None
@@ -1834,6 +1822,8 @@ class CiService:
             repo_name=clean_repo,
             status=clean_status,
             limit=limit,
+            before=before,
+            after=after,
         )
         resources_map = self.db.get_run_resources_map([r["id"] for r in rows])
         wait_reasons = (
@@ -1907,10 +1897,6 @@ class CiService:
         ]
 
     def get_run_logs(self, principal: Principal, run_id: str) -> RunLogsResponse:
-        return self.read_run_logs(principal, run_id).logs
-
-    def read_run_logs(self, principal: Principal, run_id: str) -> RunLogsRead:
-        """``get_run_logs``, plus the stored steps and masker it used (for live log cursors)."""
         self._require_role(
             principal,
             ("admin", "operator", "viewer"),
@@ -1990,7 +1976,7 @@ class CiService:
             raw_log="\n".join(raw_chunks),
             partial=bool(row.get("job_filter")),
         )
-        return RunLogsRead(logs=logs, run=row, stored_steps=steps, masker=masker)
+        return logs
 
     async def wait_for_run(
         self,

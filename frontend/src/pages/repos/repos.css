@@ -1,0 +1,392 @@
+/* The Repositories, Limits and Schedules pages (ACT-48): form grids and radio cards. */
+
+.act-rp {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+.act-rp-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 16px;
+}
+
+.act-rp-head > :first-child {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.act-rp-sub {
+  margin: 4px 0 0;
+}
+
+.act-rp-slots {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.act-rp-slot {
+  padding: 7px 12px;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.act-rp-subtle {
+  color: var(--ink-subtle);
+}
+
+.act-rp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.act-rp-text {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.act-rp-grid-3 {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr);
+  gap: 14px;
+}
+
+.act-rp-grid-3-rev {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(180px, 1fr);
+  gap: 14px;
+}
+
+.act-rp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+}
+
+.act-rp-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.act-rp-narrow {
+  max-width: 360px;
+}
+
+.act-rp-radios {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.act-rp-radio {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+}
+
+.act-rp-radio:has(input:checked) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--accent-wash);
+}
+
+.act-rp-radio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.act-rp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.act-rp-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.act-rp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.act-rp-risk {
+  color: var(--text-danger);
+}
+
+.act-rp-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.act-rp-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.act-rp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.act-rp-row-actions {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.act-rp-nowrap {
+  white-space: nowrap;
+}
+
+.act-rp-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.act-rp-small {
+  font-size: 12.5px;
+}
+
+.act-rp-xsmall {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.act-rp-url {
+  font-size: 12px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.act-rp-image {
+  max-width: 11rem;
+}
+
+/* Under a repository's name: its credential, then its clone URL (cut with an ellipsis). */
+.act-rp-cred-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.act-rp-cred-line > .om-mark {
+  flex: none;
+}
+
+.act-rp-cred-line > .act-rp-url {
+  min-width: 0;
+}
+
+/* "2 key(s) · 1 default branch only" on two lines rather than one wide column. */
+/* A schedule's last run: its id cut with an ellipsis, and what came of it on a few lines. */
+.act-rp-last {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.act-rp-last-run {
+  max-width: 9rem;
+  min-width: 0;
+}
+
+/* A schedule's last result: server text, maybe one long word, so it may break anywhere. */
+.act-rp-result {
+  max-width: 13rem;
+  overflow-wrap: anywhere;
+}
+
+.act-rp-secrets {
+  display: inline-block;
+  width: 8rem;
+  white-space: normal;
+}
+
+/* Repositories' five row actions: two lines in the table, so its other columns fit. */
+@container act-tw (min-width: 640px) {
+  .act-rp-acts {
+    flex-wrap: wrap;
+    width: 15.5rem;
+    padding: 6px 0;
+  }
+}
+
+.act-rp-right {
+  text-align: right;
+}
+
+.act-rp-cell-marks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: center;
+}
+
+.act-rp-hint-wrap {
+  white-space: normal;
+}
+
+.act-rp-meta {
+  margin-left: auto;
+}
+
+.act-rp-pad {
+  padding: 0 18px 18px;
+}
+
+.act-rp-pad-top {
+  padding: 18px;
+}
+
+.act-rp-cache {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.act-rp-cache .om-hint {
+  max-width: 560px;
+}
+
+.act-rp-proj {
+  max-width: 100%;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* Its square keeps its size beside a long name, which is cut with an ellipsis. */
+.act-rp-proj::before {
+  flex: none;
+}
+
+.act-rp-proj > .act-clip {
+  min-width: 0;
+}
+
+.act-rp-proj-sky {
+  --p: var(--project-sky);
+}
+
+.act-rp-proj-pink {
+  --p: var(--project-pink);
+}
+
+.act-rp-proj-amber {
+  --p: var(--project-amber);
+}
+
+/* Schedules' fields in the table (the workflow takes the room left). */
+.act-rp-fld-cron {
+  min-width: 8.5em;
+}
+
+.act-rp-fld-ref {
+  min-width: 6.5em;
+}
+
+.act-rp-fld-event {
+  min-width: 6em;
+}
+
+.act-rp-focus:focus {
+  outline: none;
+}
+
+.act-rp-focus:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (max-width: 860px) {
+  .act-rp-grid-3,
+  .act-rp-grid-3-rev,
+  .act-rp-radios {
+    grid-template-columns: 1fr;
+  }
+
+  .act-rp-narrow {
+    max-width: none;
+  }
+
+  .act-rp-slots {
+    justify-content: flex-start;
+  }
+
+  .act-rp-row {
+    align-items: flex-start;
+  }
+}
+
+/* A schedule's runs under its workflow, while the Runs column is gone. */
+.act-rp-alt {
+  padding-top: 4px;
+}
+
+.act-rp-alt .act-rp-result {
+  max-width: none;
+}
+
+/* A schedule's row: its fields on one line at the top, whatever is under the workflow. */
+.act-tw > .act-rp-sched > tbody > tr > td {
+  vertical-align: top;
+}
+
+/* The On box, centred on a field's line. */
+.act-rp-sched td > .om-chk {
+  margin-top: 7px;
+}
+
+/* A schedule row's field problems, one per line under the row. */
+.act-tw > .om-table td.act-rp-error-cell {
+  height: auto;
+  padding: 8px 14px;
+  white-space: normal;
+}
+
+.act-rp-error-cell .act-field-error {
+  display: block;
+}

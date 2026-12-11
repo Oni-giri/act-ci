@@ -10,7 +10,7 @@
 
 ## 2. Technology Stack & Architecture
 
-- **Language & Web Framework:** Python 3.11+ with **FastAPI**, **Uvicorn**, **Jinja2** server-rendered HTML templates, and lightweight progressive enhancement (vanilla JS fetch polling for live run logs, zero external CDN dependencies so it works completely offline on LAN/Tailscale).
+- **Language & Web Framework:** Python 3.11+ with **FastAPI** and **Uvicorn**. The admin UI is a React app (`frontend/`, built into `src/act_ci/static/app`): the server sends its `index.html` for every page URL and the app reads and changes data through `/admin/api` (JSON), with live run logs polled from there. Only the login page is server-rendered (Jinja2). No external CDN, so it works offline on LAN/Tailscale.
 - **Database:** **SQLite** (`${ACT_CI_DATA_DIR}/act_ci.db`) in WAL mode (`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;`), with automatic, idempotent schema migrations at startup.
 - **Cryptography:**
   - **Tokens:** Prefix `actci_` + 32 bytes of `secrets.token_urlsafe`. Only `SHA-256(raw_token)` is stored in SQLite (`token_hash`), along with a non-secret display prefix (`actci_xxxx...`). Shown once on creation; never recoverable.
@@ -31,7 +31,7 @@ PROXY_AUTH_WHITELIST: "/api/*,/mcp,/mcp/*"
 - **Admin Surface (`/` and `/ui/*` or `/admin/*` — NOT under `/api/*` or `/mcp*`):**
   - Reached only after passing Umbrel's login proxy.
   - **Defense in depth:** Every non-whitelisted route ALSO rejects any request carrying an `Authorization` header (`403 Forbidden`), ensuring bearer tokens can never access admin routes even if someone reaches the container directly without `app_proxy`.
-  - CSRF protection on all state-changing HTML form POSTs (`Origin`/`Referer` check + per-install HMAC CSRF token).
+  - CSRF protection on every `/admin/api` request that changes data, and on the login and logout form posts (`Origin`/`Referer` check + per-install HMAC CSRF token, sent as `X-CSRF-Token` from `/admin/api/session`).
 - **Bearer API Surface (`/api/v1/...`):**
   - Requires `Authorization: Bearer <token>`. Missing, malformed, unknown, or revoked tokens return `401 Unauthorized` (and still record an audit entry for the attempted call).
   - **Enforced in the core API/service layer**, shared identically by HTTP `/api/v1/*` handlers and MCP tool handlers:

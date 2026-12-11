@@ -21,3 +21,9 @@ master.key
 .dsh-write-probe
 docs/agents/
 .scratch-store/
+
+# React app: dependencies and build output (the Docker image builds it)
+frontend/node_modules/
+frontend/dist/
+src/act_ci/static/app/
+frontend/*.tsbuildinfo

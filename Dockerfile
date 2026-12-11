@@ -1,5 +1,15 @@
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim-bookworm
+
+# The React admin app. Built once on the build machine's platform (the output is the same for
+# every architecture), so Node never runs under emulation and never reaches the final image.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 ARG TARGETARCH
 
@@ -53,9 +63,14 @@ RUN groupadd -g 1000 actci && useradd -m -u 1000 -g 1000 -s /bin/sh actci
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
+# Before `pip install .`, so the package includes the app (static/app/**).
+COPY --from=frontend /frontend/dist ./src/act_ci/static/app
 
+# The installed package must hold a complete web interface build (entry, first-load files, and
+# routes matching the server's page URLs); this fails the image build otherwise, on every platform.
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir . && \
+    python -c "from act_ci.spa import check_packaged_build; check_packaged_build()" && \
     mkdir -p /data /var/run/dind /var/run/actci-cache && \
     chown -R actci:actci /app /data /var/run/dind /var/run/actci-cache
 

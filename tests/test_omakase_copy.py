@@ -1,5 +1,5 @@
 """Act-CI's copy of Omakase (scripts/update_omakase.py): one version in both copies, fonts served
-with the CSS so no page contacts a font service, and the Jinja pages using 0.3.0's select markup."""
+with the CSS so no page contacts a font service, and every select drawn by Omakase's own markup."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from act_ci.omakase_assets import omakase_version, versioned_css
 from tests.conftest import init_local_git_fixture
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -127,43 +128,100 @@ def test_fonts_in_the_css_exist_with_their_licences_and_hashes() -> None:
 
 
 def test_pages_link_the_css_with_the_copied_version() -> None:
+    """One copy for every page: the login page (the only server template left) and the React app."""
     links = []
-    for tpl in TEMPLATES.glob("*.html"):
-        links += re.findall(r'href="(/ui-assets/omakase/css/omakase\.css[^"]*)"', tpl.read_text(encoding="utf-8"))
-    assert len(links) == 2  # base.html and login.html
+    for page in [*TEMPLATES.glob("*.html"), REPO_ROOT / "frontend" / "index.html"]:
+        links += re.findall(r'href="(/ui-assets/omakase/css/omakase\.css[^"]*)"', page.read_text(encoding="utf-8"))
+    assert len(links) == 2  # login.html and the app's index.html
     assert set(links) == {f"/ui-assets/omakase/css/omakase.css?v={_version()}"}
+    assert omakase_version() == _version()
+
+
+def test_the_app_doesnt_bundle_its_own_copy() -> None:
+    """The app bundles only its own CSS (app.css, and pages' own stylesheets in their chunks): no
+    second Omakase stylesheet or fonts."""
+    src = REPO_ROOT / "frontend" / "src"
+    css_imports = set()
+    for path in [*src.rglob("*.ts"), *src.rglob("*.tsx")]:
+        for name in re.findall(r"""^\s*import\s+["']([^"']+\.css)["']""", path.read_text(encoding="utf-8"), re.M):
+            css_imports.add((path.parent / name).resolve())
+    # app.css for the shell, plus a page's own CSS next to it (loaded with the page's chunk).
+    assert (src / "app.css").resolve() in css_imports
+    for css in css_imports - {(src / "app.css").resolve()}:
+        assert css.is_relative_to((src / "pages").resolve()), css
+        assert "@import" not in css.read_text(encoding="utf-8") and "om-" not in css.stem, css
+    for path in src.rglob("*.css"):
+        text = path.read_text(encoding="utf-8")
+        assert "@font-face" not in text and "@import" not in text, path
+    assert "static/omakase" not in (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+
+# ---- Caching (omakase_assets.py) ----
+
+
+def test_every_url_in_the_css_is_a_font_that_gets_the_version() -> None:
+    css = CSS.read_text(encoding="utf-8")
+    urls = _css_urls(css)
+    assert len(urls) == 4
+    rewritten = _css_urls(versioned_css(css, "9.9.9"))
+    assert rewritten == [f"{url}?v=9.9.9" for url in urls]
+    for url in urls:
+        assert url.startswith("../fonts/") and (OMAKASE / "fonts" / url.removeprefix("../fonts/")).is_file()
+
+
+def test_the_versioned_css_is_cached_for_a_year_and_gzipped(client: TestClient) -> None:
+    v = _version()
+    resp = client.get(f"/ui-assets/omakase/css/omakase.css?v={v}", headers={"Accept-Encoding": "gzip"})
+    assert resp.status_code == 200
+    assert resp.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert resp.headers["content-encoding"] == "gzip"
+    assert resp.headers["content-type"].startswith("text/css")
+    assert resp.headers["vary"] == "Accept-Encoding"
+    assert int(resp.headers["content-length"]) < 12_000  # 38 KB uncompressed
+    assert resp.text == versioned_css(CSS.read_text(encoding="utf-8"), v)
+    for url in _css_urls(resp.text):
+        assert url.endswith(f".woff2?v={v}")
+    plain = client.get(f"/ui-assets/omakase/css/omakase.css?v={v}", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers
+    assert plain.content == resp.text.encode("utf-8")
+    assert plain.headers["etag"] == resp.headers["etag"]
+
+
+def test_the_css_without_the_current_version_is_checked_each_time(client: TestClient) -> None:
+    for url in ["/ui-assets/omakase/css/omakase.css", "/ui-assets/omakase/css/omakase.css?v=0.0.1"]:
+        resp = client.get(url)
+        assert resp.status_code == 200
+        assert resp.headers["cache-control"] == "no-cache"
+        again = client.get(url, headers={"If-None-Match": resp.headers["etag"]})
+        assert again.status_code == 304
+        assert again.content == b""
+
+
+def test_fonts_at_the_css_version_are_cached_for_a_year(client: TestClient) -> None:
+    name = "inter-latin-wght-normal.woff2"
+    font = client.get(f"/ui-assets/omakase/fonts/{name}?v={_version()}")
+    assert font.status_code == 200
+    assert font.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert font.content == (OMAKASE / "fonts" / name).read_bytes()
+    for url in [f"/ui-assets/omakase/fonts/{name}", f"/ui-assets/omakase/fonts/{name}?v=0.0.1"]:
+        assert client.get(url).headers["cache-control"] == "no-cache"
+    # Other files keep their old headers.
+    assert "cache-control" not in client.get("/ui-assets/omakase/icons/search.svg").headers
 
 
 def test_every_select_uses_omakases_wrapper() -> None:
-    """0.3.0 draws the select arrow in an om-select span; sizing goes on the span, not the select."""
-    selects = 0
-    for tpl in TEMPLATES.glob("*.html"):
-        html = tpl.read_text(encoding="utf-8")
-        assert ".om-select" not in html, f"{tpl.name}: Omakase styles .om-select now"
-        for m in re.finditer(r"<select\b([^>]*)>.*?</select>", html, re.S):
-            selects += 1
-            attrs = m.group(1)
-            if re.search(r"\bmultiple\b", attrs):
-                continue
-            before = html[: m.start()].rstrip()
-            after = html[m.end() :].lstrip()
-            assert re.search(r'<span class="om-select"(?: style="[^"]*")?>$', before), f"{tpl.name}: {attrs}"
-            assert re.match(r"\{\{ icon_chevron_down\(\d+\) \}\}\s*</span>", after), f"{tpl.name}: {attrs}"
-            style = re.search(r'style="([^"]*)"', attrs)
-            if style:
-                assert not re.search(r"(?:^|;)\s*(?:min-|max-)?width\s*:|flex\s*:|grid-column", style.group(1)), (
-                    f"{tpl.name}: size the om-select wrapper, not the select: {attrs}"
-                )
-    assert selects >= 7
-
-
-def test_status_strip_is_links_without_tab_roles(client: TestClient) -> None:
-    html = client.get("/runs?status=failed").text
-    strip = re.search(r'<nav class="om-tabs" aria-label="Filter runs by status">(.*?)</nav>', html, re.S)
-    assert strip, "status strip missing"
-    assert 'role="tab' not in html and "aria-selected" not in strip.group(1)
-    current = re.findall(r'<a [^>]*aria-current="page"[^>]*>', strip.group(1))
-    assert len(current) == 1 and "status=failed" in current[0] and "om-stab-on" in current[0]
+    """0.3.0 draws the select arrow in an om-select span: the app uses Omakase's Select component
+    (which adds it) and never a bare <select>, and the login page has none."""
+    src = REPO_ROOT / "frontend" / "src"
+    users = 0
+    for path in [*src.rglob("*.tsx"), *TEMPLATES.glob("*.html")]:
+        if REACT in path.parents:
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert "<select" not in text, f"{path}: use Omakase's Select, not a bare <select>"
+        assert ".om-select" not in text, f"{path}: Omakase styles .om-select"
+        users += bool(re.search(r"<Select\b", text))
+    assert users >= 5
 
 
 def test_css_and_fonts_are_served(client: TestClient) -> None:
@@ -267,3 +325,4 @@ def test_copy_script_fails_when_omakase_moves_a_file(tmp_path: Path, missing: st
     root = tmp_path / "app"
     assert update_omakase.main([str(src), "--ref", "HEAD", "--root", str(root)]) == 1
     assert not root.exists() or not list(root.rglob("*"))
+

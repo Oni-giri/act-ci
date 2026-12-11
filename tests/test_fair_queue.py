@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,6 +16,7 @@ from act_ci.db import MIGRATION_8_COLUMNS, Database
 from act_ci.models import Principal, TriggerRunRequest, ValidationApiError
 from act_ci.queue_policy import PRIORITY_STEP_SECONDS
 from act_ci.ui_routes import ADMIN_PRINCIPAL
+from tests.admin_api_client import AdminApi
 
 SLOTS = ("slot-0", "slot-1", "slot-2")
 
@@ -314,61 +314,46 @@ def test_settings_in_ui_api_and_mcp(tmp_path: Path) -> None:
     assert svc.clean_queue_limits("", "") == (None, 0)
 
     with TestClient(app) as client:
-        page = client.get(f"/repos?edit={repo_id}")
-        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
-        assert 'name="max_active_runs"' in page.text and 'name="queue_priority"' in page.text
-        form = {
-            "csrf_token": csrf,
-            "name": "app",
-            "git_url": "https://github.com/example/app.git",
-            "credential_type": "none",
-            "default_image": "node:20",
-            "timeout_seconds": "600",
-            "max_active_runs": "2",
-            "queue_priority": "-3",
-        }
-        resp = client.post(f"/repos/{repo_id}/edit", data=form, follow_redirects=False)
-        assert resp.status_code == 303 and "flash" in resp.headers["location"]
+        api = AdminApi(client)
+        resp = api.send("PUT", f"/repos/{repo_id}", {"max_active_runs": 2, "queue_priority": -3})
+        assert resp.status_code == 200, resp.text
         row = db.get_repo_by_id(repo_id)
         assert row["max_active_runs"] == 2 and row["queue_priority"] == -3
-        assert "max 2" in client.get("/repos").text
+        shown = api.repo("app")
+        assert shown["max_active_runs"] == 2 and shown["queue_priority"] == -3
 
-        bad = client.post(
-            f"/repos/{repo_id}/edit", data={**form, "queue_priority": "50"}, follow_redirects=False
-        )
-        assert "error=" in bad.headers["location"]
+        bad = api.send("PUT", f"/repos/{repo_id}", {"queue_priority": 50})
+        assert bad.status_code == 422
         assert db.get_repo_by_id(repo_id)["queue_priority"] == -3
 
-        new_repo = client.post(
+        new_repo = api.send(
+            "POST",
             "/repos",
-            data={**form, "name": "fresh", "git_url": "https://github.com/example/fresh.git",
-                  "max_active_runs": "", "queue_priority": "4"},
-            follow_redirects=False,
+            {"name": "fresh", "git_url": "https://github.com/example/fresh.git",
+             "credential_type": "none", "max_active_runs": None, "queue_priority": 4},
         )
-        assert new_repo.status_code == 303
+        assert new_repo.status_code == 200, new_repo.text
         fresh = db.get_repo_by_name("fresh")
         assert fresh["max_active_runs"] is None and fresh["queue_priority"] == 4
 
         # Tokens: set at creation, change later.
-        resp = client.post(
+        resp = api.send(
+            "POST",
             "/tokens",
-            data={"csrf_token": csrf, "name": "limited", "role": "operator",
-                  "max_active_runs": "3", "queue_priority": "1"},
+            {"name": "limited", "role": "operator", "max_active_runs": 3, "queue_priority": 1},
         )
-        assert resp.status_code == 201
+        assert resp.status_code == 201, resp.text
         limits = db.list_token_queue_limits()
         tok_id = next(t["id"] for t in svc.list_tokens() if t["name"] == "limited")
         assert limits[tok_id] == {"max_active_runs": 3, "queue_priority": 1}
-        resp = client.post(
-            f"/tokens/{tok_id}/queue",
-            data={"csrf_token": csrf, "max_active_runs": "", "queue_priority": "0"},
-            follow_redirects=False,
+        resp = api.send(
+            "PUT", f"/tokens/{tok_id}/queue", {"max_active_runs": None, "queue_priority": 0}
         )
-        assert resp.status_code == 303
+        assert resp.status_code == 200, resp.text
         assert db.list_token_queue_limits()[tok_id] == {"max_active_runs": None, "queue_priority": 0}
-        assert client.post(
-            f"/tokens/{tok_id}/queue", data={"max_active_runs": "1"}
-        ).status_code == 403  # CSRF required
+        resp = api.send("PUT", f"/tokens/{tok_id}/queue", {"max_active_runs": 1}, csrf=False)
+        assert resp.status_code == 403  # CSRF required
+        assert db.list_token_queue_limits()[tok_id]["max_active_runs"] is None
 
         hdrs = {"Authorization": f"Bearer {raw}"}
         repos = {r["name"]: r for r in client.get("/api/v1/repos", headers=hdrs).json()}

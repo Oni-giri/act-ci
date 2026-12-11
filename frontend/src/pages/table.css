@@ -1,0 +1,201 @@
+/* Data tables (TableBox): one pattern for every table in the app.
+
+   A table fits its box. Its .act-c-fill column takes the room left and cuts its text with an
+   ellipsis (.act-clip, the whole text in a title); other columns size to their content; the row
+   actions (.act-c-act) come last, whole, with nothing over them. Under 940 px of box the less
+   important columns (.act-c-opt) go, and what they held shows in the row instead, as a line
+   under its name (.act-alt): nothing is lost. Under 640 px (phones) each row is a card of
+   "label value" lines, the labels from data-label, and nothing is cut: values wrap. The box
+   scrolls sideways only when a table can't fit even so (never at 1024 px and up). No sticky
+   columns: they hid the columns under them. */
+
+.act-tw {
+  container: act-tw / inline-size;
+  position: relative;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.act-tw:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* A little tighter than Omakase's 14 px: tables with many columns fit laptops. */
+.act-tw > .om-table > * > tr > th,
+.act-tw > .om-table > * > tr > td {
+  padding-left: 12px;
+  padding-right: 12px;
+  vertical-align: middle;
+}
+
+/* Fields in rows: a little smaller than in forms. */
+.act-tw td .om-fld {
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+
+/* The column that gives way: as wide as the room left, never narrower than 8 rem. */
+.act-tw .act-c-fill {
+  width: 100%;
+  max-width: 0;
+  min-width: 8rem;
+}
+
+.act-tw .act-c-act {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* What a column that went held, shown in the row instead (only while that column is gone). */
+.act-tw .act-alt {
+  display: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A row's buttons, on one line unless the page says otherwise. */
+.act-acts {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  vertical-align: middle;
+}
+
+@container act-tw (max-width: 939px) {
+  .act-tw .act-c-opt {
+    display: none;
+  }
+
+  .act-tw .act-alt {
+    display: block;
+  }
+
+  .act-tw > .om-table > * > tr > th,
+  .act-tw > .om-table > * > tr > td {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
+
+@container act-tw (max-width: 639px) {
+  .act-tw > .om-table,
+  .act-tw > .om-table > tbody,
+  .act-tw > .om-table > tbody > tr {
+    display: block;
+  }
+
+  /* The headings stay, out of sight, every one of them (the optional ones too, as their cells
+     are back), so a screen reader still pairs each cell with its column heading; the labels
+     below are drawn, not read. */
+  .act-tw > .om-table > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .act-tw > .om-table > thead > tr > th.act-c-opt {
+    display: table-cell;
+  }
+
+  .act-tw > .om-table > tbody > tr {
+    padding: 10px 14px 12px;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .act-tw > .om-table > tbody > tr:hover {
+    background: var(--surface-sunken);
+  }
+
+  .act-tw > .om-table > tbody > tr > td {
+    display: block;
+    width: auto;
+    max-width: none;
+    min-width: 0;
+    height: auto;
+    padding: 3px 0;
+    border-top: 0;
+    background: none;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* A row's own heading (two-column tables of label and value): over its value. */
+  .act-tw > .om-table > tbody > tr > th {
+    display: block;
+    height: auto;
+    padding: 0 0 2px;
+    border-top: 0;
+    white-space: normal;
+  }
+
+  /* The card's title: the row's name. */
+  .act-tw > .om-table > tbody > tr > td.act-c-fill {
+    padding-bottom: 6px;
+  }
+
+  /* The label floats in the line's left padding; flow-root makes the line as tall as a label on
+     two lines. */
+  .act-tw > .om-table > tbody > tr > td[data-label] {
+    display: flow-root;
+    padding-left: calc(7rem + 12px);
+  }
+
+  /* The label: in the page's own font, whatever the value's (mono cells). */
+  .act-tw > .om-table > tbody > tr > td[data-label]::before {
+    content: attr(data-label);
+    content: attr(data-label) / "";
+    float: left;
+    width: 7rem;
+    margin: 2px 0 0 calc(-7rem - 12px);
+    white-space: normal;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 16px;
+    color: var(--ink-subtle);
+  }
+
+  .act-tw > .om-table > tbody > tr > td.act-c-act {
+    padding-top: 10px;
+  }
+
+  .act-tw .act-acts {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  /* Nothing is cut on a card: text cut to a set width in the table wraps here instead. */
+  .act-tw > .om-table td .act-clip {
+    max-width: 100%;
+    overflow: visible;
+    white-space: normal;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+
+  .act-tw .act-alt {
+    display: none;
+  }
+
+  .act-tw td[data-label] > .om-fld {
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* Nothing to show (a finished run's Stop, an empty field): no line, but the cell stays, so
+     the cells still pair with their headings. */
+  .act-tw > .om-table > tbody > tr > td:empty {
+    padding: 0;
+  }
+
+  .act-tw > .om-table > tbody > tr > td:empty::before {
+    content: none;
+  }
+}

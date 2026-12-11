@@ -258,7 +258,7 @@ class Bench:
         try:
             page = ctx.new_page()
             self.open(page, target)
-            since = time.perf_counter()
+            since = timing.now()
             wanted = polls + warmup
             deadline = time.monotonic() + wanted * interval_hint * 3 + 15
             while True:
@@ -271,7 +271,7 @@ class Bench:
                     )
                 page.wait_for_timeout(250)
             return [
-                {"server_ms": r.server_ms, "body_bytes": r.body_bytes, "status": r.status}
+                {"server_ms": r.server_ms, "body_bytes": r.body_bytes, "status": r.status, "path": r.path}
                 for r in found[warmup:wanted]
             ]
         finally:

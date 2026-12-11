@@ -1,0 +1,409 @@
+/* The admin pages (API tokens, Activity log, Backup, GitHub, Impact). Bundled with their code.
+   Phone layout below 860px. */
+
+.act-adm {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+.act-adm-wide {
+  max-width: none;
+}
+
+.act-adm > *,
+.act-adm .om-card {
+  min-width: 0;
+}
+
+.act-adm-lede {
+  margin: 4px 0 0;
+}
+
+.act-adm-header-end {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.act-adm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.act-adm-body p {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.act-adm-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.act-adm-narrow {
+  max-width: 360px;
+}
+
+.act-adm-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.act-adm-grid-3 {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr);
+  gap: 14px;
+}
+
+.act-adm-grid-tokens {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.act-adm-radio {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.act-adm-radio:has(input:checked) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--accent-wash);
+}
+
+.act-adm-radio-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.act-adm-strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.act-adm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Where a fork's commit comes from, under the repository's name: the whole row's room, wrapping
+   anywhere only when it must (the name is often one long word). */
+.act-adm-from {
+  align-self: stretch;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--ink-subtle);
+}
+
+/* break-all: WebKit doesn't count overflow-wrap: anywhere in a minimum width, so the long name
+   would widen the table. In the fill column it breaks only at the line's end. */
+.act-adm-from > .act-adm-mono-sm {
+  color: var(--ink-2);
+  word-break: break-all;
+}
+
+/* Cut with an ellipsis in their tables (the whole in a title). */
+
+.act-adm-gh {
+  max-width: 13rem;
+}
+
+.act-adm-audit-token {
+  max-width: 9rem;
+}
+
+.act-adm-approver-name {
+  max-width: 8rem;
+}
+
+/* A row's form on a phone card: its field takes the line, the button wraps under it if need be. */
+@container act-tw (max-width: 639px) {
+  .act-tw .act-adm-inline-form {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .act-tw .act-adm-approver {
+    flex: 1 1 8rem;
+    width: auto;
+  }
+}
+
+.act-adm-mono-sm {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12.5px;
+}
+
+.act-adm-time {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--ink-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.act-adm-muted {
+  color: var(--ink-subtle);
+}
+
+.act-adm-inline-form {
+  margin: 0;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.act-adm-num {
+  width: 84px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+
+.act-adm-num-sm {
+  width: 64px;
+}
+
+.act-adm-approver {
+  width: 140px;
+}
+
+.act-adm-padded {
+  padding: 18px;
+}
+
+.act-adm-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+/* A tile's bar and its label: the label goes under the bar when the tile is narrow. */
+.act-adm-stats .om-tline {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+.act-adm-stat-unit {
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--ink-subtle);
+}
+
+.act-adm-feed {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+}
+
+/* A feed row: the sentence takes the room, a long reference wraps in at most a third of it, and
+   the time stays whole. */
+.act-adm-feed-ref {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--ink-muted);
+  min-width: 0;
+  max-width: 33%;
+  overflow-wrap: anywhere;
+}
+
+.act-adm-feed-time {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--ink-subtle);
+  min-width: 140px;
+  text-align: right;
+  flex: none;
+}
+
+.act-adm-feed-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.act-adm-dot-space {
+  width: 7px;
+  flex: none;
+}
+
+.act-adm-pager {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.act-adm-cost {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.act-adm-assumptions {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.act-adm-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.act-adm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* A long repo name wraps beside its box. */
+.act-adm-check > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.act-adm-period {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+}
+
+.act-adm-period .om-label {
+  margin: 0;
+}
+
+.act-adm-wrap {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 860px) {
+  .act-adm-grid-2,
+  .act-adm-grid-3,
+  .act-adm-grid-tokens {
+    grid-template-columns: 1fr;
+  }
+
+  .act-adm-narrow {
+    max-width: none;
+  }
+
+  /* The sentence gets the first line, beside its status mark; the reference and the time follow,
+     lined up under it (the mark sits in the row's left padding). With a flex-basis of 0 the row
+     kept them all on one line and squeezed the sentence to a letter a line. */
+  .act-adm-feed .om-act {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding-left: 42px;
+  }
+
+  .act-adm-feed .om-act > .om-st:first-child {
+    margin-left: -26px;
+  }
+
+  .act-adm-feed-text {
+    flex-basis: calc(100% - 1px);
+  }
+
+  .act-adm-feed-ref {
+    max-width: none;
+  }
+
+  .act-adm-feed-time {
+    min-width: 0;
+    text-align: left;
+  }
+}
+
+.act-adm-flush {
+  overflow: hidden;
+}
+
+.act-adm-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.act-adm-fieldset > legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
+
+.act-adm .om-table td.act-adm-error-cell {
+  white-space: normal;
+  height: auto;
+  padding: 8px 14px;
+}
+
+/* A row's field problems, one per line above its action error. */
+.act-adm-error-cell .act-field-error {
+  display: block;
+}
+.act-adm-error-cell .act-field-error + .om-alert {
+  margin-top: 6px;
+}
+
+.act-adm .om-table td.act-adm-cell-wrap {
+  white-space: normal;
+}
+
+.act-adm .om-table th.act-adm-row-head {
+  border-top: 1px solid var(--line-soft);
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--ink);
+  white-space: normal;
+}
+
+.act-adm .om-table tr:first-child > th.act-adm-row-head,
+.act-adm .om-table tr:first-child > th.act-adm-row-head + td {
+  border-top: 0;
+}
+
+.act-adm-loadable {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+.act-adm-loadable[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .act-adm-loadable {
+    transition: opacity 0.15s;
+  }
+}

@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import dataclasses
-import html
-import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from act_ci import insights
+from act_ci.admin_auth import CSRF_HEADER
 from act_ci.app import create_app
 from act_ci.cgroup_ctl import MEASUREMENT_SOURCE_CGROUP_V2
 from act_ci.config import load_settings
 from act_ci.db import Database
 from act_ci.models import TriggerRunRequest
 from act_ci.ui_routes import ADMIN_PRINCIPAL
+from tests.spa_build import serve_fake_build
 
 MIB = 1024 * 1024
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
@@ -181,29 +181,25 @@ def test_accepting_a_suggestion_is_manual_and_keeps_the_cpu_limit(tmp_path: Path
     app.state.service.set_workflow_resource_limit_admin(repo["id"], WF, ram_mb=4096, cpus=1.5)
     for _ in range(10):
         _run(app, peak_mb=2000)
+    serve_fake_build(app, tmp_path / "spa")
+    limits_url = f"/admin/api/repos/{repo['id']}/limits"
     with TestClient(app) as client:
-        page = client.get(f"/repos/{repo['id']}/limits")
-        assert "Use 2600 MB" in page.text
+        assert client.get(f"/repos/{repo['id']}/limits").status_code == 200  # the app's page
+        shown = client.get(limits_url).json()
+        assert [(sg["workflow"], sg["suggested_ram_mb"], sg["ready"], sg["same_as_current"])
+                for sg in shown["suggestions"]] == [(WF, 2600, True, False)]
         # Showing a suggestion changes nothing.
         assert db.get_workflow_resource_limit(repo["id"], WF)["ram_mb"] == 4096
-        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
-        r = client.post(
-            f"/repos/{repo['id']}/limits/accept",
-            data={"csrf_token": csrf, "workflow": WF, "ram_mb": "2600"},
-            follow_redirects=False,
-        )
-        assert r.status_code == 303 and "flash=" in r.headers["location"]
+        csrf = {CSRF_HEADER: client.get("/admin/api/session").json()["csrf_token"]}
+        r = client.post(f"{limits_url}/accept", json={"workflow": WF, "ram_mb": 2600}, headers=csrf)
+        assert r.status_code == 200, r.text
         row = db.get_workflow_resource_limit(repo["id"], WF)
         assert row["ram_mb"] == 2600 and row["cpus"] == 1.5
-        assert "Already set" in client.get(f"/repos/{repo['id']}/limits").text
+        assert r.json()["suggestions"][0]["same_as_current"] is True  # "Already set"
 
         # A suggestion over the budget can't be saved.
-        r = client.post(
-            f"/repos/{repo['id']}/limits/accept",
-            data={"csrf_token": csrf, "workflow": "", "ram_mb": "9000"},
-            follow_redirects=False,
-        )
-        assert "error=" in r.headers["location"]
+        r = client.post(f"{limits_url}/accept", json={"workflow": "", "ram_mb": 9000}, headers=csrf)
+        assert r.status_code == 422
         assert db.get_repo_by_id(repo["id"])["default_ram_mb"] is None
 
 
@@ -258,8 +254,8 @@ def test_impact_counts_runs_that_reused_a_result(tmp_path: Path) -> None:
         app.state.db, app.state.service.settings, days=365, slot_count=1
     )["reused_runs"]
     with TestClient(app) as client:
-        html = client.get("/impact?days=365").text
-    assert f'id="impact-reused">{expected}<' in html and expected >= 1
+        shown = client.get("/admin/api/impact?days=365").json()
+    assert shown["reused_runs"] == expected and expected >= 1
 
 
 def test_cost_counts_only_completed_jobs_of_chosen_repos_rounded_up(tmp_path: Path) -> None:
@@ -297,40 +293,41 @@ def test_cost_counts_only_completed_jobs_of_chosen_repos_rounded_up(tmp_path: Pa
     assert insights.estimated_cost_avoided(db, since_iso=since)["minutes"] == 16
 
 
-def test_impact_page_settings_and_assumptions(tmp_path: Path) -> None:
+def test_impact_settings_save_through_the_admin_api(tmp_path: Path) -> None:
     app, repo, _ = _app(tmp_path)
+    serve_fake_build(app, tmp_path / "spa")
     _run(app, created=datetime.now(timezone.utc) - timedelta(hours=1), jobs=[("build", 0, 90, "passed")])
     with TestClient(app) as client:
-        page = client.get("/impact")
-        assert page.status_code == 200
-        assert 'href="/impact"' in page.text
-        assert "Set a rate and choose the repositories" in page.text
-        text = html.unescape(page.text)
-        assert "included minutes" in text and "server's costs" in text
-        assert "Only completed work counts" in text
-        assert "can't tell which repositories are private" in text
-        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        assert client.get("/impact").status_code == 200  # the app's page
+        shown = client.get("/admin/api/impact").json()
+        assert shown["cost"]["configured"] is False and shown["cost"]["cost"] is None
+        assert {"id": repo["id"], "name": "app"} in shown["repos"]
+        csrf = {CSRF_HEADER: client.get("/admin/api/session").json()["csrf_token"]}
 
-        bad = client.post(
-            "/impact/settings",
-            data={"csrf_token": csrf, "rate_per_minute": "-1", "repo_ids": [str(repo["id"])]},
-            follow_redirects=False,
+        bad = client.put(
+            "/admin/api/impact/settings",
+            json={"rate_per_minute": "-1", "repo_ids": [repo["id"]]},
+            headers=csrf,
         )
-        assert "error=" in bad.headers["location"]
+        assert bad.status_code == 422
         assert insights.get_impact_settings(app.state.db)["rate_per_minute"] is None
 
-        ok = client.post(
-            "/impact/settings",
-            data={"csrf_token": csrf, "rate_per_minute": "$0.008", "repo_ids": [str(repo["id"])]},
-            follow_redirects=False,
+        ok = client.put(
+            "/admin/api/impact/settings?days=7",
+            json={"rate_per_minute": "$0.008", "repo_ids": [repo["id"]]},
+            headers=csrf,
         )
-        assert ok.status_code == 303 and "error" not in ok.headers["location"]
-        page = client.get("/impact?days=7").text
-        assert 'id="impact-cost">$0.02<' in page  # 90 s -> 2 min x $0.008
-        assert "2 billable minutes from 1 job in 1 run" in page
+        assert ok.status_code == 200, ok.text
+        cost = client.get("/admin/api/impact?days=7").json()["cost"]
+        assert ok.json()["cost"] == cost
+        # 90 s -> 2 min x $0.008
+        assert cost["configured"] is True and cost["rate_per_minute"] == 0.008
+        assert (cost["minutes"], cost["jobs"], cost["runs"]) == (2, 1, 1)
+        assert abs(cost["cost"] - 0.016) < 1e-9
 
         # Without a CSRF token nothing changes.
-        client.post("/impact/settings", data={"rate_per_minute": "5"})
+        refused = client.put("/admin/api/impact/settings", json={"rate_per_minute": "5"})
+        assert refused.status_code == 403 and refused.json()["code"] == "csrf_invalid"
         assert insights.get_impact_settings(app.state.db)["rate_per_minute"] == 0.008
 
 

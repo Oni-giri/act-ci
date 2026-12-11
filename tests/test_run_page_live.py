@@ -1,13 +1,16 @@
 """Level 1 tests for live updates on the run page (ACT-14).
 
-There is no browser or JavaScript engine in Level 1, so these tests check the server side (the
-markup the script adopts and the JSON it polls) and the structure of the script itself. The
-in-place behaviour still needs checking in a real browser during an active run.
+The React app renders the run page (no HTML from the server). These tests check what it polls:
+run details (``/admin/api/runs/{id}``) and new log text (``/admin/api/runs/{id}/logs``), with
+hostile text sent as JSON data, never as markup. In-place updates and the user's open/closed
+choices are checked in a real browser (tests/browser/test_runs.py) and by frontend tests
+(frontend/src/lib/logMerge.test.ts, runLogs.test.ts); structure.test.ts forbids
+``dangerouslySetInnerHTML``, so logs and names are always written as text.
 """
 
 from __future__ import annotations
 
-import re
+import json
 
 from fastapi.testclient import TestClient
 
@@ -48,61 +51,51 @@ def _running_run_with_steps(app) -> str:
     return run.id
 
 
-def _page_script(html: str) -> str:
-    scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
-    live = [s for s in scripts if "function renderLive" in s]
-    assert len(live) == 1
-    return live[0]
+def _logs(client: TestClient, run_id: str, step_ids: list[str]) -> dict:
+    steps = [{"job_id": "build", "step_id": sid, "cursor": None} for sid in step_ids]
+    resp = client.get(f"/admin/api/runs/{run_id}/logs", params={"steps": json.dumps(steps)})
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"] == "application/json"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    return resp.json()
 
 
-def test_run_page_marks_jobs_and_steps_for_in_place_updates(client: TestClient, app_instance) -> None:
+def test_run_data_has_ids_for_in_place_updates_and_hostile_text_only_as_data(
+    client: TestClient, app_instance
+) -> None:
     run_id = _running_run_with_steps(app_instance)
-    html = client.get(f"/runs/{run_id}").text
+    resp = client.get(f"/admin/api/runs/{run_id}")
+    assert resp.headers["content-type"] == "application/json"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    data = resp.json()
+    job = data["jobs"][0]
+    assert (job["job_id"], job["job_name"], job["status"]) == ("build", "Build", "running")
+    assert [(s["job_id"], s["step_id"], s["status"], s["step_name"]) for s in job["steps"]] == [
+        ("build", "1", "passed", "Install"),
+        ("build", "2", "running", "Test <&>"),
+    ]
+    # Logs come as JSON strings, exactly as written; the page itself holds none of it.
+    logs = _logs(client, run_id, ["1", "2"])
+    assert [s["text"] for s in logs["steps"]] == ["installed\n", HOSTILE_LOG]
+    page = client.get(f"/runs/{run_id}")
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    for text in ("alert(", "<b>bold</b>", "Test <&>", "Test &lt;&amp;&gt;", "installed"):
+        assert text not in page.text, text
 
-    assert '<section class="om-card" data-job-id="build">' in html
-    assert 'data-job-id="build" data-step-id="1" data-status="passed"' in html
-    assert 'data-job-id="build" data-step-id="2" data-status="running"' in html
-    for cls in ("js-job-name", "js-job-status", "js-job-steps", "js-step-icon", "js-step-name",
-                "js-step-status", "<pre data-step-log"):
-        assert cls in html
-    # Logs and names are rendered as text.
-    assert "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &lt;b&gt;bold&lt;/b&gt;" in html
-    assert "<script>alert('x')</script>" not in html
-    assert "Test &lt;&amp;&gt;" in html
 
-
-def test_live_json_gives_the_script_what_it_needs(client: TestClient, app_instance) -> None:
+def test_run_details_and_logs_give_the_page_what_it_needs(
+    client: TestClient, app_instance
+) -> None:
     run_id = _running_run_with_steps(app_instance)
-    data = client.get(f"/runs/{run_id}/live").json()
+    data = client.get(f"/admin/api/runs/{run_id}").json()
     assert data["run"]["status"] == "running"
     steps = data["jobs"][0]["steps"]
     assert [(s["step_id"], s["status"]) for s in steps] == [("1", "passed"), ("2", "running")]
     assert data["jobs"][0]["job_id"] == "build"
-    assert steps[1]["log"] == HOSTILE_LOG
-
-
-def test_live_script_updates_in_place_and_writes_logs_as_text(
-    client: TestClient, app_instance
-) -> None:
-    run_id = _running_run_with_steps(app_instance)
-    script = _page_script(client.get(f"/runs/{run_id}").text)
-
-    # No longer rebuilds the whole step list.
-    assert "jobsHtml" not in script
-    assert "container.innerHTML" not in script
-    # Adopts the server-rendered steps and keeps one element per step.
-    assert 'querySelectorAll("details[data-step-id]")' in script
-    assert "stepEls.get(key)" in script
-    # Steps the user touched keep their open/closed state.
-    assert 'dataset.userSet = "1"' in script
-    assert 's.details.dataset.userSet !== "1"' in script
-    # Logs and the plain output are written with text APIs only.
-    # Step logs get only new text (ACT-43): appended as a text node, or replaced as text.
-    assert "s.log.appendChild(document.createTextNode(update.text))" in script
-    assert 's.log.textContent = update.text || "(no output)"' in script
-    assert 'setLogText(rawLogPre, chunks.join("\\n")' in script
-    assert "document.createTextNode(text.slice(old.length))" in script
-    assert "pre.textContent = text" in script
-    for line in script.splitlines():
-        if "innerHTML" in line:
-            assert "log" not in line.lower(), line
+    assert steps[1]["log_chars"] == len(HOSTILE_LOG)
+    assert "log" not in steps[1]  # details read no logs
+    assert isinstance(data["masker_tag"], str) and data["masker_tag"]
+    update = _logs(client, run_id, ["2"])["steps"][0]
+    assert (update["text"], update["complete"], update["log_chars"]) == (
+        HOSTILE_LOG, True, len(HOSTILE_LOG),
+    )

@@ -1,7 +1,8 @@
 {
-  "about": "Where every current UI route goes in the React UI (ACT-13). Keys are 'METHOD /path' as registered in create_app(), without /api/v1 and /mcp. A value is a React page path (starts with '/', same URL as today), one or more planned admin API endpoints ('METHOD /admin/api/...'), or \"server\" (stays a server route). tests/test_ui_route_inventory.py keeps this file and the app in step.",
+  "about": "Every UI route of create_app() and what serves it, since the switch to React (ACT-50). Keys are 'METHOD /path' as registered, without /api/v1, /mcp and /admin/api (the React app's data API). A value is the React page at that URL (React Router syntax, same URL as before the switch) or \"server\" (a server route: login, logout, health, files, downloads). The old form POSTs were replaced by /admin/api endpoints and removed; see docs/act50-test-map.md. tests/test_ui_route_inventory.py keeps this file and the app in step.",
   "routes": {
     "GET /ui-assets/{asset_path:path}": "server",
+    "GET /ui-assets/app/{asset_path:path}": "server",
     "GET /healthz": "server",
     "GET /login": "server",
     "POST /login": "server",
@@ -9,51 +10,17 @@
 
     "GET /": "/",
     "GET /runs": "/runs",
-    "POST /runs/trigger": "POST /admin/api/runs",
-    "POST /runs/clear-logs": "POST /admin/api/log-retention/clear",
-    "POST /queue/drain": "PUT /admin/api/queue/drain",
-
     "GET /runs/{run_id}": "/runs/:runId",
-    "GET /runs/{run_id}/live": [
-      "GET /admin/api/runs/{run_id}",
-      "GET /admin/api/runs/{run_id}/logs"
-    ],
     "GET /runs/{run_id}/artifacts/{file_id}": "server",
-    "POST /runs/{run_id}/cancel": "POST /admin/api/runs/{run_id}/cancel",
-    "POST /runs/{run_id}/run-again": "POST /admin/api/runs/{run_id}/run-again",
-    "POST /runs/{run_id}/rerun-failed": "POST /admin/api/runs/{run_id}/rerun-failed",
 
     "GET /repos": "/repos",
-    "POST /repos": "POST /admin/api/repos",
-    "POST /repos/{repo_id}/edit": "PUT /admin/api/repos/{repo_id}",
-    "POST /repos/{repo_id}/delete": "DELETE /admin/api/repos/{repo_id}",
-    "POST /repos/git-credential": "PUT /admin/api/git-credential",
-    "POST /repos/clear-cache": "POST /admin/api/dependency-cache/clear",
-
     "GET /repos/{repo_id}/limits": "/repos/:repoId/limits",
-    "POST /repos/{repo_id}/limits": "PUT /admin/api/repos/{repo_id}/limits",
-    "POST /repos/{repo_id}/limits/accept": "POST /admin/api/repos/{repo_id}/limits/accept",
-
     "GET /repos/{repo_id}/schedules": "/repos/:repoId/schedules",
-    "POST /repos/{repo_id}/schedules": "POST /admin/api/repos/{repo_id}/schedules",
-    "POST /repos/{repo_id}/schedules/{schedule_id}/edit": "PUT /admin/api/repos/{repo_id}/schedules/{schedule_id}",
-    "POST /repos/{repo_id}/schedules/{schedule_id}/delete": "DELETE /admin/api/repos/{repo_id}/schedules/{schedule_id}",
 
     "GET /impact": "/impact",
-    "POST /impact/settings": "PUT /admin/api/impact/settings",
-
     "GET /tokens": "/tokens",
-    "POST /tokens": "POST /admin/api/tokens",
-    "POST /tokens/{token_id}/revoke": "POST /admin/api/tokens/{token_id}/revoke",
-    "POST /tokens/{token_id}/queue": "PUT /admin/api/tokens/{token_id}/queue",
-
     "GET /activity": "/activity",
-
     "GET /github": "/github",
-    "POST /github/settings": "PUT /admin/api/github/settings",
-    "POST /github/webhook-settings": "PUT /admin/api/github/webhook-settings",
-    "POST /github/repos/{repo_id}": "PUT /admin/api/github/repos/{repo_id}",
-    "POST /github/commits/{commit_id}/approve": "POST /admin/api/github/commits/{commit_id}/approve",
 
     "GET /backup": "/backup",
     "POST /backup/download": "server"

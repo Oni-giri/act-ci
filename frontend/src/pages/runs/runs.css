@@ -1,0 +1,920 @@
+/* Runs and Run details (ACT-47). Bundled with the pages' chunk: the CSP allows no inline styles. */
+
+.act-grow {
+  flex: 1;
+}
+
+.act-runs-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.act-search-btn {
+  min-width: 240px;
+  justify-content: flex-start;
+  color: var(--ink-subtle);
+  font-weight: 400;
+}
+
+.act-search-btn .om-kbd {
+  margin-left: auto;
+}
+
+.act-drain-b {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.act-drain-p {
+  margin: 0;
+  color: var(--ink-2);
+  flex: 1;
+  min-width: 240px;
+}
+
+.act-runs-card {
+  overflow: hidden;
+}
+
+.act-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.act-filter-repo {
+  width: auto;
+  min-width: 180px;
+}
+
+.act-filter-status {
+  width: auto;
+  min-width: 150px;
+}
+
+.act-filter-sel {
+  padding: 5px 36px 5px 10px;
+  font-size: 13px;
+}
+
+.act-cond-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  flex: none;
+}
+
+/* A filter chip fits the row: a long repo name is cut with an ellipsis (the select above has it
+   whole), and the × keeps its 30 px. */
+.act-filters .om-cond {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.act-cond-v {
+  min-width: 0;
+}
+
+.act-reset {
+  margin-left: auto;
+}
+
+/* A name cut to a set width in a run's tables (an artifact, a container); the whole in its title. */
+.act-name-clip {
+  max-width: 12rem;
+}
+
+.act-runs-table .act-row-link {
+  cursor: pointer;
+}
+
+.act-dim {
+  opacity: 0.6;
+  transition: opacity 0.15s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .act-dim {
+    transition: none;
+  }
+}
+
+.act-run-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.act-run-cell > .om-pri {
+  flex: none;
+}
+
+/* The repository (cut with an ellipsis when long) and its marks, over the run's id: they wrap
+   rather than widen the table. */
+.act-run-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.act-runs-table .act-status-cell {
+  white-space: normal;
+  min-width: 96px;
+  max-width: 170px;
+}
+
+.act-runs-table .act-status-cell .om-st {
+  white-space: nowrap;
+}
+
+.act-steps-cell .om-tline {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.act-runs-table .act-ref,
+.act-runs-table .act-line-2.act-clip {
+  max-width: 150px;
+}
+
+.act-run-id {
+  color: var(--ink-muted);
+  text-decoration: none;
+  font-size: 12.5px;
+}
+
+.act-run-id:hover {
+  text-decoration: underline;
+}
+
+.act-run-repo {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.act-mark-gap {
+  margin-left: 6px;
+}
+
+.act-wait {
+  font-size: 11.5px;
+  color: var(--ink-subtle);
+  margin-top: 2px;
+}
+
+.act-cell-mono {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.act-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.act-muted {
+  color: var(--ink-muted);
+}
+
+.act-subtle {
+  color: var(--ink-subtle);
+}
+
+.act-started {
+  font-size: 12.5px;
+  color: var(--ink-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.act-ratio-84 {
+  width: 84px;
+}
+
+.act-ratio-90 {
+  width: 90px;
+}
+
+.act-empty-wrap {
+  padding: 18px;
+}
+
+.act-runs-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-sunken);
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+/* ---- Dialogs ---- */
+
+.act-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.act-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.act-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.act-switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.act-modal-p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+
+@media (max-width: 860px) {
+  .act-search-btn {
+    display: none;
+  }
+}
+
+/* ---- Run details ---- */
+
+.act-run-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 22px;
+  align-items: start;
+}
+
+.act-run-main,
+.act-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.act-run-main {
+  gap: 22px;
+}
+
+.act-run-top {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.act-run-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.act-h1-ref {
+  font-weight: 400;
+  font-size: 16px;
+  color: var(--ink-muted);
+}
+
+.act-head-error {
+  flex-basis: 100%;
+}
+
+.act-run-marks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--ink-subtle);
+}
+
+.act-bar {
+  padding: 14px 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.act-bar-text {
+  flex: 1;
+  color: var(--ink-2);
+}
+
+.act-bar-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+}
+
+.act-note-card {
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.act-reruns {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.act-alert-ic {
+  flex: none;
+  margin-top: 1px;
+  color: var(--text-danger);
+}
+
+.act-alert-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.act-strong {
+  font-weight: 600;
+}
+
+.act-strong5 {
+  font-weight: 500;
+}
+
+.act-ink2 {
+  color: var(--ink-2);
+}
+
+.act-meta {
+  font-size: 12px;
+  color: var(--ink-subtle);
+}
+
+.act-push {
+  margin-left: auto;
+}
+
+.act-m0 {
+  margin: 0;
+}
+
+.act-right {
+  text-align: right;
+}
+
+.act-cell-sm {
+  font-size: 12px;
+}
+
+.act-hint-top {
+  margin: 8px 0 0;
+}
+
+.act-hint-bottom {
+  margin-bottom: 6px;
+}
+
+.act-col-12 {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.act-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.act-file {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.act-flush {
+  overflow: hidden;
+}
+
+.act-containers-note {
+  margin: 0;
+  padding: 10px 18px 14px;
+}
+
+.act-slot {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  container-type: inline-size;
+}
+
+/* In a narrow card (phones), each step's time goes under its sentence instead of squeezing it. */
+@container (max-width: 440px) {
+  .act-slot .om-step {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .act-slot .om-step-t {
+    flex: 1 0 100%;
+    margin-left: 0;
+    padding-left: 24px; /* the mark (14 px) and the gap (10 px) */
+    box-sizing: border-box;
+  }
+}
+
+/* The run ID wraps rather than running under the timestamp on phones. */
+.act-slot .om-mono {
+  overflow-wrap: anywhere;
+}
+
+.act-slot-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.act-slot-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.act-slot .om-step-t {
+  white-space: nowrap;
+}
+
+/* Steps: a disclosure button per step (open steps load their logs). */
+
+.act-steps {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.om-step-detail {
+  border-top: 1px dashed var(--line-soft);
+  padding: 6px 0;
+}
+
+.om-step-detail:first-child {
+  border-top: 0;
+}
+
+.om-step-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  cursor: pointer;
+}
+
+.act-step-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  color: var(--ink-2);
+  border-radius: var(--radius-sm);
+}
+
+.act-step-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.act-caret {
+  width: 0;
+  height: 0;
+  border-left: 5px solid var(--ink-subtle);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  flex: none;
+  transition: transform 0.12s;
+}
+
+.act-caret-open {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .act-caret {
+    transition: none;
+  }
+}
+
+.act-step-icon {
+  display: inline-flex;
+}
+
+.act-step-name {
+  font-weight: 500;
+  color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.act-step-dur {
+  margin-left: 0;
+  min-width: 4.5em;
+  text-align: right;
+}
+
+.act-step-body {
+  padding: 6px 0 8px 24px;
+}
+
+.act-details > .act-summary {
+  cursor: pointer;
+}
+
+/* Logs. */
+
+.om-log-pre {
+  margin: 0;
+  padding: var(--space-3) var(--space-3\.5);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-2);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.act-log-loading {
+  color: var(--ink-subtle);
+}
+
+.act-log-long,
+.act-log-short {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.act-log-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* The hint keeps a readable width: on a phone the buttons go to the next line instead. */
+.act-log-bar .om-hint {
+  flex: 1 1 16em;
+  min-width: 0;
+}
+
+.act-log-box {
+  max-height: 70vh;
+  height: 70vh;
+  overflow: auto;
+  white-space: pre;
+  word-break: normal;
+  line-height: 18px;
+  position: relative;
+  overscroll-behavior: contain;
+}
+
+.act-log-space {
+  position: relative;
+  min-width: max-content;
+}
+
+.act-log-rows {
+  will-change: transform;
+}
+
+.act-log-line {
+  height: 18px;
+  white-space: pre;
+}
+
+/* Find in log: the field, its "3 of 41", Previous and Next. */
+.act-log-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.act-log-find-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 360px;
+}
+
+.act-log-find-status {
+  min-width: 6em;
+}
+
+.act-log-mark {
+  background: Mark;
+  color: MarkText;
+  border-radius: 2px;
+}
+
+.act-log-now {
+  background: var(--accent-tint);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.act-log-now .act-log-mark {
+  outline: 2px solid var(--accent);
+}
+
+/* Properties: a column beside the page, under it on narrow screens. */
+
+.act-run-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  position: sticky;
+  top: 20px;
+}
+
+.act-rail-t {
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.act-stat-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (max-width: 1180px) {
+  .act-run-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .act-run-rail {
+    position: static;
+  }
+}
+
+/* Below the runs list: which runs it shows, Newer and Older. */
+.act-runs-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.act-runs-pager-note {
+  min-width: 0;
+}
+
+.act-runs-pager-note:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.act-runs-pager-links {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* Terminal colours in logs (ansi.ts), readable on the log's background in both themes. */
+.act-log-pre,
+.act-log-box {
+  --act-ansi-0: #27272a;
+  --act-ansi-1: #b91c1c;
+  --act-ansi-2: #15803d;
+  --act-ansi-3: #a16207;
+  --act-ansi-4: #1d4ed8;
+  --act-ansi-5: #a21caf;
+  --act-ansi-6: #0e7490;
+  --act-ansi-7: #52525b;
+  --act-ansi-8: #71717a;
+  --act-ansi-9: #be123c;
+  --act-ansi-10: #047857;
+  --act-ansi-11: #92400e;
+  --act-ansi-12: #2563eb;
+  --act-ansi-13: #9333ea;
+  --act-ansi-14: #0f766e;
+  --act-ansi-15: #3f3f46;
+}
+
+[data-theme="dark"] .act-log-pre,
+[data-theme="dark"] .act-log-box {
+  --act-ansi-0: #8d8d96;
+  --act-ansi-1: #f87171;
+  --act-ansi-2: #4ade80;
+  --act-ansi-3: #facc15;
+  --act-ansi-4: #60a5fa;
+  --act-ansi-5: #e879f9;
+  --act-ansi-6: #22d3ee;
+  --act-ansi-7: #d4d4d8;
+  --act-ansi-8: #a1a1aa;
+  --act-ansi-9: #fca5a5;
+  --act-ansi-10: #86efac;
+  --act-ansi-11: #fde047;
+  --act-ansi-12: #93c5fd;
+  --act-ansi-13: #f0abfc;
+  --act-ansi-14: #67e8f9;
+  --act-ansi-15: #fafafa;
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-theme="auto"] .act-log-pre,
+  [data-theme="auto"] .act-log-box {
+    --act-ansi-0: #8d8d96;
+    --act-ansi-1: #f87171;
+    --act-ansi-2: #4ade80;
+    --act-ansi-3: #facc15;
+    --act-ansi-4: #60a5fa;
+    --act-ansi-5: #e879f9;
+    --act-ansi-6: #22d3ee;
+    --act-ansi-7: #d4d4d8;
+    --act-ansi-8: #a1a1aa;
+    --act-ansi-9: #fca5a5;
+    --act-ansi-10: #86efac;
+    --act-ansi-11: #fde047;
+    --act-ansi-12: #93c5fd;
+    --act-ansi-13: #f0abfc;
+    --act-ansi-14: #67e8f9;
+    --act-ansi-15: #fafafa;
+  }
+}
+.act-ansi-f0 {
+  color: var(--act-ansi-0);
+}
+
+.act-ansi-f1 {
+  color: var(--act-ansi-1);
+}
+
+.act-ansi-f2 {
+  color: var(--act-ansi-2);
+}
+
+.act-ansi-f3 {
+  color: var(--act-ansi-3);
+}
+
+.act-ansi-f4 {
+  color: var(--act-ansi-4);
+}
+
+.act-ansi-f5 {
+  color: var(--act-ansi-5);
+}
+
+.act-ansi-f6 {
+  color: var(--act-ansi-6);
+}
+
+.act-ansi-f7 {
+  color: var(--act-ansi-7);
+}
+
+.act-ansi-f8 {
+  color: var(--act-ansi-8);
+}
+
+.act-ansi-f9 {
+  color: var(--act-ansi-9);
+}
+
+.act-ansi-f10 {
+  color: var(--act-ansi-10);
+}
+
+.act-ansi-f11 {
+  color: var(--act-ansi-11);
+}
+
+.act-ansi-f12 {
+  color: var(--act-ansi-12);
+}
+
+.act-ansi-f13 {
+  color: var(--act-ansi-13);
+}
+
+.act-ansi-f14 {
+  color: var(--act-ansi-14);
+}
+
+.act-ansi-f15 {
+  color: var(--act-ansi-15);
+}
+
+.act-ansi-g0 {
+  background: color-mix(in srgb, var(--act-ansi-0) 22%, transparent);
+}
+
+.act-ansi-g1 {
+  background: color-mix(in srgb, var(--act-ansi-1) 22%, transparent);
+}
+
+.act-ansi-g2 {
+  background: color-mix(in srgb, var(--act-ansi-2) 22%, transparent);
+}
+
+.act-ansi-g3 {
+  background: color-mix(in srgb, var(--act-ansi-3) 22%, transparent);
+}
+
+.act-ansi-g4 {
+  background: color-mix(in srgb, var(--act-ansi-4) 22%, transparent);
+}
+
+.act-ansi-g5 {
+  background: color-mix(in srgb, var(--act-ansi-5) 22%, transparent);
+}
+
+.act-ansi-g6 {
+  background: color-mix(in srgb, var(--act-ansi-6) 22%, transparent);
+}
+
+.act-ansi-g7 {
+  background: color-mix(in srgb, var(--act-ansi-7) 22%, transparent);
+}
+
+.act-ansi-g8 {
+  background: color-mix(in srgb, var(--act-ansi-8) 22%, transparent);
+}
+
+.act-ansi-g9 {
+  background: color-mix(in srgb, var(--act-ansi-9) 22%, transparent);
+}
+
+.act-ansi-g10 {
+  background: color-mix(in srgb, var(--act-ansi-10) 22%, transparent);
+}
+
+.act-ansi-g11 {
+  background: color-mix(in srgb, var(--act-ansi-11) 22%, transparent);
+}
+
+.act-ansi-g12 {
+  background: color-mix(in srgb, var(--act-ansi-12) 22%, transparent);
+}
+
+.act-ansi-g13 {
+  background: color-mix(in srgb, var(--act-ansi-13) 22%, transparent);
+}
+
+.act-ansi-g14 {
+  background: color-mix(in srgb, var(--act-ansi-14) 22%, transparent);
+}
+
+.act-ansi-g15 {
+  background: color-mix(in srgb, var(--act-ansi-15) 22%, transparent);
+}
+
+.act-ansi-b {
+  font-weight: 700;
+}
+
+.act-ansi-d {
+  opacity: 0.7;
+}
+
+.act-ansi-i {
+  font-style: italic;
+}
+
+.act-ansi-u {
+  text-decoration: underline;
+}
+
+/* "Copied" for a moment after Copy log. */
+.act-log-copy[data-copied="done"] {
+  color: var(--text-success);
+}

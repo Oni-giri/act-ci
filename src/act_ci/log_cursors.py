@@ -195,31 +195,6 @@ def step_update(
     )
 
 
-def full_cursor(
-    signer: LogCursorSigner,
-    *,
-    run_id: str,
-    job_id: str,
-    step_id: str,
-    masked: str,
-    log_chars: int,
-    cleared: bool,
-    masker_tag: bytes,
-) -> str:
-    """A complete cursor for a browser that already shows all of ``masked`` (the run page)."""
-    hasher = signer.prefix_hasher()
-    hash_text(hasher, masked)
-    cursor = LogCursor(
-        offset=len(masked),
-        prefix_tag=hasher.digest()[:TAG_BYTES],
-        log_chars=log_chars,
-        cleared=cleared,
-        complete=True,
-        masker_tag=masker_tag,
-    )
-    return signer.sign(cursor, run_id=run_id, job_id=job_id, step_id=step_id)
-
-
 def can_skip(
     cursor: LogCursor | None, *, log_chars: int, cleared: bool, masker_tag: bytes
 ) -> bool:
