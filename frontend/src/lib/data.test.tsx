@@ -14,7 +14,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { ActionError } from "../components/ActionError";
 import { AppShell } from "../components/AppShell";
-import { apiRequest, currentCsrfToken, loadSession, probeSession, resetCsrfState, setCsrfToken } from "./api";
+import { ApiError, apiRequest, currentCsrfToken, loadSession, probeSession, resetCsrfState, setCsrfToken } from "./api";
 import { appBlock, authState, blockApp, isSigningOut, noteSignedOut, resetAppBlock, signedInWaiterCount } from "./auth";
 import { browser } from "./browser";
 import {
@@ -114,6 +114,24 @@ describe("polling", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(fn).toHaveBeenCalledTimes(4);
     unsubscribe();
+  });
+
+  it("stops for an answer that won't change (not found), and goes on after other failures", async () => {
+    const gone = vi.fn(async () => {
+      throw new ApiError(404, "Run 'run_x' not found", "not_found");
+    });
+    const first = observe(gone);
+    await vi.advanceTimersByTimeAsync(60_000);
+    // No polling of a deleted or unknown run (retries are for 5xx and network errors only).
+    expect(gone).toHaveBeenCalledTimes(1);
+    first.unsubscribe();
+    const down = vi.fn(async () => {
+      throw new ApiError(503, "busy", "error");
+    });
+    const second = observe(down, 2_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(down.mock.calls.length).toBeGreaterThan(3);
+    second.unsubscribe();
   });
 
   it("pauses while the tab is hidden and refreshes as soon as it's visible again", async () => {

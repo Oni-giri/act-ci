@@ -172,6 +172,10 @@ COMPOSE_PROFILES=artifacts
 - **Without Compose** (no `ACT_CI_CACHE_DIR`), `act` chooses the artifact server's address itself, so it only works where jobs can reach the server running Act-CI. `ACT_CI_ARTIFACT_SERVER=1` starts the artifact server without keeping artifacts, as before.
 - **Umbrel:** the Umbrel app doesn't include the artifact proxy yet, so leave this off there.
 
+### Reading long logs
+
+A step log over 2,000 lines (or 100 KB) shows only the lines in view, so the browser's own find can't see the rest. Use **Find in log** above it instead: it searches every line, shows how many lines match, and Enter or Shift+Enter jumps to the next or previous one. **Open as text** opens the whole log, masked, as plain text in a new tab, where the browser's find and save work. In **Plain output** it opens the whole run's log, in the order the steps ran.
+
 ---
 
 ## Adding a Repository
