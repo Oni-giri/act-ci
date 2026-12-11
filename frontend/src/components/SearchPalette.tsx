@@ -1,7 +1,7 @@
 // Search (Omakase's CommandPalette): "/" or Cmd/Ctrl+K opens it, Esc closes, Enter goes. It lists
 // the pages, the repos (their runs) and the theme choices.
 
-import { useEffect, useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { useShell } from "../lib/data";
 import { NAV, repoRunsHref, useGo } from "../lib/nav";
 import { closeSearch, searchOpen, toggleSearch, openSearch, useSearchOpen } from "../lib/search";
@@ -16,7 +16,9 @@ export function SearchPalette() {
   const theme = useTheme();
   const go = useGo();
 
-  useEffect(() => {
+  // Listening from the paint that shows the shell on (a layout effect), so the keys work as soon as
+  // it's on screen.
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (isSearchChord(event)) {
         // From a text field too; but not over another dialog.

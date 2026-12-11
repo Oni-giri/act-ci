@@ -1,5 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
@@ -29,7 +30,11 @@ const here = window.location.pathname + window.location.search;
 void loadFirstPage({ routes, queryClient, prefetch, href: here, onSettled: dropEarlyReads }).then(render);
 
 function render() {
-  createRoot(document.getElementById("root")!).render(
+  const root = createRoot(document.getElementById("root")!);
+  // In one synchronous render, so its effects (the tab title, the keyboard shortcuts, focus) run
+  // before the first paint: what appears already works. Otherwise React runs them after the
+  // paint, about 50 ms later in WebKit, while the page already shows complete.
+  flushSync(() => root.render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <LinkProvider component={RouterLink}>
@@ -39,5 +44,5 @@ function render() {
         </LinkProvider>
       </QueryClientProvider>
     </StrictMode>,
-  );
+  ));
 }

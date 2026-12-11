@@ -268,7 +268,9 @@ asked for earlier:
 - `main.tsx` doesn't render until the page's code and data, the session and the sidebar are in
   (`lib/boot.ts`), or 300 ms have passed, so the page appears whole in one render. A route's
   `handle.firstLoad` adds what the page asks for once its data is in (Run details: report, actions,
-  logs).
+  logs). That render is synchronous (`flushSync`), so its effects run before the first paint; the
+  tab title and the keyboard shortcuts use layout effects, so they're in place whenever a page
+  shows, later renders included.
 
 ## Size limits
 
