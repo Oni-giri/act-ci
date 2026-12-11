@@ -107,11 +107,12 @@
   flex-wrap: wrap;
 }
 
-/* A fork's repository and branch: whole, wrapping anywhere (they're often one long word). */
+/* A fork's repository and branch: whole, wrapping anywhere (they're often one long word;
+   break-all, as WebKit doesn't count overflow-wrap: anywhere in a flex item's minimum width). */
 .act-adm-from {
   max-width: 14rem;
   white-space: normal;
-  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 /* Cut with an ellipsis in their tables (the whole in a title). */
